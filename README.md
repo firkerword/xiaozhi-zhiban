@@ -849,9 +849,9 @@ python control_panel.py --device-host 192.168.1.96
 
 ## 📝 变更记录
 
-### sair 4.2.4（2026-12-16 · 语音体验修复）
+### sair 4.2.5（2026-12-16 · 语音体验修复）
 
-- **唤醒回应** — `Listening` 首次进入时发送 `listen detect`，云端返回 STT/TTS 唤醒回应（“哎！我在呢！”）
+- **唤醒回应去重（4.2.5）** — 平台原厂 `say_hi_wav` 唤醒提示音已会回应“我在”，移除 `Listening` 首次进入时发送的 `listen detect`，避免原厂提示音与云端 TTS“我在呢！”重复播报并缩短进入监听等待
 - **修复回声自对话（4.2.3）** — AutoStop 模式播放 TTS 期间暂停上行录音发送，TTS 结束后再恢复监听录音；避免扬声器播报被麦克风采集上传、云端把回声识别成用户说话导致 Speaking → Listening 循环“跟虚空对话”
 - **监听等待收敛** — `LISTEN_TIMEOUT_MS` 默认 120000 → 15000（15 秒无语音自动结束监听）
 - **会话防息屏** — `SCREEN_OFF_IDLE_SEC` 默认 0；会话期间 `systime_forbid_screensaver(1)` + 重置屏保计时，检测到外部进程关闭背光时自动调用 `systime_exit_screensaver()` 并恢复亮度

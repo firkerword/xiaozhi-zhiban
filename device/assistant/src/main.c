@@ -2127,10 +2127,9 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         subtitle_show_status("小智正在聆听");
         if (protocol_handler_is_connected(&app->proto))
         {
-            if (from == kStateConnecting)
-            {
-                protocol_handler_send_wake_detected(&app->proto, "小智小智");
-            }
+            /* 不再发送 listen detect 触发云端“我在呢”回复：
+             * 平台原厂唤醒提示音（say_hi_wav）已会回应“我在”，
+             * 再触发云端 TTS 会重复播报并延误用户开口。 */
             if (app->listening_mode == LISTENING_MODE_REALTIME && from == kStateSpeaking)
             {
                 PLOG_I("STATE", "Realtime模式: Speaking→Listening, 跳过重复start_listening");
