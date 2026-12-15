@@ -197,7 +197,8 @@ function render(){
   else if(mq.error){
     const err = String(mq.error).replace(/"/g,'&quot;');
     $('stMqtt').innerHTML = pill('连接失败','bad') +
-      `<span title="${err}" style="font-size:11px;color:#fca5a5;font-weight:600;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(mq.error)}</span>`;
+      `<span title="${err}" style="font-size:11px;line-height:1.35;color:#fca5a5;font-weight:600">${escapeHtml(mq.error)}</span>`;
+    $('stMqtt').style.flexWrap = 'wrap';
   }
   else { $('stMqtt').innerHTML = pill('连接中','warn'); }
 

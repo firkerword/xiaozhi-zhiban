@@ -55,8 +55,8 @@ STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 MQTT_HOST = str(OPTS.get("mqtt_host") or os.environ.get("MQTT_HOST", "")).strip()
 MQTT_PORT = int(OPTS.get("mqtt_port") or os.environ.get("MQTT_PORT", "1883"))
-MQTT_USER = str(OPTS.get("mqtt_user") or os.environ.get("MQTT_USER", ""))
-MQTT_PASS = str(OPTS.get("mqtt_pass") or os.environ.get("MQTT_PASS", ""))
+MQTT_USER = str(OPTS.get("mqtt_user") or os.environ.get("MQTT_USER", "")).strip()
+MQTT_PASS = str(OPTS.get("mqtt_pass") or os.environ.get("MQTT_PASS", "")).strip()
 MQTT_PREFIX = os.environ.get("MQTT_PREFIX", "xclock").strip("/") or "xclock"
 HA_DISCOVERY_PREFIX = os.environ.get("HA_DISCOVERY_PREFIX", "homeassistant").strip("/") or "homeassistant"
 
@@ -383,8 +383,16 @@ def on_mqtt_connect(client, userdata, flags, rc, properties=None):
         label = str(rc) if rc is not None else str(code)
         if label in ("", "0") and isinstance(code, int):
             label = str(code)
-        MQTT_STATUS["error"] = "broker rejected connection: %s" % label
-        log("MQTT connect failed: %s" % label)
+        auth_failed = ("not authorized" in label.lower()) or ("bad user" in label.lower()) or (code in (4, 5, 134, 135))
+        if auth_failed:
+            msg = "MQTT 账号或密码错误（%s）" % label
+            if not MQTT_USER or not MQTT_PASS:
+                msg = "未填写 MQTT 账号/密码，请在加载项配置中填写 mqtt_user 和 mqtt_pass"
+        else:
+            msg = "MQTT 连接被拒绝：%s" % label
+        MQTT_STATUS["error"] = msg
+        log("MQTT connect failed: %s (user_set=%s pass_set=%s)" %
+            (label, bool(MQTT_USER), bool(MQTT_PASS)))
         return
     MQTT_STATUS["connected"] = True
     MQTT_STATUS["error"] = None
@@ -484,7 +492,10 @@ def start_mqtt():
     try:
         MQTT_CLIENT.connect_async(MQTT_HOST, MQTT_PORT, 30)
         MQTT_CLIENT.loop_start()
-        log("MQTT bridge starting -> %s:%s" % (MQTT_HOST, MQTT_PORT))
+        log("MQTT bridge starting -> %s:%s (user_set=%s pass_set=%s)" %
+            (MQTT_HOST, MQTT_PORT, bool(MQTT_USER), bool(MQTT_PASS)))
+        if not MQTT_USER or not MQTT_PASS:
+            log("MQTT warning: mqtt_user / mqtt_pass 未填写，请在加载项配置页填写后重启")
     except Exception as e:
         MQTT_STATUS["error"] = str(e)
         log("MQTT init failed: %s" % e)
