@@ -41,6 +41,7 @@
 #define BL_BASE            "/sys/class/backlight/owl_backlight/"
 #define BL_POWER           BL_BASE "bl_power"
 #define BL_BRIGHTNESS      BL_BASE "brightness"
+#define GOODIX_KEY_HOME    102
 
 #define BATT_CAP_PATH      "/sys/class/power_supply/battery/capacity"
 #define BATT_STATUS_PATH   "/sys/class/power_supply/battery/status"
@@ -95,6 +96,7 @@ typedef struct {
     int idle_sec;
     int clock_sec;
     int utc_offset;
+    int home_longpress_ms;
 } clock_cfg_t;
 
 typedef enum {
@@ -112,9 +114,8 @@ static int g_in_grabbed = 0;
 
 static int g_fb_fd = -1;
 static uint16_t *g_fb = NULL;
-static size_t g_page_off_bytes = 0;
 static uint16_t *g_page = NULL;
-static uint8_t g_fb_backup[PAGE_BYTES];
+static uint8_t g_fb_backup[FB_MAP_BYTES];
 
 static clock_cfg_t g_cfg;
 static char g_cfg_path[256] = CFG_PATH_DEFAULT;
@@ -133,6 +134,11 @@ static int g_render_date = -1;
 
 static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
+
+/* 长按 HOME 键唤出时钟 */
+static int g_home_down = 0;
+static uint64_t g_home_down_ms = 0;
+static int g_home_long_fired = 0;
 
 /* ---------------- 小工具 ---------------- */
 static uint64_t mono_ms(void)
@@ -223,9 +229,10 @@ static void load_config(void)
     g_cfg.idle_sec = 30;
     g_cfg.clock_sec = 20;
     g_cfg.utc_offset = 8;
+    g_cfg.home_longpress_ms = 1500;
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {
-        log_msg("config %s not found, using defaults (enabled=1 idle=30 clock=20 tz=+8)", g_cfg_path);
+        log_msg("config %s not found, using defaults (enabled=1 idle=30 clock=20 tz=+8 home_long=1500)", g_cfg_path);
         return;
     }
     char line[256];
@@ -242,6 +249,7 @@ static void load_config(void)
         else if (!strcasecmp(k, "IDLE_SEC")) g_cfg.idle_sec = atoi(p);
         else if (!strcasecmp(k, "CLOCK_SEC")) g_cfg.clock_sec = atoi(p);
         else if (!strcasecmp(k, "UTC_OFFSET")) g_cfg.utc_offset = atoi(p);
+        else if (!strcasecmp(k, "HOME_LONGPRESS_MS")) g_cfg.home_longpress_ms = atoi(p);
     }
     fclose(fp);
     if (g_cfg.idle_sec < 3) g_cfg.idle_sec = 3;
@@ -250,8 +258,10 @@ static void load_config(void)
     if (g_cfg.clock_sec > CLOCK_SEC_MAX) g_cfg.clock_sec = CLOCK_SEC_MAX;
     if (g_cfg.utc_offset < -12) g_cfg.utc_offset = -12;
     if (g_cfg.utc_offset > 14) g_cfg.utc_offset = 14;
-    log_msg("config loaded: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d UTC_OFFSET=%d",
-            g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.utc_offset);
+    if (g_cfg.home_longpress_ms < 300) g_cfg.home_longpress_ms = 300;
+    if (g_cfg.home_longpress_ms > 5000) g_cfg.home_longpress_ms = 5000;
+    log_msg("config loaded: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d UTC_OFFSET=%d HOME_LONGPRESS_MS=%d",
+            g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.utc_offset, g_cfg.home_longpress_ms);
 }
 
 /* ---------------- 系统状态读取 ---------------- */
@@ -428,8 +438,17 @@ static int drain_inputs(int *wake)
             if (n != (ssize_t)sizeof(ev)) break;
             if (ev.type == EV_ABS) {
                 got = 1;
-            } else if (ev.type == EV_KEY && ev.value == 1) {
-                got = 1;
+            } else if (ev.type == EV_KEY) {
+                if (ev.value == 1) {
+                    got = 1;
+                    if (ev.code == GOODIX_KEY_HOME) {
+                        g_home_down = 1;
+                        g_home_down_ms = mono_ms();
+                        g_home_long_fired = 0;
+                    }
+                } else if (ev.value == 0 && ev.code == GOODIX_KEY_HOME) {
+                    g_home_down = 0;
+                }
             }
         }
     }
@@ -460,20 +479,9 @@ static int fb_open(void)
     return 0;
 }
 
-static int fb_select_visible_page(void)
+static void fb_select_page(int idx)
 {
-    char buf[64];
-    int yoff = 800;
-    if (read_file_str(FB_PAN_PATH, buf, sizeof(buf)) > 0) {
-        char *comma = strchr(buf, ',');
-        if (comma) yoff = atoi(comma + 1);
-    }
-    int page_idx = 0;
-    if (yoff >= FB_H) page_idx = 1;
-    if (yoff >= FB_H * 2) page_idx = 0;
-    g_page_off_bytes = (size_t)page_idx * PAGE_BYTES;
-    g_page = (uint16_t *)((uint8_t *)g_fb + g_page_off_bytes);
-    return 0;
+    g_page = (uint16_t *)((uint8_t *)g_fb + (size_t)(idx & 1) * PAGE_BYTES);
 }
 
 /* 在 800x480 横屏坐标绘制 alpha 蒙版到可见页 (旋转 90° 原生布局) */
@@ -550,7 +558,7 @@ static int batt_fill_maxx(void)
     return cached;
 }
 
-static void render_clock_into_fb(void)
+static void render_clock_page(void)
 {
     if (!g_page) return;
     /* 背景: 预旋转为原生布局, 直接整页拷贝 */
@@ -735,6 +743,16 @@ static void render_clock_into_fb(void)
     g_render_charging = charging;
 }
 
+/* 双缓冲两页都画: 不依赖 fb pan/当前可见页判定, 退出时两页一起恢复 */
+static void render_clock_into_fb(void)
+{
+    if (!g_fb) return;
+    for (int i = 0; i < 2; i++) {
+        fb_select_page(i);
+        render_clock_page();
+    }
+}
+
 /* ---------------- 状态切换 ---------------- */
 static void set_backlight_on(void)
 {
@@ -762,13 +780,12 @@ static int wait_launcher_stopped(int pid, int timeout_ms)
     return -1;
 }
 
-static int enter_clock(void)
+static int enter_clock(const char *reason)
 {
     if (fb_open() != 0) return -1;
-    fb_select_visible_page();
 
-    /* 保存当前可见页 */
-    memcpy(g_fb_backup, g_page, PAGE_BYTES);
+    /* 保存两页帧缓冲, 退出/息屏时整体恢复 */
+    memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
 
     int pid = find_pid_by_comm("launcher");
     if (pid <= 0) {
@@ -809,24 +826,27 @@ static int enter_clock(void)
     g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
     if (g_saved_brightness <= 0) g_saved_brightness = 400;
 
-    /* 确保背光亮起 */
+    /* 确保背光亮起（即使之前被其它进程关闭也接管点亮） */
+    write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
     write_sysfs_int(BL_POWER, 0);
 
     render_clock_into_fb();
     g_state = ST_CLOCK;
     g_clock_start_ms = mono_ms();
     g_last_render_check_ms = g_clock_start_ms;
-    log_msg("enter CLOCK: launcher pid=%d wd_remain=%lldms bright=%d",
-            pid, (long long)wd, g_saved_brightness);
+    log_msg("enter CLOCK (%s): launcher pid=%d wd_remain=%lldms bright=%d",
+            reason ? reason : "?", pid, (long long)wd, g_saved_brightness);
     return 0;
 }
 
 /* 恢复帧缓冲并恢复 launcher; keep_backlight_off=1 用于进入息屏 */
 static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *reason)
 {
-    if (g_page) {
-        memcpy(g_page, g_fb_backup, PAGE_BYTES);
+    if (g_fb) {
+        memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
     }
+    g_home_down = 0;
+    g_home_long_fired = 0;
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
@@ -860,8 +880,8 @@ static void wake_from_screen_off(const char *reason)
 static void cleanup_on_exit(void)
 {
     if (g_state == ST_CLOCK) {
-        if (g_page)
-            memcpy(g_page, g_fb_backup, PAGE_BYTES);
+        if (g_fb)
+            memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
         if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
         set_backlight_on();
@@ -962,18 +982,31 @@ int main(int argc, char **argv)
             if (g_sim_wake) g_sim_wake = 0;
 
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
-                /* 背光若已被原生息屏, 不主动点亮 */
-                if (read_file_int(BL_POWER, 0) == 1) {
-                    /* 原生息屏状态: 等待其被唤醒后再重新计时 */
-                    g_last_activity_ms = now;
-                } else if (now - g_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
-                    int r = enter_clock();
+                /* 长按 HOME 键立即唤出时钟（屏幕已息屏时按住同样有效） */
+                if (g_home_down && !g_home_long_fired &&
+                    now - g_home_down_ms >= (uint64_t)g_cfg.home_longpress_ms) {
+                    int r = enter_clock("home-longpress");
                     if (r == 0) {
-                        /* 进入成功, 立即进入 CLOCK 分支处理 */
+                        g_home_long_fired = 1;
+                        g_home_down = 0;
                         continue;
                     }
                     if (r == -2) {
-                        /* 看门狗余量不足, 短暂等待重试, 不重置计时 */
+                        msleep(100);
+                        continue;
+                    }
+                    log_msg("enter clock failed (%d), reset idle timer", r);
+                    g_home_long_fired = 1;
+                    g_home_down = 0;
+                    g_last_activity_ms = now;
+                }
+                /* 无操作达到 IDLE_SEC 自动进入; 背光即使被其它进程关闭也接管点亮 */
+                if (now - g_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
+                    int r = enter_clock("idle");
+                    if (r == 0) {
+                        continue;
+                    }
+                    if (r == -2) {
                         msleep(200);
                         continue;
                     }
