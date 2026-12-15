@@ -1,0 +1,1910 @@
+--- a/device/assistant/build.sh
++++ b/device/assistant/build.sh
+@@ -67,6 +67,9 @@
+ echo "[4/18] Compiling config_manager.o"
+ $CC $COMMON_CFLAGS -c "$PROJECT_DIR/src/config_manager.c" -o "$BUILD_DIR/config_manager.o"
+ 
++echo "[4b/20] Compiling json_util.o"
++$CC $COMMON_CFLAGS -c "$PROJECT_DIR/src/json_util.c" -o "$BUILD_DIR/json_util.o"
++
+ echo "[5/18] Compiling plog.o"
+ $CC $COMMON_CFLAGS -c "$PROJECT_DIR/src/plog.c" -o "$BUILD_DIR/plog.o"
+ 
+@@ -130,6 +133,7 @@
+     $BUILD_DIR/state_machine.o \
+     $BUILD_DIR/watchdog.o \
+     $BUILD_DIR/config_manager.o \
++    $BUILD_DIR/json_util.o \
+     $BUILD_DIR/plog.o \
+     $BUILD_DIR/wakeup_module.o \
+     $BUILD_DIR/audio_dispatcher.o \
+--- /dev/null
++++ b/device/assistant/include/json_util.h
+@@ -0,0 +1,103 @@
++/**
++ * @file json_util.h
++ * @brief 零分配、长度受限的 JSON 解析/转义工具
++ *
++ * 设计目标（面向 56MB 嵌入设备）:
++ *  - 不依赖 malloc, 不依赖 cJSON, 不要求输入以 '\0' 结尾
++ *  - 所有扫描都受 json_len 约束, 正确处理字符串与转义, 不会把字符串中的
++ *    '"' '{' '}' '[' ']' 当作结构符号
++ *  - 有最大嵌套深度限制, 防止恶意/异常深层 JSON 导致栈溢出
++ *  - 对象成员查找只匹配直接成员, 不会误命中嵌套对象或字符串内容里的同名键
++ */
++#ifndef JSON_UTIL_H
++#define JSON_UTIL_H
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++#define JSON_MAX_DEPTH 24
++
++typedef enum {
++    JSON_INVALID = 0,
++    JSON_NULL,
++    JSON_BOOL,
++    JSON_NUMBER,
++    JSON_STRING,
++    JSON_OBJECT,
++    JSON_ARRAY
++} json_type_t;
++
++/* 指向原始 JSON 中的一个完整值（字符串包含两端引号） */
++typedef struct {
++    const char *start;
++    size_t len;
++    json_type_t type;
++} json_val_t;
++
++/**
++ * 解析 buf 开头的第一个 JSON 值, 结果范围写入 *out。
++ * 不要求 buf 以 '\0' 结尾; 值之后的尾随字节会被忽略。
++ * @return 0 成功, -1 格式错误/被截断/超过 JSON_MAX_DEPTH
++ */
++int json_parse_value(const char *json, size_t len, json_val_t *out);
++
++/**
++ * 在对象 obj 的直接成员中查找 key。
++ * obj 应指向 '{' 开头、长度为 obj_len 的对象（可包含尾随数据）。
++ * @return 1 找到并写入 *out; 0 未找到; -1 对象格式错误
++ */
++int json_object_get(const char *obj, size_t obj_len, const char *key, json_val_t *out);
++
++/**
++ * 递归查找 key（对象成员/数组元素内），深度上限 max_depth。
++ * 仅用于结构不完全固定的响应（如 OTA），一般协议解析应使用 json_object_get。
++ * @return 1 找到; 0 未找到; -1 格式错误
++ */
++int json_find_key_recursive(const char *json, size_t len, const char *key,
++                            json_val_t *out, int max_depth);
++
++/**
++ * 取对象直接成员字符串并解码为 UTF-8（处理转义与 \uXXXX）。
++ * 输出始终保证 '\0' 结尾; 超长时在合法 UTF-8 边界截断。
++ * @return 1 成功; 0 未找到或不是字符串; -1 格式错误
++ */
++int json_object_get_str(const char *obj, size_t obj_len, const char *key,
++                        char *out, int out_size);
++
++/**
++ * 取对象直接成员整数（int64）。数字不要求以 '\0' 结尾, 有溢出检查。
++ * @return 1 成功; 0 未找到/类型不符; -1 格式错误或溢出
++ */
++int json_object_get_int64(const char *obj, size_t obj_len, const char *key, int64_t *out);
++
++/**
++ * 取数组第 index 个元素（从 0 开始）。
++ * @return 1 成功; 0 越界; -1 格式错误
++ */
++int json_array_get(const char *arr, size_t arr_len, int index, json_val_t *out);
++
++/**
++ * 值转换辅助。
++ * json_val_to_str: 1 成功; 0 类型不符; -1 格式错误
++ * json_val_to_int64: 1 成功; 0 类型不符; -1 格式错误/溢出
++ */
++int json_val_to_str(const json_val_t *v, char *out, int out_size);
++int json_val_to_int64(const json_val_t *v, int64_t *out);
++
++/**
++ * 把 src 转义成可放入 JSON 双引号内的内容（不含首尾引号）。
++ * 会转义 " \ 与控制字符(<0x20), 非 ASCII UTF-8 原样保留。
++ * 容量不足时在完整字符/完整转义序列边界截断, 输出始终合法且 '\0' 结尾。
++ * @return 0 完整写入; 1 因容量截断; -1 参数错误
++ */
++int json_escape_into(char *dst, size_t cap, const char *src);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* JSON_UTIL_H */
+--- a/device/assistant/src/config_manager.c
++++ b/device/assistant/src/config_manager.c
+@@ -16,6 +16,7 @@
+ #include "xiaozhi_config.h"
+ #include "plog.h"
+ #include "http_client.h"
++#include "json_util.h"
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -45,10 +46,10 @@
+     if (get_config("MAIN_WAKE_WORD", cfg->wake_word, sizeof(cfg->wake_word)) != 0 ||
+         cfg->wake_word[0] == '\0')
+     {
+-        strncpy(cfg->wake_word,
+-                "zhi ban zhi ban,sheng yin da yi dian,sheng yin xiao yi dian,"
+-                "ting zhi bo fang,ji xu bo fang,shang yi shou,xia yi shou,ni hao zhi dao",
+-                sizeof(cfg->wake_word) - 1);
++        snprintf(cfg->wake_word, sizeof(cfg->wake_word),
++                 "%s",
++                 "zhi ban zhi ban,sheng yin da yi dian,sheng yin xiao yi dian,"
++                 "ting zhi bo fang,ji xu bo fang,shang yi shou,xia yi shou,ni hao zhi dao");
+     }
+     PLOG_I("CFG", "唤醒词: %s", cfg->wake_word);
+ 
+@@ -170,46 +171,6 @@
+     }
+     PLOG_I("CFG", "已保存ws配置缓存");
+     return 0;
+-}
+-
+-/**
+- * @brief 从JSON字符串中提取指定键的字符串值
+- *        简易JSON解析，支持转义字符
+- * @param json JSON数据指针
+- * @param len JSON数据长度
+- * @param key 要查找的键名
+- * @param out 输出缓冲区
+- * @param out_size 输出缓冲区大小
+- * @return 输出缓冲区指针（成功），NULL（未找到）
+- */
+-static const char *find_json_str(const char *json, size_t len, const char *key, char *out, int out_size)
+-{
+-    char search[128];
+-    snprintf(search, sizeof(search), "\"%s\"", key);
+-    const char *p = memmem(json, len, search, strlen(search));
+-    if (!p)
+-        return NULL;
+-    p += strlen(search);
+-    while (p < json + len && (*p == ' ' || *p == ':' || *p == '\t'))
+-        p++;
+-    if (p >= json + len || *p != '"')
+-        return NULL;
+-    p++;
+-    int i = 0;
+-    while (p < json + len && *p != '"' && i < out_size - 1)
+-    {
+-        if (*p == '\\' && p + 1 < json + len)
+-        {
+-            p++;
+-            out[i++] = *p++;
+-        }
+-        else
+-        {
+-            out[i++] = *p++;
+-        }
+-    }
+-    out[i] = '\0';
+-    return out;
+ }
+ 
+ /**
+@@ -259,7 +220,7 @@
+         else
+         {
+             /* 无缓存则使用默认URL */
+-            strncpy(cfg->ws_url, DEFAULT_WS_URL, sizeof(cfg->ws_url) - 1);
++            snprintf(cfg->ws_url, sizeof(cfg->ws_url), "%s", DEFAULT_WS_URL);
+             cfg->ws_token[0] = '\0';
+             cfg->has_ws_config = 1;
+             cfg->needs_activation = 1;
+@@ -272,47 +233,58 @@
+ 
+     PLOG_I("CFG", "OTA响应: %s", response.body);
+ 
+-    /* 解析OTA响应中的websocket配置和激活码 */
++    /* 解析OTA响应中的websocket配置和激活码（长度受限 JSON 解析, 不再全文 memmem） */
+     char ws_url[512] = {0};
+     char ws_token[512] = {0};
+     char activation_code[64] = {0};
+ 
+-    const char *ws_start = memmem(response.body, response.body_len, "\"websocket\"", 11);
+-    if (ws_start)
+-    {
+-        size_t ws_len = response.body_len - (ws_start - response.body);
+-        find_json_str(ws_start, ws_len, "url", ws_url, sizeof(ws_url));
+-        find_json_str(ws_start, ws_len, "token", ws_token, sizeof(ws_token));
+-        char ver_str[16] = {0};
+-        find_json_str(ws_start, ws_len, "version", ver_str, sizeof(ver_str));
+-        if (ver_str[0])
+-        {
+-            int ver = atoi(ver_str);
++    json_val_t ws_obj;
++    if (json_find_key_recursive(response.body, response.body_len, "websocket", &ws_obj, 8) == 1 &&
++        ws_obj.type == JSON_OBJECT)
++    {
++        json_object_get_str(ws_obj.start, ws_obj.len, "url", ws_url, sizeof(ws_url));
++        json_object_get_str(ws_obj.start, ws_obj.len, "token", ws_token, sizeof(ws_token));
++        int64_t ver = 0;
++        if (json_object_get_int64(ws_obj.start, ws_obj.len, "version", &ver) == 1)
++        {
+             if (ver >= 1 && ver <= 3)
+-                cfg->ws_protocol_version = ver;
++                cfg->ws_protocol_version = (int)ver;
++        }
++        else
++        {
++            /* 兼容 version 以字符串形式下发 */
++            char ver_str[16] = {0};
++            if (json_object_get_str(ws_obj.start, ws_obj.len, "version", ver_str, sizeof(ver_str)) == 1 &&
++                ver_str[0])
++            {
++                int v = atoi(ver_str);
++                if (v >= 1 && v <= 3)
++                    cfg->ws_protocol_version = v;
++            }
+         }
+     }
+ 
+     /* OTA 下发的 "mqtt" 段已忽略: MQTT+UDP 传输路线于 2026-08-30 移除,
+      * 设备恒走 WebSocket(见 protocol_handler.h 注释) */
+ 
+-    const char *act_start = memmem(response.body, response.body_len, "\"activation\"", 12);
+-    if (act_start)
+-    {
+-        find_json_str(act_start, response.body_len - (act_start - response.body), "code", activation_code, sizeof(activation_code));
++    json_val_t act_obj;
++    if (json_find_key_recursive(response.body, response.body_len, "activation", &act_obj, 8) == 1 &&
++        act_obj.type == JSON_OBJECT)
++    {
++        json_object_get_str(act_obj.start, act_obj.len, "code", activation_code, sizeof(activation_code));
+     }
+ 
+     if (ws_url[0] && ws_token[0])
+     {
+         /* 设备已激活，获取到WebSocket配置 */
+-        strncpy(cfg->ws_url, ws_url, sizeof(cfg->ws_url) - 1);
+-        strncpy(cfg->ws_token, ws_token, sizeof(cfg->ws_token) - 1);
++        snprintf(cfg->ws_url, sizeof(cfg->ws_url), "%s", ws_url);
++        snprintf(cfg->ws_token, sizeof(cfg->ws_token), "%s", ws_token);
+         cfg->has_ws_config = 1;
+         cfg->needs_activation = 0;
+ 
+         if (activation_code[0])
+         {
+-            strncpy(cfg->activation_code, activation_code, sizeof(cfg->activation_code) - 1);
++            snprintf(cfg->activation_code, sizeof(cfg->activation_code), "%s", activation_code);
+         }
+         save_ws_config_cache(ws_url, ws_token, cfg->activation_code);
+ 
+@@ -322,7 +294,7 @@
+     {
+         /* 设备未激活，需要用户输入激活码 */
+         cfg->needs_activation = 1;
+-        strncpy(cfg->activation_code, activation_code, sizeof(cfg->activation_code) - 1);
++        snprintf(cfg->activation_code, sizeof(cfg->activation_code), "%s", activation_code);
+         PLOG_W("CFG", "OTA: 设备未激活, 激活码=%s", activation_code);
+ 
+         if (cfg->has_ws_config)
+@@ -338,7 +310,7 @@
+ 
+         if (!cfg->has_ws_config)
+         {
+-            strncpy(cfg->ws_url, DEFAULT_WS_URL, sizeof(cfg->ws_url) - 1);
++            snprintf(cfg->ws_url, sizeof(cfg->ws_url), "%s", DEFAULT_WS_URL);
+             cfg->ws_token[0] = '\0';
+             cfg->has_ws_config = 1;
+         }
+@@ -388,7 +360,8 @@
+     }
+ 
+     /* 未获取到有效MAC，使用全零默认值 */
+-    strncpy(buf, "00:00:00:00:00:00", buf_size - 1);
++    if (buf_size > 0)
++        snprintf(buf, (size_t)buf_size, "%s", "00:00:00:00:00:00");
+     return -1;
+ }
+ 
+@@ -488,15 +461,15 @@
+     if (get_config("MAIN_WAKE_WORD", new_wake_word, sizeof(new_wake_word)) != 0 ||
+         new_wake_word[0] == '\0')
+     {
+-        strncpy(new_wake_word,
+-                "zhi ban zhi ban,sheng yin da yi dian,sheng yin xiao yi dian,"
+-                "ting zhi bo fang,ji xu bo fang,shang yi shou,xia yi shou,ni hao zhi dao",
+-                sizeof(new_wake_word) - 1);
++        snprintf(new_wake_word, sizeof(new_wake_word),
++                 "%s",
++                 "zhi ban zhi ban,sheng yin da yi dian,sheng yin xiao yi dian,"
++                 "ting zhi bo fang,ji xu bo fang,shang yi shou,xia yi shou,ni hao zhi dao");
+     }
+     if (strcmp(cfg->wake_word, new_wake_word) != 0)
+     {
+         PLOG_I("CFG", "唤醒词变更: [%s] -> [%s]", cfg->wake_word, new_wake_word);
+-        strncpy(cfg->wake_word, new_wake_word, sizeof(cfg->wake_word) - 1);
++        snprintf(cfg->wake_word, sizeof(cfg->wake_word), "%s", new_wake_word);
+         changed = 1;
+     }
+ 
+@@ -509,7 +482,7 @@
+     if (strcmp(cfg->wake_thresh, new_wake_thresh) != 0)
+     {
+         PLOG_I("CFG", "唤醒阈值变更: [%s] -> [%s]", cfg->wake_thresh, new_wake_thresh);
+-        strncpy(cfg->wake_thresh, new_wake_thresh, sizeof(cfg->wake_thresh) - 1);
++        snprintf(cfg->wake_thresh, sizeof(cfg->wake_thresh), "%s", new_wake_thresh);
+         changed = 1;
+     }
+ 
+@@ -537,8 +510,8 @@
+                 if (strcmp(cfg->ws_url, line1) != 0 || strcmp(cfg->ws_token, line2) != 0)
+                 {
+                     PLOG_I("CFG", "ws配置变更: url=[%s]->[%s]", cfg->ws_url, line1);
+-                    strncpy(cfg->ws_url, line1, sizeof(cfg->ws_url) - 1);
+-                    strncpy(cfg->ws_token, line2, sizeof(cfg->ws_token) - 1);
++                    snprintf(cfg->ws_url, sizeof(cfg->ws_url), "%s", line1);
++                    snprintf(cfg->ws_token, sizeof(cfg->ws_token), "%s", line2);
+                     cfg->has_ws_config = 1;
+                     changed = 1;
+                 }
+--- /dev/null
++++ b/device/assistant/src/json_util.c
+@@ -0,0 +1,647 @@
++/**
++ * @file json_util.c
++ * @brief 零分配、长度受限 JSON 解析/转义实现（详见 json_util.h）
++ */
++#include "json_util.h"
++#include <string.h>
++
++/* ---------------- 内部扫描 ---------------- */
++
++static inline void skip_ws(const char **pp, const char *end)
++{
++    const char *p = *pp;
++    while (p < end && (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n'))
++        p++;
++    *pp = p;
++}
++
++static inline int hex_val(char c)
++{
++    if (c >= '0' && c <= '9') return c - '0';
++    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
++    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
++    return -1;
++}
++
++/* p 指向 '"'; 成功时把 *pp 移到结束引号之后 */
++static int scan_string(const char **pp, const char *end)
++{
++    const char *p = *pp;
++    if (p >= end || *p != '"') return -1;
++    p++;
++    while (p < end) {
++        unsigned char c = (unsigned char)*p++;
++        if (c == '"') {
++            *pp = p;
++            return 0;
++        }
++        if (c < 0x20) return -1; /* 未转义控制字符非法 */
++        if (c == '\\') {
++            if (p >= end) return -1;
++            char e = *p++;
++            if (e == 'u') {
++                for (int i = 0; i < 4; i++) {
++                    if (p >= end || hex_val(*p) < 0) return -1;
++                    p++;
++                }
++            } else if (e == '"' || e == '\\' || e == '/' || e == 'b' ||
++                       e == 'f' || e == 'n' || e == 'r' || e == 't') {
++                /* ok */
++            } else {
++                return -1;
++            }
++        }
++    }
++    return -1; /* 未闭合 */
++}
++
++static int scan_number(const char **pp, const char *end)
++{
++    const char *p = *pp;
++    if (p < end && *p == '-') p++;
++    if (p >= end) return -1;
++    if (*p == '0') {
++        p++;
++    } else if (*p >= '1' && *p <= '9') {
++        while (p < end && *p >= '0' && *p <= '9') p++;
++    } else {
++        return -1;
++    }
++    if (p < end && *p == '.') {
++        p++;
++        if (p >= end || *p < '0' || *p > '9') return -1;
++        while (p < end && *p >= '0' && *p <= '9') p++;
++    }
++    if (p < end && (*p == 'e' || *p == 'E')) {
++        p++;
++        if (p < end && (*p == '+' || *p == '-')) p++;
++        if (p >= end || *p < '0' || *p > '9') return -1;
++        while (p < end && *p >= '0' && *p <= '9') p++;
++    }
++    *pp = p;
++    return 0;
++}
++
++static int scan_value(const char **pp, const char *end, int depth);
++
++static int scan_object(const char **pp, const char *end, int depth)
++{
++    const char *p = *pp;
++    if (p >= end || *p != '{') return -1;
++    p++;
++    skip_ws(&p, end);
++    if (p < end && *p == '}') {
++        *pp = p + 1;
++        return 0;
++    }
++    for (;;) {
++        skip_ws(&p, end);
++        if (p >= end || *p != '"') return -1;
++        if (scan_string(&p, end) != 0) return -1;
++        skip_ws(&p, end);
++        if (p >= end || *p != ':') return -1;
++        p++;
++        skip_ws(&p, end);
++        if (scan_value(&p, end, depth + 1) != 0) return -1;
++        skip_ws(&p, end);
++        if (p >= end) return -1;
++        if (*p == ',') {
++            p++;
++            continue;
++        }
++        if (*p == '}') {
++            *pp = p + 1;
++            return 0;
++        }
++        return -1;
++    }
++}
++
++static int scan_array(const char **pp, const char *end, int depth)
++{
++    const char *p = *pp;
++    if (p >= end || *p != '[') return -1;
++    p++;
++    skip_ws(&p, end);
++    if (p < end && *p == ']') {
++        *pp = p + 1;
++        return 0;
++    }
++    for (;;) {
++        skip_ws(&p, end);
++        if (scan_value(&p, end, depth + 1) != 0) return -1;
++        skip_ws(&p, end);
++        if (p >= end) return -1;
++        if (*p == ',') {
++            p++;
++            continue;
++        }
++        if (*p == ']') {
++            *pp = p + 1;
++            return 0;
++        }
++        return -1;
++    }
++}
++
++static int scan_value(const char **pp, const char *end, int depth)
++{
++    if (depth > JSON_MAX_DEPTH) return -1;
++    const char *p = *pp;
++    if (p >= end) return -1;
++    switch (*p) {
++    case '{':
++        return scan_object(pp, end, depth);
++    case '[':
++        return scan_array(pp, end, depth);
++    case '"':
++        return scan_string(pp, end);
++    case 't':
++        if (end - p >= 4 && memcmp(p, "true", 4) == 0) { *pp = p + 4; return 0; }
++        return -1;
++    case 'f':
++        if (end - p >= 5 && memcmp(p, "false", 5) == 0) { *pp = p + 5; return 0; }
++        return -1;
++    case 'n':
++        if (end - p >= 4 && memcmp(p, "null", 4) == 0) { *pp = p + 4; return 0; }
++        return -1;
++    default:
++        return scan_number(pp, end);
++    }
++}
++
++static json_type_t value_type(const char *p, const char *end)
++{
++    if (p >= end) return JSON_INVALID;
++    switch (*p) {
++    case '{': return JSON_OBJECT;
++    case '[': return JSON_ARRAY;
++    case '"': return JSON_STRING;
++    case 't':
++    case 'f': return JSON_BOOL;
++    case 'n': return JSON_NULL;
++    default:  return JSON_NUMBER;
++    }
++}
++
++int json_parse_value(const char *json, size_t len, json_val_t *out)
++{
++    if (!json || !out) return -1;
++    const char *end = json + len;
++    const char *p = json;
++    skip_ws(&p, end);
++    if (p >= end) return -1;
++    const char *start = p;
++    json_type_t t = value_type(p, end);
++    if (scan_value(&p, end, 1) != 0) return -1;
++    out->start = start;
++    out->len = (size_t)(p - start);
++    out->type = t;
++    return 0;
++}
++
++/* 解码原始字符串内容（s 指向首字符，len 为引号之间的长度） */
++static int decode_string_content(const char *s, size_t len, char *out, int out_size)
++{
++    if (!out || out_size <= 0) return -1;
++    const char *p = s;
++    const char *end = s + len;
++    int o = 0;
++    int cap = out_size - 1;
++    int truncated = 0;
++
++    while (p < end) {
++        unsigned char c = (unsigned char)*p++;
++        char tmp[4];
++        int n = 0;
++
++        if (c == '\\') {
++            if (p >= end) break;
++            char e = *p++;
++            switch (e) {
++            case '"':  tmp[0] = '"';  n = 1; break;
++            case '\\': tmp[0] = '\\'; n = 1; break;
++            case '/':  tmp[0] = '/';  n = 1; break;
++            case 'b':  tmp[0] = '\b'; n = 1; break;
++            case 'f':  tmp[0] = '\f'; n = 1; break;
++            case 'n':  tmp[0] = '\n'; n = 1; break;
++            case 'r':  tmp[0] = '\r'; n = 1; break;
++            case 't':  tmp[0] = '\t'; n = 1; break;
++            case 'u': {
++                if (end - p < 4) { out[o] = '\0'; return -1; }
++                uint32_t cp = 0;
++                for (int i = 0; i < 4; i++) {
++                    int hv = hex_val(p[i]);
++                    if (hv < 0) { out[o] = '\0'; return -1; }
++                    cp = (cp << 4) | (uint32_t)hv;
++                }
++                p += 4;
++                /* 处理 UTF-16 代理对 */
++                if (cp >= 0xD800 && cp <= 0xDBFF) {
++                    if (end - p >= 6 && p[0] == '\\' && p[1] == 'u') {
++                        uint32_t lo = 0;
++                        int ok = 1;
++                        for (int i = 0; i < 4; i++) {
++                            int hv = hex_val(p[2 + i]);
++                            if (hv < 0) { ok = 0; break; }
++                            lo = (lo << 4) | (uint32_t)hv;
++                        }
++                        if (ok && lo >= 0xDC00 && lo <= 0xDFFF) {
++                            cp = 0x10000u + ((cp - 0xD800u) << 10) + (lo - 0xDC00u);
++                            p += 6;
++                        } else {
++                            cp = 0xFFFDu;
++                        }
++                    } else {
++                        cp = 0xFFFDu;
++                    }
++                } else if (cp >= 0xDC00 && cp <= 0xDFFF) {
++                    cp = 0xFFFDu;
++                }
++                if (cp < 0x80) {
++                    tmp[0] = (char)cp; n = 1;
++                } else if (cp < 0x800) {
++                    tmp[0] = (char)(0xC0 | (cp >> 6));
++                    tmp[1] = (char)(0x80 | (cp & 0x3F));
++                    n = 2;
++                } else if (cp < 0x10000) {
++                    tmp[0] = (char)(0xE0 | (cp >> 12));
++                    tmp[1] = (char)(0x80 | ((cp >> 6) & 0x3F));
++                    tmp[2] = (char)(0x80 | (cp & 0x3F));
++                    n = 3;
++                } else {
++                    tmp[0] = (char)(0xF0 | (cp >> 18));
++                    tmp[1] = (char)(0x80 | ((cp >> 12) & 0x3F));
++                    tmp[2] = (char)(0x80 | ((cp >> 6) & 0x3F));
++                    tmp[3] = (char)(0x80 | (cp & 0x3F));
++                    n = 4;
++                }
++                break;
++            }
++            default:
++                /* 兼容旧实现: 未知转义按字符本身处理 */
++                tmp[0] = e; n = 1; break;
++            }
++        } else if (c < 0x80) {
++            tmp[0] = (char)c; n = 1;
++        } else {
++            /* 原样保留 UTF-8 序列, 但按完整字符截断 */
++            int extra = 0;
++            if ((c & 0xE0) == 0xC0) extra = 1;
++            else if ((c & 0xF0) == 0xE0) extra = 2;
++            else if ((c & 0xF8) == 0xF0) extra = 3;
++            if (p + extra > end) { truncated = 1; break; }
++            tmp[0] = (char)c;
++            for (int i = 1; i <= extra; i++) tmp[i] = *p++;
++            n = 1 + extra;
++        }
++
++        if (o + n > cap) {
++            truncated = 1;
++            break;
++        }
++        memcpy(out + o, tmp, (size_t)n);
++        o += n;
++    }
++    out[o] = '\0';
++    (void)truncated;
++    return 0;
++}
++
++/* ---------------- 对象/数组访问 ---------------- */
++
++/* 解码对象键名用于比较；返回 1 匹配, 0 不匹配, -1 格式错误 */
++static int key_matches(const char *raw_start, size_t raw_len, const char *key)
++{
++    char kbuf[128];
++    if (raw_len >= sizeof(kbuf)) return 0; /* 正常协议键名都很短, 超长不可能是目标键 */
++    if (decode_string_content(raw_start, raw_len, kbuf, (int)sizeof(kbuf)) != 0) return -1;
++    return strcmp(kbuf, key) == 0 ? 1 : 0;
++}
++
++/* 扫描对象/数组直接成员，遇到目标 key 返回值 span */
++int json_object_get(const char *obj, size_t obj_len, const char *key, json_val_t *out)
++{
++    if (!obj || !key || obj_len == 0) return -1;
++    const char *p = obj;
++    const char *end = obj + obj_len;
++    skip_ws(&p, end);
++    if (p >= end || *p != '{') return -1;
++    p++;
++    skip_ws(&p, end);
++    if (p < end && *p == '}') return 0;
++    json_val_t match;
++    int found = 0;
++    for (;;) {
++        skip_ws(&p, end);
++        if (p >= end || *p != '"') return -1;
++        const char *key_open = p;
++        if (scan_string(&p, end) != 0) return -1;
++        /* key_open 指向 '"', 内容范围: key_open+1 .. p-1 */
++        const char *raw_key = key_open + 1;
++        size_t raw_key_len = (size_t)((p - 1) - raw_key);
++        skip_ws(&p, end);
++        if (p >= end || *p != ':') return -1;
++        p++;
++        skip_ws(&p, end);
++        if (p >= end) return -1;
++        const char *val_start = p;
++        json_type_t t = value_type(p, end);
++        if (scan_value(&p, end, 1) != 0) return -1;
++        const char *val_end = p;
++        if (!found) {
++            int m = key_matches(raw_key, raw_key_len, key);
++            if (m < 0) return -1;
++            if (m == 1) {
++                match.start = val_start;
++                match.len = (size_t)(val_end - val_start);
++                match.type = t;
++                found = 1;
++            }
++        }
++        skip_ws(&p, end);
++        if (p >= end) return -1;
++        if (*p == ',') {
++            p++;
++            continue;
++        }
++        if (*p == '}') {
++            /* 完整校验对象后再返回值, 避免畸形/截断 JSON 被当作有效消息处理 */
++            if (found) {
++                if (out) *out = match;
++                return 1;
++            }
++            return 0;
++        }
++        return -1;
++    }
++}
++
++int json_find_key_recursive(const char *json, size_t len, const char *key,
++                            json_val_t *out, int max_depth)
++{
++    if (!json || !key || !out) return -1;
++    json_val_t root;
++    if (json_parse_value(json, len, &root) != 0) return -1;
++    if (max_depth <= 0) max_depth = 1;
++    if (max_depth > JSON_MAX_DEPTH) max_depth = JSON_MAX_DEPTH;
++
++    /* 迭代式深度优先搜索, 显式栈避免深递归 */
++    typedef struct { const char *start; size_t len; int depth; } frame_t;
++    frame_t stack[JSON_MAX_DEPTH + 2];
++    int sp = 0;
++
++    /* 根若是对象, 先查直接成员? 这里统一在遍历对象成员时匹配 */
++    int direct = (root.type == JSON_OBJECT) ? json_object_get(root.start, root.len, key, out) : 0;
++    if (direct == 1) return 1;
++    if (direct < 0) return -1;
++
++    if (root.type == JSON_OBJECT || root.type == JSON_ARRAY) {
++        stack[sp].start = root.start;
++        stack[sp].len = root.len;
++        stack[sp].depth = 1;
++        sp++;
++    }
++
++    while (sp > 0) {
++        frame_t fr = stack[--sp];
++        if (fr.depth > max_depth) continue;
++        const char *p = fr.start;
++        const char *end = fr.start + fr.len;
++        if (fr.start >= end) continue;
++        if (*p == '{') {
++            p++;
++            skip_ws(&p, end);
++            if (p < end && *p == '}') continue;
++            for (;;) {
++                skip_ws(&p, end);
++                if (p >= end || *p != '"') return -1;
++                const char *key_open = p;
++                if (scan_string(&p, end) != 0) return -1;
++                const char *raw_key = key_open + 1;
++                size_t raw_key_len = (size_t)((p - 1) - raw_key);
++                skip_ws(&p, end);
++                if (p >= end || *p != ':') return -1;
++                p++;
++                skip_ws(&p, end);
++                if (p >= end) return -1;
++                const char *vs = p;
++                json_type_t t = value_type(p, end);
++                if (scan_value(&p, end, 1) != 0) return -1;
++                const char *ve = p;
++                int m = key_matches(raw_key, raw_key_len, key);
++                if (m < 0) return -1;
++                if (m == 1) {
++                    out->start = vs;
++                    out->len = (size_t)(ve - vs);
++                    out->type = t;
++                    return 1;
++                }
++                if (t == JSON_OBJECT || t == JSON_ARRAY) {
++                    if (fr.depth + 1 <= max_depth && sp < (int)(sizeof(stack) / sizeof(stack[0]))) {
++                        stack[sp].start = vs;
++                        stack[sp].len = (size_t)(ve - vs);
++                        stack[sp].depth = fr.depth + 1;
++                        sp++;
++                    }
++                }
++                skip_ws(&p, end);
++                if (p >= end) return -1;
++                if (*p == ',') { p++; continue; }
++                if (*p == '}') break;
++                return -1;
++            }
++        } else if (*p == '[') {
++            p++;
++            skip_ws(&p, end);
++            if (p < end && *p == ']') continue;
++            for (;;) {
++                skip_ws(&p, end);
++                if (p >= end) return -1;
++                const char *vs = p;
++                json_type_t t = value_type(p, end);
++                if (scan_value(&p, end, 1) != 0) return -1;
++                const char *ve = p;
++                if (t == JSON_OBJECT || t == JSON_ARRAY) {
++                    if (fr.depth + 1 <= max_depth && sp < (int)(sizeof(stack) / sizeof(stack[0]))) {
++                        stack[sp].start = vs;
++                        stack[sp].len = (size_t)(ve - vs);
++                        stack[sp].depth = fr.depth + 1;
++                        sp++;
++                    }
++                }
++                skip_ws(&p, end);
++                if (p >= end) return -1;
++                if (*p == ',') { p++; continue; }
++                if (*p == ']') break;
++                return -1;
++            }
++        }
++    }
++    return 0;
++}
++
++int json_val_to_str(const json_val_t *v, char *out, int out_size)
++{
++    if (!out || out_size <= 0) return -1;
++    out[0] = '\0';
++    if (!v) return -1;
++    if (v->type != JSON_STRING) return 0;
++    if (v->len < 2 || v->start[0] != '"') return -1;
++    /* 值 span 已在解析时验证, 这里解码内容部分 */
++    if (decode_string_content(v->start + 1, v->len - 2, out, out_size) != 0) {
++        out[0] = '\0';
++        return -1;
++    }
++    return 1;
++}
++
++int json_val_to_int64(const json_val_t *v, int64_t *out)
++{
++    if (!v || !out) return -1;
++    if (v->type != JSON_NUMBER) return 0;
++    const char *p = v->start;
++    const char *end = v->start + v->len;
++    int neg = 0;
++    if (p < end && *p == '-') { neg = 1; p++; }
++    if (p >= end) return -1;
++    uint64_t acc = 0;
++    uint64_t limit = neg ? (1ULL << 63) : ((1ULL << 63) - 1ULL);
++    int digits = 0;
++    while (p < end && *p >= '0' && *p <= '9') {
++        unsigned d = (unsigned)(*p - '0');
++        if (acc > (limit - d) / 10ULL) return -1; /* 溢出 */
++        acc = acc * 10ULL + d;
++        digits++;
++        p++;
++    }
++    if (digits == 0) return -1;
++    /* 不接受小数/指数形式作为整数 */
++    if (p != end) return 0;
++    if (neg) {
++        if (acc == (1ULL << 63)) *out = INT64_MIN;
++        else *out = -(int64_t)acc;
++    } else {
++        *out = (int64_t)acc;
++    }
++    return 1;
++}
++
++int json_object_get_str(const char *obj, size_t obj_len, const char *key,
++                        char *out, int out_size)
++{
++    json_val_t v;
++    int r = json_object_get(obj, obj_len, key, &v);
++    if (r != 1) {
++        if (out && out_size > 0) out[0] = '\0';
++        return r;
++    }
++    return json_val_to_str(&v, out, out_size);
++}
++
++int json_object_get_int64(const char *obj, size_t obj_len, const char *key, int64_t *out)
++{
++    json_val_t v;
++    int r = json_object_get(obj, obj_len, key, &v);
++    if (r != 1) return r;
++    return json_val_to_int64(&v, out);
++}
++
++int json_array_get(const char *arr, size_t arr_len, int index, json_val_t *out)
++{
++    if (!arr || arr_len == 0 || index < 0) return -1;
++    const char *p = arr;
++    const char *end = arr + arr_len;
++    skip_ws(&p, end);
++    if (p >= end || *p != '[') return -1;
++    p++;
++    skip_ws(&p, end);
++    if (p < end && *p == ']') return 0;
++    int i = 0;
++    for (;;) {
++        skip_ws(&p, end);
++        if (p >= end) return -1;
++        const char *vs = p;
++        json_type_t t = value_type(p, end);
++        if (scan_value(&p, end, 1) != 0) return -1;
++        const char *ve = p;
++        if (i == index) {
++            if (out) {
++                out->start = vs;
++                out->len = (size_t)(ve - vs);
++                out->type = t;
++            }
++            return 1;
++        }
++        i++;
++        skip_ws(&p, end);
++        if (p >= end) return -1;
++        if (*p == ',') { p++; continue; }
++        if (*p == ']') return 0;
++        return -1;
++    }
++}
++
++/* ---------------- 转义 ---------------- */
++
++int json_escape_into(char *dst, size_t cap, const char *src)
++{
++    if (!dst || cap == 0) return -1;
++    if (!src) src = "";
++    size_t o = 0;
++    int truncated = 0;
++    const unsigned char *p = (const unsigned char *)src;
++
++    while (*p) {
++        unsigned char c = *p;
++        const char *enc = NULL;
++        char ubuf[8];
++        size_t elen = 0;
++        if (c == '"' || c == '\\') {
++            ubuf[0] = '\\'; ubuf[1] = (char)c; elen = 2; enc = ubuf;
++        } else if (c == '\b') { ubuf[0] = '\\'; ubuf[1] = 'b'; elen = 2; enc = ubuf; }
++        else if (c == '\f') { ubuf[0] = '\\'; ubuf[1] = 'f'; elen = 2; enc = ubuf; }
++        else if (c == '\n') { ubuf[0] = '\\'; ubuf[1] = 'n'; elen = 2; enc = ubuf; }
++        else if (c == '\r') { ubuf[0] = '\\'; ubuf[1] = 'r'; elen = 2; enc = ubuf; }
++        else if (c == '\t') { ubuf[0] = '\\'; ubuf[1] = 't'; elen = 2; enc = ubuf; }
++        else if (c < 0x20) {
++            static const char hex[] = "0123456789abcdef";
++            ubuf[0] = '\\'; ubuf[1] = 'u'; ubuf[2] = '0'; ubuf[3] = '0';
++            ubuf[4] = hex[(c >> 4) & 0xF];
++            ubuf[5] = hex[c & 0xF];
++            elen = 6; enc = ubuf;
++        } else if (c < 0x80) {
++            ubuf[0] = (char)c; elen = 1; enc = ubuf;
++        } else {
++            /* 多字节 UTF-8: 按完整序列处理, 避免截断出非法 UTF-8 */
++            size_t n = 1;
++            if ((c & 0xE0) == 0xC0) n = 2;
++            else if ((c & 0xF0) == 0xE0) n = 3;
++            else if ((c & 0xF8) == 0xF0) n = 4;
++            size_t avail = 1;
++            while (avail < n && p[avail] != 0) avail++;
++            if (avail < n) {
++                truncated = 1;
++                break;
++            }
++            if (o + n > cap - 1) {
++                truncated = 1;
++                break;
++            }
++            memcpy(dst + o, p, n);
++            o += n;
++            p += n;
++            continue;
++        }
++
++        if (o + elen > cap - 1) {
++            truncated = 1;
++            break;
++        }
++        memcpy(dst + o, enc, elen);
++        o += elen;
++        p++;
++    }
++    dst[o] = '\0';
++    return truncated ? 1 : 0;
++}
+--- a/device/assistant/src/mcp_handler.c
++++ b/device/assistant/src/mcp_handler.c
+@@ -27,6 +27,7 @@
+ #include "platform_power.h"
+ #include "use_limit.h"
+ #include "display_ctrl.h"
++#include "json_util.h"
+ #include "reverse/applib_api.h"   /* get_config/set_config/sync_config (libapconfig) */
+ 
+ /* 动态加载符号的宏，加载失败时输出警告日志 */
+@@ -107,127 +108,65 @@
+ }
+ 
+ /**
+- * @brief 从JSON数据中查找指定键的字符串值
+- * @param json JSON数据指针
+- * @param len JSON数据长度
+- * @param key 要查找的键名
+- * @param out 输出缓冲区
+- * @param out_size 输出缓冲区大小
+- * @return 找到返回输出缓冲区指针，未找到返回NULL
+- */
+-static const char *find_string(const char *json, size_t len, const char *key, char *out, int out_size)
+-{
+-    char search_key[128];
+-    snprintf(search_key, sizeof(search_key), "\"%s\"", key);
+-
+-    const char *p = (const char *)memmem(json, len, search_key, strlen(search_key));
+-    if (!p)
+-        return NULL;
+-
+-    p += strlen(search_key);
+-    while (p < json + len && (*p == ' ' || *p == ':' || *p == '\t'))
+-        p++;
+-    if (p >= json + len || *p != '"')
+-        return NULL;
+-    p++;
+-
+-    /* 提取字符串值，处理转义字符 */
+-    int i = 0;
+-    while (p < json + len && *p != '"' && i < out_size - 1)
+-    {
+-        if (*p == '\\' && p + 1 < json + len)
+-        {
+-            p++;
+-            switch (*p)
+-            {
+-            case 'n':
+-                out[i++] = '\n';
+-                break;
+-            case 'r':
+-                out[i++] = '\r';
+-                break;
+-            case 't':
+-                out[i++] = '\t';
+-                break;
+-            case '"':
+-                out[i++] = '"';
+-                break;
+-            case '\\':
+-                out[i++] = '\\';
+-                break;
+-            default:
+-                out[i++] = *p;
+-                break;
+-            }
+-        }
+-        else
+-        {
+-            out[i++] = *p;
+-        }
+-        p++;
+-    }
+-    out[i] = '\0';
+-    return out;
+-}
+-
+-/**
+- * @brief 从JSON数据中查找指定键的整数值
+- * @param json JSON数据指针
+- * @param len JSON数据长度
+- * @param key 要查找的键名
+- * @param default_val 默认值
+- * @return 找到的整数值，未找到返回默认值
+- */
+-static int find_int(const char *json, size_t len, const char *key, int default_val)
+-{
+-    char search_key[128];
+-    snprintf(search_key, sizeof(search_key), "\"%s\"", key);
+-    const char *p = (const char *)memmem(json, len, search_key, strlen(search_key));
+-    if (!p)
+-        return default_val;
+-    p += strlen(search_key);
+-    while (p < json + len && (*p == ' ' || *p == ':' || *p == '\t'))
+-        p++;
+-    return atoi(p);
+-}
+-
+-/**
+- * @brief 发送MCP成功响应
+- * @param mcp MCP处理器实例指针
+- * @param id 请求ID
+- * @param text 响应文本内容
++ * @brief 发送MCP成功响应（文本做 JSON 转义，截断/超长时放弃发送，避免发出非法 JSON）
+  */
+ static void send_mcp_response(mcp_handler_t *mcp, int64_t id, const char *text)
+ {
+-    if (!mcp->send_json)
++    if (!mcp || !mcp->send_json)
+         return;
+ 
+-    char json[1024];
++    char esc[1024];
++    char json[1536];
++    int er = json_escape_into(esc, sizeof(esc), text ? text : "");
++    if (er < 0)
++    {
++        PLOG_W("MCP", "响应文本转义失败, 按空串发送");
++        esc[0] = '\0';
++    }
++    else if (er == 1)
++    {
++        PLOG_W("MCP", "响应文本过长, 已安全截断");
++    }
+     int n = snprintf(json, sizeof(json),
+                      "{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":%lld,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"%s\"}]}}}",
+-                     (long long)id, text);
+-
+-    mcp->send_json(json, n, mcp->user_data);
++                     (long long)id, esc);
++    if (n < 0 || n >= (int)sizeof(json))
++    {
++        PLOG_E("MCP", "响应JSON构造失败/超长(%d>=%d), 放弃发送", n, (int)sizeof(json));
++        return;
++    }
++    mcp->send_json(json, (size_t)n, mcp->user_data);
+ }
+ 
+ /**
+- * @brief 发送MCP错误响应
+- * @param mcp MCP处理器实例指针
+- * @param id 请求ID
+- * @param code 错误码
+- * @param message 错误消息
++ * @brief 发送MCP错误响应（消息做 JSON 转义，截断/超长时放弃发送）
+  */
+ static void send_mcp_error(mcp_handler_t *mcp, int64_t id, int code, const char *message)
+ {
+-    if (!mcp->send_json)
++    if (!mcp || !mcp->send_json)
+         return;
+ 
+-    char json[1024];
++    char esc[1024];
++    char json[1536];
++    int er = json_escape_into(esc, sizeof(esc), message ? message : "");
++    if (er < 0)
++    {
++        PLOG_W("MCP", "错误消息转义失败, 按空串发送");
++        esc[0] = '\0';
++    }
++    else if (er == 1)
++    {
++        PLOG_W("MCP", "错误消息过长, 已安全截断");
++    }
+     int n = snprintf(json, sizeof(json),
+                      "{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":%lld,\"error\":{\"code\":%d,\"message\":\"%s\"}}}",
+-                     (long long)id, code, message);
+-
+-    mcp->send_json(json, n, mcp->user_data);
++                     (long long)id, code, esc);
++    if (n < 0 || n >= (int)sizeof(json))
++    {
++        PLOG_E("MCP", "错误响应JSON构造失败/超长(%d>=%d), 放弃发送", n, (int)sizeof(json));
++        return;
++    }
++    mcp->send_json(json, (size_t)n, mcp->user_data);
+ }
+ 
+ /**
+@@ -627,75 +566,42 @@
+         return;
+ 
+     char type_str[64] = {0};
+-    find_string(json, len, "type", type_str, sizeof(type_str));
++    json_object_get_str(json, len, "type", type_str, sizeof(type_str));
+ 
+     if (strcmp(type_str, "mcp") == 0)
+     {
+-        /* 解析MCP消息的payload部分 */
+-        const char *payload_start = (const char *)memmem(json, len, "\"payload\"", 9);
+-        if (!payload_start)
+-        {
+-            PLOG_W("MCP", "MCP消息缺少payload");
++        /* 解析MCP消息的payload部分（按 JSON 层级精确取直接成员, 不再全文搜索） */
++        json_val_t payload;
++        if (json_object_get(json, len, "payload", &payload) != 1 || payload.type != JSON_OBJECT)
++        {
++            PLOG_W("MCP", "MCP消息缺少payload或payload非对象");
+             return;
+         }
+-        const char *p = payload_start + 9;
+-        while (p < json + len && (*p == ' ' || *p == ':' || *p == '\t'))
+-            p++;
+-        if (p >= json + len || *p != '{')
+-            return;
+-
+-        size_t payload_len = len - (p - json);
++
+         char method[128] = {0};
+-        find_string(p, payload_len, "method", method, sizeof(method));
+-
+-        int64_t id = find_int(p, payload_len, "id", -1);
++        json_object_get_str(payload.start, payload.len, "method", method, sizeof(method));
++
++        int64_t id = -1;
++        json_object_get_int64(payload.start, payload.len, "id", &id);
+ 
+         if (strcmp(method, "tools/call") == 0)
+         {
+             /* 处理工具调用请求 */
+-            const char *params_start = (const char *)memmem(p, payload_len, "\"params\"", 8);
+-            if (!params_start)
++            json_val_t params;
++            if (json_object_get(payload.start, payload.len, "params", &params) != 1 ||
++                params.type != JSON_OBJECT)
+             {
+                 send_mcp_error(mcp, id, -32602, "missing params");
+                 return;
+             }
+-            const char *pp = params_start + 8;
+-            while (pp < p + payload_len && (*pp == ' ' || *pp == ':' || *pp == '\t'))
+-                pp++;
+-            if (pp >= p + payload_len || *pp != '{')
+-                return;
+ 
+             /* 解析工具名称和参数 */
+-            size_t params_len = payload_len - (pp - p);
+             char tool_name[128] = {0};
+-            find_string(pp, params_len, "name", tool_name, sizeof(tool_name));
+-
+-            /* 解析arguments对象 */
+-            const char *args_start = NULL;
+-            size_t args_len = 0;
+-            const char *a = (const char *)memmem(pp, params_len, "\"arguments\"", 11);
+-            if (a)
+-            {
+-                a += 11;
+-                while (a < pp + params_len && (*a == ' ' || *a == ':' || *a == '\t'))
+-                    a++;
+-                if (a < pp + params_len && *a == '{')
+-                {
+-                    args_start = a;
+-                    /* 通过括号深度匹配找到arguments对象的结束位置 */
+-                    const char *end = a;
+-                    int depth = 1;
+-                    while (end < pp + params_len && depth > 0)
+-                    {
+-                        if (*end == '{')
+-                            depth++;
+-                        else if (*end == '}')
+-                            depth--;
+-                        end++;
+-                    }
+-                    args_len = end - a;
+-                }
+-            }
++            json_object_get_str(params.start, params.len, "name", tool_name, sizeof(tool_name));
++
++            /* 取 arguments 值范围（解析器已处理字符串内括号/转义, 范围精确） */
++            json_val_t args;
++            int has_args = (json_object_get(params.start, params.len, "arguments", &args) == 1);
+ 
+             if (tool_name[0] == '\0')
+             {
+@@ -706,8 +612,8 @@
+             /* 执行工具并返回结果 */
+             char result[512];
+             int ret = exec_tool(mcp, tool_name,
+-                                args_start ? args_start : json,
+-                                args_start ? args_len : len,
++                                has_args ? args.start : json,
++                                has_args ? args.len : len,
+                                 result, sizeof(result));
+ 
+             PLOG_I("MCP", "工具=%s ID=%lld 结果=%s", tool_name, (long long)id, result);
+@@ -748,9 +654,12 @@
+                                  "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation, for 关机/关闭/不玩了/睡觉. NOT for 重启 (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}}"
+                                  "]}}}",
+                                  (long long)id);
+-                if (n >= (int)sizeof(json) - 1)
+-                    PLOG_E("MCP", "tools/list 响应被截断(%d>=%d), JSON 非法!", n, (int)sizeof(json));
+-                mcp->send_json(json, n, mcp->user_data);
++                if (n < 0 || n >= (int)sizeof(json))
++                {
++                    PLOG_E("MCP", "tools/list 响应被截断(%d>=%d), 放弃发送!", n, (int)sizeof(json));
++                    return;
++                }
++                mcp->send_json(json, (size_t)n, mcp->user_data);
+             }
+         }
+         else if (strcmp(method, "initialize") == 0)
+@@ -766,7 +675,12 @@
+                                  "\"capabilities\":{\"tools\":{}},"
+                                  "\"serverInfo\":{\"name\":\"xiaozhi-assistant\",\"version\":\"P5\"}}}}",
+                                  (long long)id);
+-                mcp->send_json(json, n, mcp->user_data);
++                if (n < 0 || n >= (int)sizeof(json))
++                {
++                    PLOG_E("MCP", "initialize 响应被截断(%d>=%d), 放弃发送!", n, (int)sizeof(json));
++                    return;
++                }
++                mcp->send_json(json, (size_t)n, mcp->user_data);
+             }
+         }
+         else if (strcmp(method, "notifications/initialized") == 0)
+@@ -784,60 +698,30 @@
+         /* 处理IoT设备控制消息 */
+         PLOG_I("MCP", "IoT消息: %.*s", (int)(len > 200 ? 200 : len), json);
+ 
+-        /* 解析commands数组 */
+-        const char *cmd_start = (const char *)memmem(json, len, "\"commands\"", 10);
+-        if (!cmd_start)
++        /* 解析commands数组（按 JSON 层级取数组元素, 正确处理字符串内括号/转义） */
++        json_val_t commands;
++        if (json_object_get(json, len, "commands", &commands) != 1 || commands.type != JSON_ARRAY)
+             return;
+-        const char *c = cmd_start + 10;
+-        while (c < json + len && (*c == ' ' || *c == ':' || *c == '\t'))
+-            c++;
+-        if (c >= json + len || *c != '[')
+-            return;
+-
+-        /* 找到数组结束位置 */
+-        const char *arr_end = c;
+-        int depth = 1;
+-        while (arr_end < json + len && depth > 0)
+-        {
+-            if (*arr_end == '[')
+-                depth++;
+-            else if (*arr_end == ']')
+-                depth--;
+-            arr_end++;
+-        }
+ 
+         /* 逐个解析并执行命令 */
+-        const char *item = c + 1;
+-        while (item < arr_end - 1)
+-        {
+-            while (item < arr_end - 1 && (*item == ' ' || *item == ',' || *item == '\n' || *item == '\t'))
+-                item++;
+-            if (item >= arr_end - 1 || *item != '{')
++        for (int idx = 0; ; idx++)
++        {
++            json_val_t item;
++            int r = json_array_get(commands.start, commands.len, idx, &item);
++            if (r != 1)
+                 break;
+-
+-            /* 通过括号深度匹配找到命令对象的结束位置 */
+-            const char *item_end = item;
+-            int item_depth = 1;
+-            while (item_end < arr_end - 1 && item_depth > 0)
+-            {
+-                if (*item_end == '{')
+-                    item_depth++;
+-                else if (*item_end == '}')
+-                    item_depth--;
+-                item_end++;
+-            }
+-            size_t item_len = item_end - item;
++            if (item.type != JSON_OBJECT)
++                continue;
+ 
+             /* 提取命令名称并执行 */
+             char cmd_name[128] = {0};
+-            find_string(item, item_len, "name", cmd_name, sizeof(cmd_name));
++            json_object_get_str(item.start, item.len, "name", cmd_name, sizeof(cmd_name));
+ 
+             if (cmd_name[0])
+             {
+                 char result[256];
+-                exec_tool(mcp, cmd_name, item, item_len, result, sizeof(result));
++                exec_tool(mcp, cmd_name, item.start, item.len, result, sizeof(result));
+             }
+-            item = item_end;
+-        }
+-    }
+-}
++        }
++    }
++}
+--- a/device/assistant/src/protocol_handler.c
++++ b/device/assistant/src/protocol_handler.c
+@@ -1,8 +1,10 @@
+ ﻿#include "protocol_handler.h"
+ #include "plog.h"
++#include "json_util.h"
+ #include <string.h>
+ #include <stdio.h>
+ #include <stdlib.h>
++#include <stdint.h>
+ #include <unistd.h>
+ #include <time.h>
+ #include <errno.h>
+@@ -13,65 +15,25 @@
+ 
+ const char *proto_find_json_str(const char *json, size_t json_len, const char *key, char *out, int out_size)
+ {
+-    if (!out || out_size <= 0)
++    if (!out || out_size <= 0 || !json || !key)
+         return NULL;
+     out[0] = '\0';
+-    char search_key[128];
+-    snprintf(search_key, sizeof(search_key), "\"%s\"", key);
+-
+-    const char *p = memmem(json, json_len, search_key, strlen(search_key));
+-    if (!p)
+-        return NULL;
+-
+-    p += strlen(search_key);
+-    while (p < json + json_len && (*p == ' ' || *p == ':' || *p == '\t'))
+-        p++;
+-    if (p >= json + json_len || *p != '"')
+-        return NULL;
+-    p++;
+-
+-    int i = 0;
+-    while (p < json + json_len && *p != '"' && i < out_size - 1)
+-    {
+-        if (*p == '\\' && p + 1 < json + json_len)
+-        {
+-            p++;
+-            switch (*p)
+-            {
+-            case 'n': out[i++] = '\n'; break;
+-            case 'r': out[i++] = '\r'; break;
+-            case 't': out[i++] = '\t'; break;
+-            case '"': out[i++] = '"'; break;
+-            case '\\': out[i++] = '\\'; break;
+-            default: out[i++] = *p; break;
+-            }
+-        }
+-        else
+-        {
+-            out[i++] = *p;
+-        }
+-        p++;
+-    }
+-    out[i] = '\0';
+-    return out;
++    /* 长度受限解析: 只匹配顶层直接成员, 不要求输入以 '\0' 结尾 */
++    if (json_object_get_str(json, json_len, key, out, out_size) == 1)
++        return out;
++    return NULL;
+ }
+ 
+ int proto_find_json_int(const char *json, size_t json_len, const char *key)
+ {
+-    char search_key[128];
+-    snprintf(search_key, sizeof(search_key), "\"%s\"", key);
+-
+-    const char *p = memmem(json, json_len, search_key, strlen(search_key));
+-    if (!p)
+-        return -1;
+-
+-    p += strlen(search_key);
+-    while (p < json + json_len && (*p == ' ' || *p == ':' || *p == '\t'))
+-        p++;
+-    if (p >= json + json_len || (*p < '0' || *p > '9'))
+-        return -1;
+-
+-    return atoi(p);
++    int64_t v = 0;
++    if (!json || !key)
++        return -1;
++    if (json_object_get_int64(json, json_len, key, &v) != 1)
++        return -1;
++    if (v < INT32_MIN || v > INT32_MAX)
++        return -1;
++    return (int)v;
+ }
+ 
+ static void handle_hello_message(protocol_handler_t *proto, const char *data, size_t len)
+@@ -80,34 +42,20 @@
+ 
+     proto_find_json_str(data, len, "session_id", proto->session_id, sizeof(proto->session_id));
+ 
+-    const char *ap_start = memmem(data, len, "\"audio_params\"", 14);
+-    if (ap_start)
+-    {
+-        proto->server_sample_rate = 24000;
+-        proto->server_frame_duration = 60;
+-
+-        const char *sr_search = memmem(ap_start, len - (ap_start - data), "\"sample_rate\"", 13);
+-        if (sr_search)
+-        {
+-            const char *p = sr_search + 13;
+-            while (p < data + len && (*p == ' ' || *p == ':' || *p == '\t'))
+-                p++;
+-            proto->server_sample_rate = atoi(p);
+-        }
+-
+-        const char *fd_search = memmem(ap_start, len - (ap_start - data), "\"frame_duration\"", 16);
+-        if (fd_search)
+-        {
+-            const char *p = fd_search + 16;
+-            while (p < data + len && (*p == ' ' || *p == ':' || *p == '\t'))
+-                p++;
+-            proto->server_frame_duration = atoi(p);
+-        }
+-    }
+-    else
+-    {
+-        proto->server_sample_rate = 24000;
+-        proto->server_frame_duration = 60;
++    proto->server_sample_rate = 24000;
++    proto->server_frame_duration = 60;
++
++    json_val_t audio_params;
++    if (json_object_get(data, len, "audio_params", &audio_params) == 1 &&
++        audio_params.type == JSON_OBJECT)
++    {
++        int64_t rate = 0, frame = 0;
++        if (json_object_get_int64(audio_params.start, audio_params.len, "sample_rate", &rate) == 1 &&
++            rate > 0 && rate <= 192000)
++            proto->server_sample_rate = (int)rate;
++        if (json_object_get_int64(audio_params.start, audio_params.len, "frame_duration", &frame) == 1 &&
++            frame > 0 && frame <= 1000)
++            proto->server_frame_duration = (int)frame;
+     }
+ 
+     proto->hello_received = true;
+--- /dev/null
++++ b/device/assistant/tests/test_json_util.c
+@@ -0,0 +1,369 @@
++/**
++ * Host 端单元测试: json_util.c（零分配长度受限 JSON 解析/转义）
++ * 编译示例:
++ *   zig cc -std=c99 -Wall -Wextra -Werror -I../include -o test_json_util test_json_util.c ../src/json_util.c
++ */
++#include "json_util.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++static int g_fail = 0;
++static int g_case = 0;
++
++#define CHECK(cond) do { \
++    if (!(cond)) { \
++        fprintf(stderr, "FAIL case %d (%s:%d): %s\n", g_case, __FILE__, __LINE__, #cond); \
++        g_fail++; \
++    } \
++} while (0)
++
++/* 复制为不带 '\0' 结尾的精确长度缓冲区, 用于验证解析器不越界依赖 NUL */
++static char *copy_exact(const char *s, size_t *out_len)
++{
++    size_t n = strlen(s);
++    char *p = (char *)malloc(n ? n : 1);
++    if (n) memcpy(p, s, n);
++    if (out_len) *out_len = n;
++    return p;
++}
++
++static void case_basic(void)
++{
++    g_case++;
++    const char *j = "{\"type\":\"tts\",\"state\":\"start\",\"id\":12345,\"text\":\"hello\"}";
++    size_t n;
++    char *buf = copy_exact(j, &n);
++    char out[64];
++    int64_t iv = 0;
++
++    CHECK(json_object_get_str(buf, n, "type", out, sizeof(out)) == 1);
++    CHECK(strcmp(out, "tts") == 0);
++    CHECK(json_object_get_str(buf, n, "state", out, sizeof(out)) == 1);
++    CHECK(strcmp(out, "start") == 0);
++    CHECK(json_object_get_int64(buf, n, "id", &iv) == 1 && iv == 12345);
++    CHECK(json_object_get_str(buf, n, "text", out, sizeof(out)) == 1);
++    CHECK(strcmp(out, "hello") == 0);
++    CHECK(json_object_get_str(buf, n, "missing", out, sizeof(out)) == 0);
++    CHECK(out[0] == '\0');
++    CHECK(json_object_get_int64(buf, n, "missing", &iv) == 0);
++    free(buf);
++}
++
++static void case_no_key_collision(void)
++{
++    g_case++;
++    /* 字符串值里出现 "\"id\":999" 不能命中; 嵌套对象里的同名键也不能命中顶层查询 */
++    const char *j = "{\"text\":\"fake \\\"id\\\":999 and \\\"name\\\":\\\"evil\\\"\","
++                    "\"nested\":{\"id\":777,\"name\":\"inner\"},"
++                    "\"id\":42,\"name\":\"outer\"}";
++    size_t n;
++    char *buf = copy_exact(j, &n);
++    int64_t id = 0;
++    char name[32];
++
++    CHECK(json_object_get_int64(buf, n, "id", &id) == 1 && id == 42);
++    CHECK(json_object_get_str(buf, n, "name", name, sizeof(name)) == 1);
++    CHECK(strcmp(name, "outer") == 0);
++
++    json_val_t nested;
++    CHECK(json_object_get(buf, n, "nested", &nested) == 1 && nested.type == JSON_OBJECT);
++    CHECK(json_object_get_int64(nested.start, nested.len, "id", &id) == 1 && id == 777);
++    CHECK(json_object_get_str(nested.start, nested.len, "name", name, sizeof(name)) == 1);
++    CHECK(strcmp(name, "inner") == 0);
++    free(buf);
++}
++
++static void case_braces_in_strings(void)
++{
++    g_case++;
++    /* 旧实现的括号深度匹配会被字符串里的 } ] 破坏 */
++    const char *j = "{\"type\":\"mcp\",\"payload\":{\"id\":7,\"method\":\"tools/call\","
++                    "\"params\":{\"name\":\"self.test\",\"arguments\":{\"text\":\"a } b ] c \\\" } {\",\"n\":3}}}}";
++    size_t n;
++    char *buf = copy_exact(j, &n);
++    json_val_t payload, params, args, item;
++    char s[128];
++
++    CHECK(json_object_get(buf, n, "payload", &payload) == 1 && payload.type == JSON_OBJECT);
++    CHECK(json_object_get_str(payload.start, payload.len, "method", s, sizeof(s)) == 1);
++    CHECK(strcmp(s, "tools/call") == 0);
++    CHECK(json_object_get(payload.start, payload.len, "params", &params) == 1 && params.type == JSON_OBJECT);
++    CHECK(json_object_get_str(params.start, params.len, "name", s, sizeof(s)) == 1);
++    CHECK(strcmp(s, "self.test") == 0);
++    CHECK(json_object_get(params.start, params.len, "arguments", &args) == 1 && args.type == JSON_OBJECT);
++    CHECK(json_object_get_str(args.start, args.len, "text", s, sizeof(s)) == 1);
++    CHECK(strcmp(s, "a } b ] c \" } {") == 0);
++    CHECK(json_object_get(args.start, args.len, "n", &item) == 1 && item.type == JSON_NUMBER);
++    free(buf);
++}
++
++static void case_escapes_unicode(void)
++{
++    g_case++;
++    const char *j = "{\"s\":\"line1\\nline2\\t\\\"q\\\"\\\\ \\/ \\u4e2d\\u6587 \\uD83D\\uDE00\"}";
++    size_t n;
++    char *buf = copy_exact(j, &n);
++    char out[128];
++    CHECK(json_object_get_str(buf, n, "s", out, sizeof(out)) == 1);
++    const char *expect = "line1\nline2\t\"q\"\\ / 中文 \xF0\x9F\x98\x80";
++    if (strcmp(out, expect) != 0) {
++        fprintf(stderr, "escapes got: [%s]\n", out);
++        CHECK(0);
++    }
++    /* 缓冲区过小时在完整 UTF-8 字符边界截断且保持 NUL 结尾 */
++    char small[16];
++    memset(small, 0x5a, sizeof(small));
++    CHECK(json_object_get_str(buf, n, "s", small, 12) == 1);
++    CHECK(strlen(small) < 12);
++    CHECK(small[12] == 0x5a && small[13] == 0x5a); /* 不越界写 */
++    /* 截断结果不应留下半个 UTF-8 多字节字符 */
++    {
++        int o = 0, ok = 1;
++        while (small[o] && o < 12) {
++            unsigned char c = (unsigned char)small[o];
++            int step = (c < 0x80) ? 1 : ((c & 0xE0) == 0xC0) ? 2 : ((c & 0xF0) == 0xE0) ? 3 : ((c & 0xF8) == 0xF0) ? 4 : 0;
++            if (step == 0 || o + step > (int)strlen(small)) { ok = 0; break; }
++            o += step;
++        }
++        CHECK(ok);
++    }
++    free(buf);
++}
++
++static void case_array_and_iot(void)
++{
++    g_case++;
++    const char *j = "{\"type\":\"iot\",\"commands\":["
++                    "{\"name\":\"self.a\",\"parameters\":{\"x\":\"} ]\"}},"
++                    "{\"name\":\"self.b\",\"parameters\":{\"y\":2}}]}";
++    size_t n;
++    char *buf = copy_exact(j, &n);
++    json_val_t cmds, item;
++    char name[32];
++
++    CHECK(json_object_get(buf, n, "commands", &cmds) == 1 && cmds.type == JSON_ARRAY);
++    CHECK(json_array_get(cmds.start, cmds.len, 0, &item) == 1 && item.type == JSON_OBJECT);
++    CHECK(json_object_get_str(item.start, item.len, "name", name, sizeof(name)) == 1);
++    CHECK(strcmp(name, "self.a") == 0);
++    CHECK(json_array_get(cmds.start, cmds.len, 1, &item) == 1 && item.type == JSON_OBJECT);
++    CHECK(json_object_get_str(item.start, item.len, "name", name, sizeof(name)) == 1);
++    CHECK(strcmp(name, "self.b") == 0);
++    CHECK(json_array_get(cmds.start, cmds.len, 2, &item) == 0);
++    free(buf);
++}
++
++static void case_numbers(void)
++{
++    g_case++;
++    /* 数字紧贴缓冲区末尾且无 NUL, 旧 atoi 会越界读 */
++    const char *j = "{\"a\":123,\"b\":-45,\"c\":0,\"d\":9223372036854775807,\"e\":999999999999999999999999}";
++    size_t n;
++    char *buf = copy_exact(j, &n);
++    int64_t v = 0;
++    CHECK(json_object_get_int64(buf, n, "a", &v) == 1 && v == 123);
++    CHECK(json_object_get_int64(buf, n, "b", &v) == 1 && v == -45);
++    CHECK(json_object_get_int64(buf, n, "c", &v) == 1 && v == 0);
++    CHECK(json_object_get_int64(buf, n, "d", &v) == 1 && v == INT64_MAX);
++    CHECK(json_object_get_int64(buf, n, "e", &v) == -1); /* 溢出拒绝 */
++    free(buf);
++
++    /* 非整数 / 浮点 */
++    const char *j2 = "{\"x\":1.5,\"y\":\"abc\"}";
++    buf = copy_exact(j2, &n);
++    CHECK(json_object_get_int64(buf, n, "x", &v) == 0);
++    CHECK(json_object_get_int64(buf, n, "y", &v) == 0);
++    free(buf);
++}
++
++static void case_malformed(void)
++{
++    g_case++;
++    size_t n;
++    char out[32];
++    int64_t iv;
++
++    const char *truncs[] = {
++        "{\"type\":\"tts\"",
++        "{\"type\":\"tts",
++        "{\"type\":}",
++        "{\"type\":\"tts\",}",
++        "{\"a\":\"\\u12\"}",
++        "{\"a\":01}",
++        "{\"a\":[1,2}",
++        "not json",
++    };
++    for (size_t i = 0; i < sizeof(truncs) / sizeof(truncs[0]); i++) {
++        char *buf = copy_exact(truncs[i], &n);
++        json_val_t v;
++        int pr = json_parse_value(buf, n, &v);
++        CHECK(pr == -1);
++        CHECK(json_object_get_str(buf, n, "type", out, sizeof(out)) != 1);
++        CHECK(json_object_get_int64(buf, n, "a", &iv) != 1);
++        free(buf);
++    }
++
++    /* 空/极短输入 */
++    CHECK(json_parse_value("", 0, NULL) == -1);
++    json_val_t v;
++    CHECK(json_parse_value(NULL, 0, &v) == -1);
++    CHECK(json_object_get_str("{}", 2, "x", out, sizeof(out)) == 0);
++    CHECK(json_object_get_str("[]", 2, "x", out, sizeof(out)) == -1);
++}
++
++static void case_depth_limit(void)
++{
++    g_case++;
++    /* 构造超过 JSON_MAX_DEPTH 的深层嵌套数组 */
++    int depth = JSON_MAX_DEPTH + 5;
++    size_t cap = (size_t)depth * 2 + 16;
++    char *buf = (char *)malloc(cap);
++    size_t pos = 0;
++    pos += (size_t)snprintf(buf + pos, cap - pos, "{\"a\":");
++    for (int i = 0; i < depth; i++) buf[pos++] = '[';
++    buf[pos++] = '1';
++    for (int i = 0; i < depth; i++) buf[pos++] = ']';
++    buf[pos++] = '}';
++    json_val_t v;
++    CHECK(json_parse_value(buf, pos, &v) == -1);
++    char out[8];
++    CHECK(json_object_get_str(buf, pos, "a", out, sizeof(out)) != 1);
++    free(buf);
++}
++
++static void case_recursive_find(void)
++{
++    g_case++;
++    /* OTA 响应: websocket/activation 可能不在顶层, 且字符串值里有伪键 */
++    const char *j = "{\"firmware\":{\"version\":\"1.0\",\"note\":\"\\\"websocket\\\":{\\\"url\\\":\\\"evil\\\"}\"},"
++                    "\"data\":{\"websocket\":{\"url\":\"wss://real/ws\",\"token\":\"tok\\\"en\",\"version\":\"2\"},"
++                    "\"activation\":{\"code\":\"ABC123\"}}}";
++    size_t n;
++    char *buf = copy_exact(j, &n);
++    json_val_t ws, act;
++    char url[64], token[64], code[32];
++
++    CHECK(json_find_key_recursive(buf, n, "websocket", &ws, 8) == 1 && ws.type == JSON_OBJECT);
++    CHECK(json_object_get_str(ws.start, ws.len, "url", url, sizeof(url)) == 1);
++    CHECK(strcmp(url, "wss://real/ws") == 0);
++    CHECK(json_object_get_str(ws.start, ws.len, "token", token, sizeof(token)) == 1);
++    CHECK(strcmp(token, "tok\"en") == 0);
++    CHECK(json_find_key_recursive(buf, n, "activation", &act, 8) == 1 && act.type == JSON_OBJECT);
++    CHECK(json_object_get_str(act.start, act.len, "code", code, sizeof(code)) == 1);
++    CHECK(strcmp(code, "ABC123") == 0);
++    free(buf);
++}
++
++static void case_escape(void)
++{
++    g_case++;
++    char out[256];
++    int r = json_escape_into(out, sizeof(out), "he said \"hi\"\\\n\t\x01中文");
++    CHECK(r == 0);
++    CHECK(strcmp(out, "he said \\\"hi\\\"\\\\\\n\\t\\u0001中文") == 0);
++
++    /* 小缓冲区安全截断且不留下半个转义/半个 UTF-8 */
++    for (int cap = 1; cap <= 12; cap++) {
++        char guard[24];
++        memset(guard, 0x7f, sizeof(guard));
++        r = json_escape_into(guard, (size_t)cap, "a\"b\\c\n中文");
++        CHECK(r == 0 || r == 1);
++        CHECK(strlen(guard) < (size_t)cap);
++        /* 容量之后的哨兵字节不能被写 */
++        if (cap < (int)sizeof(guard)) CHECK((unsigned char)guard[cap] == 0x7f);
++        /* 构造 [{escaped}] 并验证可被本解析器重新解析 */
++        char doc[64];
++        snprintf(doc, sizeof(doc), "{\"s\":\"%s\"}", guard);
++        json_val_t v;
++        CHECK(json_parse_value(doc, strlen(doc), &v) == 0);
++    }
++    CHECK(json_escape_into(NULL, 10, "x") == -1);
++    CHECK(json_escape_into(out, 0, "x") == -1);
++}
++
++static void case_truncation_sweep(void)
++{
++    g_case++;
++    /* 对完整文档的每个前缀截断(精确长度, 无 NUL)调用所有接口, 均不得把截断 JSON 当作有效 */
++    const char *j = "{\"type\":\"mcp\",\"id\":9,\"payload\":{\"method\":\"tools/call\","
++                    "\"params\":{\"name\":\"self.x\",\"arguments\":{\"s\":\"a}\\\"b\",\"n\":-12}}},"
++                    "\"commands\":[{\"name\":\"c1\"},{\"name\":\"c2\"}]}";
++    size_t full = strlen(j);
++    char *buf = (char *)malloc(full + 8);
++    for (size_t cut = 0; cut <= full; cut++) {
++        memcpy(buf, j, cut);
++        json_val_t v;
++        int pr = json_parse_value(buf, cut, &v);
++        char tmp[64];
++        int64_t iv;
++        if (cut < full) {
++            CHECK(pr == -1);
++            CHECK(json_object_get_str(buf, cut, "type", tmp, sizeof(tmp)) != 1);
++            CHECK(json_object_get_str(buf, cut, "payload", tmp, sizeof(tmp)) != 1);
++            CHECK(json_object_get_int64(buf, cut, "id", &iv) != 1);
++            CHECK(json_find_key_recursive(buf, cut, "name", &v, 8) != 1);
++            CHECK(json_find_key_recursive(buf, cut, "commands", &v, 8) != 1);
++        } else {
++            CHECK(pr == 0);
++            CHECK(json_object_get_str(buf, cut, "type", tmp, sizeof(tmp)) == 1);
++            CHECK(strcmp(tmp, "mcp") == 0);
++            CHECK(json_object_get_int64(buf, cut, "id", &iv) == 1 && iv == 9);
++            CHECK(json_find_key_recursive(buf, cut, "name", &v, 8) == 1);
++            CHECK(json_find_key_recursive(buf, cut, "commands", &v, 8) == 1);
++        }
++    }
++    free(buf);
++}
++
++static void case_random_inputs(void)
++{
++    g_case++;
++    /* 确定性随机字节模糊测试: 不得崩溃/越界(配合边界哨兵) */
++    static const char alphabet[] = "{}[]\":,0123456789-.eEtruefalsn\\/ \t\r\n\x01\xff";
++    unsigned int seed = 0x12345678u;
++    unsigned char buf[272];
++    for (int iter = 0; iter < 5000; iter++) {
++        seed = seed * 1103515245u + 12345u;
++        size_t len = (seed >> 16) % 255u;
++        memset(buf, 0xA5, sizeof(buf));
++        for (size_t i = 0; i < len; i++) {
++            seed = seed * 1103515245u + 12345u;
++            buf[i] = (unsigned char)alphabet[(seed >> 16) % (sizeof(alphabet) - 1)];
++        }
++        const char *p = (const char *)buf;
++        json_val_t v;
++        (void)json_parse_value(p, len, &v);
++        char out[64];
++        (void)json_object_get_str(p, len, "type", out, sizeof(out));
++        (void)json_object_get_str(p, len, "name", out, sizeof(out));
++        int64_t iv;
++        (void)json_object_get_int64(p, len, "id", &iv);
++        (void)json_find_key_recursive(p, len, "websocket", &v, 8);
++        (void)json_array_get(p, len, 0, &v);
++        /* 尾部哨兵未被改写 */
++        CHECK(buf[260] == 0xA5 && buf[271] == 0xA5);
++    }
++}
++
++int main(void)
++{
++    case_basic();
++    case_no_key_collision();
++    case_braces_in_strings();
++    case_escapes_unicode();
++    case_array_and_iot();
++    case_numbers();
++    case_malformed();
++    case_depth_limit();
++    case_recursive_find();
++    case_escape();
++    case_truncation_sweep();
++    case_random_inputs();
++
++    if (g_fail == 0) {
++        printf("ALL %d CASES PASSED\n", g_case);
++        return 0;
++    }
++    fprintf(stderr, "%d FAILURES across %d cases\n", g_fail, g_case);
++    return 1;
++}

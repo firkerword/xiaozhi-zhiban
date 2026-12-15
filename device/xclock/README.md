@@ -1,0 +1,135 @@
+# xclock — 智伴 1X (GS705B) 待机时钟
+
+为智伴教育机器人 1X（内部型号 GS705B，800×480 横屏）实现的待机时钟守护进程，不改写原厂只读分区，可独立部署与回退。
+
+## 功能
+
+- 无操作 `IDLE_SEC` 秒（默认 30 秒）且小智助手处于 `Idle` 时，自动显示待机时钟
+- 横屏 800×480：大号 `HH:MM`（24 小时制，不显示秒）、`M月D日 星期X`、WiFi 图标、电池图标与百分比（充电时显示闪电）
+- 深色绿植风格背景，无天气
+- 时钟显示 `CLOCK_SEC` 秒（默认 20 秒，安全上限 25 秒）后自动熄灭背光
+- 触摸、按键、语音唤醒后立即退出时钟/息屏，恢复到原厂界面
+- 首次唤醒输入由时钟独占，不会误触底层界面
+- 时间按 `UTC_OFFSET`（默认 `8`，即北京时间）换算；设备无电池 RTC，开机需联网对时
+
+## 目录结构
+
+```text
+device/xclock/
+├── src/
+│   ├── xclock.c            # 守护进程源码
+│   └── assets.S            # 嵌入只读素材的汇编桩 (.incbin)
+├── assets/
+│   ├── assets.h            # 生成的字形表/偏移量头文件
+│   ├── assets.bin          # 预旋转背景 + 字形蒙版 + WiFi/电池/闪电图标
+│   └── preview.png         # 界面预览图
+├── tools/
+│   └── gen_assets.cs       # C# / GDI+ 素材生成器
+├── prebuilt/
+│   └── xclock              # 已编译好的 ARM 静态可执行文件（约 1MB）
+├── xclock.conf             # 默认配置
+├── build.sh                # 使用 Zig 重新编译
+└── README.md
+```
+
+## 设备端部署
+
+| 路径 | 说明 |
+|---|---|
+| `/var/upgrade/clock/xclock` | 静态 ARM (musl) 可执行文件，约 1MB |
+| `/var/upgrade/clock/xclock.conf` | 配置文件 |
+| `/var/upgrade/clock/clock.log` | 运行日志 |
+| `/var/upgrade/clock/README.txt` | 设备端说明 |
+| `/var/upgrade/test.sh` | 追加开机自启（仅在存在 xclock 时启动） |
+| `/var/upgrade/test.sh.clock_backup` | 修改前的 `test.sh` 原始备份 |
+
+部署步骤（ADB root）：
+
+```sh
+adb shell "mkdir -p /var/upgrade/clock"
+adb push prebuilt/xclock /var/upgrade/clock/xclock
+adb push xclock.conf /var/upgrade/clock/xclock.conf
+adb shell "chmod 755 /var/upgrade/clock/xclock"
+
+# 在 /var/upgrade/test.sh 末尾追加自启（先备份）
+adb shell "cp -f /var/upgrade/test.sh /var/upgrade/test.sh.clock_backup"
+adb shell "printf '\n# xclock standby clock\nif [ -x /var/upgrade/clock/xclock ]; then (cd /var/upgrade/clock && ./xclock -d </dev/null >> /var/upgrade/clock/clock.log 2>&1 &); fi\n' >> /var/upgrade/test.sh"
+adb shell "sh -n /var/upgrade/test.sh"   # 语法检查
+
+# 不重启立即启动
+adb shell "(cd /var/upgrade/clock && ./xclock -d </dev/null >> clock.log 2>&1 &)"
+```
+
+配置文件 `xclock.conf`：
+
+```ini
+ENABLE=1
+IDLE_SEC=30      # 无操作多少秒后进入时钟
+CLOCK_SEC=20     # 时钟显示多少秒后息屏（安全上限 25）
+UTC_OFFSET=8     # 北京时间 UTC+8
+```
+
+修改配置后执行 `kill $(pidof xclock)` 再重新启动，或等下次唤醒后自动重新读取。
+
+### 常用命令与回退
+
+```sh
+# 查看日志 / 状态
+tail -20 /var/upgrade/clock/clock.log
+cat /sys/class/backlight/owl_backlight/bl_power   # 0=亮 1=息屏
+
+# 临时停用（保留文件）
+kill $(pidof xclock)
+
+# 彻底回退
+kill $(pidof xclock)
+cp /var/upgrade/test.sh.clock_backup /var/upgrade/test.sh
+rm -rf /var/upgrade/clock
+```
+
+## 实现方式与安全设计
+
+- 只写 `/sys/class/backlight/owl_backlight/{bl_power,brightness}` 和 `/dev/fb0`，不改任何只读系统分区或原厂库
+- 进入时钟前保存当前可见帧缓冲页，退出或息屏前原样写回
+- 显示时钟期间短暂 `SIGSTOP` 原厂 `launcher`，进入息屏前立即 `SIGCONT` 恢复；进入前和显示中会检查 `app_running_list` 中 launcher 的软件看门狗余量，余量不足会提前退出，最长暂停 25 秒
+- 时钟/息屏期间用 `EVIOCGRAB` 独占触摸（goodix-ts）与电源键（atc260x_onoff），首次输入只用于退出
+- 通过轮询 `/tmp/sair_status.json` 的 `state` 判断语音唤醒与会话状态
+- 设备时间显示：按 `UTC 时间 + UTC_OFFSET` 换算（没有修改系统时区）
+- 进程启动后主动关闭从父进程继承的多余 fd，运行期只保留 stdin/stdout/stderr、锁文件、event0/event2、fb0
+
+## 重新编译
+
+环境：Zig 0.13+（`zig cc` 交叉编译，静态 musl，目标 Cortex-A5）；也可在 Linux/macOS 下执行：
+
+```sh
+cd device/xclock
+ZIG=/path/to/zig ./build.sh
+```
+
+手动编译（必须从 `src/` 目录执行，以便 `.incbin` 找到 `../assets/assets.bin`）：
+
+```sh
+cd src
+zig cc -target arm-linux-musleabihf -mcpu=cortex_a5 -std=gnu99 \
+    -I../assets -static -Os -s -o ../prebuilt/xclock xclock.c assets.S
+```
+
+### 重新生成素材（可选）
+
+`tools/gen_assets.cs` 使用 .NET Framework `csc.exe` + GDI+ 在 Windows 上生成背景、字形、图标与预览图：
+
+```powershell
+cd tools
+& "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /optimize+ /r:System.Drawing.dll /out:gen_assets.exe gen_assets.cs
+.\gen_assets.exe ..\assets
+```
+
+> 字体素材说明：当前 `assets.bin` 中的字形蒙版由 Windows 自带字体（Segoe UI Bold、Microsoft YaHei Bold）渲染生成。若公开分发，建议按字体许可要求确认，或修改 `tools/gen_assets.cs` 中的字体名称为 OFL 字体（如 Noto Sans SC）后重新生成素材。
+
+## 实机测试记录
+
+- `IDLE_SEC=4/CLOCK_SEC=8`：自动进入时钟、显示与 `preview.png` 一致、超时息屏、`SIGUSR1` 模拟唤醒、`SIGINT/SIGTERM` 清理、帧缓冲逐字节恢复均通过
+- 修复日期行 `星期X` 的 UTF-8 取字问题后复测显示 `12月16日 星期三`
+- 默认配置 `IDLE_SEC=30/CLOCK_SEC=20` 实机复测：30 秒进入时钟，20 秒后 `bl_power=1` 息屏，launcher 全程在息屏前恢复为运行态
+- 通过 `adb push` 覆盖更新二进制并 `md5sum` 校验一致，重启守护进程后 fd 列表干净
+- 注意：实机触摸/按键/语音唤醒用信号模拟验证过状态切换，输入设备已正常打开/独占；最终手感建议实机再确认
