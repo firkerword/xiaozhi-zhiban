@@ -970,6 +970,15 @@ class HubHandler(BaseHTTPRequestHandler):
             except Exception as e:
                 self._json(502, {"ok": False, "error": str(e)})
             return
+        if path == "/api/config":
+            try:
+                r = device_call("POST", "/api/config", body, timeout=6.0)
+                poll_once(fetch_styles=True)
+                publish_mqtt_state()
+                self._json(200, r)
+            except Exception as e:
+                self._json(502, {"ok": False, "error": str(e)})
+            return
         if path == "/api/refresh":
             poll_once(fetch_styles=True)
             self._json(200, snapshot())

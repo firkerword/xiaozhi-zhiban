@@ -57,6 +57,12 @@ body{min-height:100vh;background:
 .section-head h2{margin:0;font-size:17px}
 .section-head span{font-size:12px;color:var(--dim)}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}
+.clock-settings{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px;margin:0 0 20px}
+.cfg-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px}
+.cfg-field{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--dim)}
+.cfg-field input,.cfg-field select{background:rgba(5,10,18,.72);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:9px 11px;font-size:14px;outline:none}
+.cfg-field input:focus,.cfg-field select:focus{border-color:var(--accent)}
+.cfg-actions{display:flex;align-items:center;gap:12px;margin-top:12px;flex-wrap:wrap}
 .card{background:linear-gradient(180deg,rgba(22,32,51,.95),rgba(14,21,35,.95));border:1px solid var(--line);
   border-radius:16px;padding:9px;cursor:pointer;transition:.16s;position:relative;text-align:left}
 .card:hover{border-color:var(--accent);transform:translateY(-2px);box-shadow:0 10px 26px rgba(0,0,0,.35)}
@@ -126,12 +132,43 @@ body{min-height:100vh;background:
         <li><span>设备地址</span><b id="infoUrl">--</b></li>
         <li><span>待机进入时钟</span><b id="infoIdle">--</b></li>
         <li><span>显示时长</span><b id="infoClock">--</b></li>
+        <li><span>语音结束回时钟</span><b id="infoVoiceEnd">--</b></li>
         <li><span>时钟功能</span><b id="infoEnabled">--</b></li>
         <li><span>最近更新</span><b id="infoUpdated">--</b></li>
         <li><span>HA 数据桥接</span><b id="infoHa">--</b></li>
         <li><span>MCP 服务</span><b>8095 端口<br>/mcp · /sse</b></li>
       </ul>
       <div class="sub" id="infoError"></div>
+    </div>
+  </div>
+
+  <div class="clock-settings">
+    <div class="section-head">
+      <h2>时间设置</h2>
+      <span>保存后立即写入设备 xclock.conf</span>
+    </div>
+    <div class="cfg-grid">
+      <label class="cfg-field">无操作进入时钟（秒）
+        <input id="cfgIdle" type="number" min="3" max="7200">
+      </label>
+      <label class="cfg-field">时钟显示时长（秒）
+        <input id="cfgClock" type="number" min="2" max="45">
+      </label>
+      <label class="cfg-field">语音结束回时钟（秒）
+        <input id="cfgVoiceEnd" type="number" min="1" max="120">
+      </label>
+      <label class="cfg-field">长按 HOME 唤出（毫秒）
+        <input id="cfgHome" type="number" min="300" max="5000" step="100">
+      </label>
+      <label class="cfg-field">待机时钟功能
+        <select id="cfgEnabled">
+          <option value="1">开启</option>
+          <option value="0">关闭</option>
+        </select>
+      </label>
+    </div>
+    <div class="cfg-actions">
+      <button class="btn primary" id="btnSaveCfg" type="button">保存时间设置</button>
     </div>
   </div>
 
@@ -154,6 +191,7 @@ body{min-height:100vh;background:
 <script>
 let hub = null;
 let busy = false;
+let cfgDirty = false;
 
 function appBase(){
   let p = location.pathname || '/';
@@ -218,7 +256,17 @@ function render(){
   $('infoUrl').textContent = hub.xclock_url || '--';
   $('infoIdle').textContent = online ? (dev.idle_sec ?? '--') + ' 秒' : '--';
   $('infoClock').textContent = online ? (dev.clock_sec ?? '--') + ' 秒' : '--';
+  $('infoVoiceEnd').textContent = online ? (dev.voice_end_sec ?? '--') + ' 秒' : '--';
   $('infoEnabled').textContent = online ? (dev.enabled ? '已开启' : '已关闭') : '--';
+  if(online && !cfgDirty){
+    const stylesDocCfg = hub.styles || {};
+    const src = (dev.voice_end_sec != null) ? dev : stylesDocCfg;
+    if($('cfgIdle')) $('cfgIdle').value = src.idle_sec ?? 30;
+    if($('cfgClock')) $('cfgClock').value = src.clock_sec ?? 30;
+    if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = src.voice_end_sec ?? 10;
+    if($('cfgHome')) $('cfgHome').value = src.home_longpress_ms ?? 1500;
+    if($('cfgEnabled')) $('cfgEnabled').value = String(src.enabled ?? 1);
+  }
   $('infoUpdated').textContent = hub.last_update ? new Date(hub.last_update * 1000).toLocaleTimeString() : '--';
   $('infoHa').innerHTML = hub.ha_bridge ? pill('已连接','ok') : pill('未配置','warn');
   $('infoError').textContent = hub.error ? ('错误：' + hub.error) : '';
@@ -289,6 +337,39 @@ async function showNow(){
 
 $('btnRefresh').onclick = () => { fetchHub(); toast('已刷新'); };
 $('btnShow').onclick = showNow;
+
+['cfgIdle','cfgClock','cfgVoiceEnd','cfgHome','cfgEnabled'].forEach(id => {
+  const el = $(id);
+  if(el) el.addEventListener('input', () => { cfgDirty = true; });
+});
+
+async function saveClockConfig(){
+  if(busy) return;
+  busy = true; $('btnSaveCfg').disabled = true;
+  try{
+    const payload = {
+      idle_sec: Number($('cfgIdle').value),
+      clock_sec: Number($('cfgClock').value),
+      voice_end_sec: Number($('cfgVoiceEnd').value),
+      home_longpress_ms: Number($('cfgHome').value),
+      enabled: Number($('cfgEnabled').value)
+    };
+    const r = await fetch(BASE + 'api/config', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json();
+    if(!r.ok || d.ok === false) throw new Error(d.error || '保存失败');
+    cfgDirty = false;
+    toast('时间设置已保存并生效');
+    await fetchHub();
+  }catch(e){
+    toast('保存失败：' + e.message);
+  }finally{
+    busy = false; $('btnSaveCfg').disabled = false;
+  }
+}
+$('btnSaveCfg').onclick = saveClockConfig;
 
 async function scanDevices(){
   if(busy) return;
