@@ -30,9 +30,12 @@
    - `docker-compose.yml`
 3. 用飞牛 Docker Compose 新建项目，选择该目录的 `docker-compose.yml`，按需修改环境变量：
    - `XCLOCK_URL`：设备地址（默认 `http://192.168.1.143:8090`）
-   - `MQTT_HOST`：HAOS Mosquitto 的 IP；不用 HA 就留空
-   - `MQTT_USER` / `MQTT_PASS`：MQTT 账号密码（没有就留空）
+   - `MQTT_HOST`：HAOS Mosquitto 的 IP（你的环境为 `192.168.1.77`）；不用 HA 就留空
+   - `MQTT_PORT`：`1883`（不启用 TLS 时按图中填 1883，不要勾 TLS）
+   - `MQTT_USER` / `MQTT_PASS`：MQTT 账号密码（在飞牛 Compose 的环境变量/`.env` 里填写，不要提交到仓库）
 4. 启动后浏览器打开 `http://<飞牛NAS_IP>:8091/`
+
+也可以把 `.env.example` 复制为 `.env`（同目录）再填写 `MQTT_HOST=192.168.1.77`、`MQTT_USER`、`MQTT_PASS`，Compose 会自动读取；`.env` 已加入 `.gitignore`，不会进 Git 或压缩包。
 
 也可以 SSH 到飞牛执行：
 
