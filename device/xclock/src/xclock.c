@@ -109,6 +109,8 @@ typedef enum {
     STYLE_AURORA,
     STYLE_MINIMAL,
     STYLE_RETRO,
+    STYLE_GRADIENT,
+    STYLE_PIXEL,
     STYLE_COUNT
 } style_id_t;
 
@@ -161,6 +163,22 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(255, 176, 0), RGB565(255, 194, 74), RGB565(255, 176, 0),
         RGB565(255, 208, 96), RGB565(27, 14, 3),
         RGB565(138, 66, 0), RGB565(192, 106, 0), 130, 90, 5, 2
+    },
+    [STYLE_GRADIENT] = {
+        "gradient", "渐变圆体", "蓝紫光晕 · 绿青渐变数字",
+        0, 1, 2,
+        RGB565(90, 255, 165), RGB565(90, 255, 190), RGB565(232, 242, 255),
+        RGB565(240, 247, 255), RGB565(235, 245, 255), RGB565(124, 255, 203),
+        RGB565(156, 255, 216), RGB565(6, 20, 22),
+        RGB565(90, 255, 165), RGB565(60, 220, 255), 82, 58, 6, 3
+    },
+    [STYLE_PIXEL] = {
+        "pixel", "像素点阵", "复刻 LED 点阵 · 白色像素时钟",
+        4, 4, 2,
+        RGB565(240, 250, 255), RGB565(150, 230, 255), RGB565(190, 205, 215),
+        RGB565(225, 240, 250), RGB565(225, 240, 250), RGB565(225, 240, 250),
+        RGB565(150, 240, 200), RGB565(8, 16, 20),
+        0, 0, 0, 0, 0, 0
     },
 };
 
@@ -870,15 +888,41 @@ static void draw_bg_retro(void)
     fill_vertical(RGB565(15, 8, 3), RGB565(5, 2, 1));
 }
 
+static void draw_bg_gradient(void)
+{
+    fill_vertical(RGB565(8, 9, 34), RGB565(5, 5, 16));
+    /* 蓝紫中心柔光 */
+    for (int y = 0; y < LS_H; y++) {
+        int dy = (y - 240) * 3;
+        int ady = dy < 0 ? -dy : dy;
+        for (int x = 0; x < LS_W; x++) {
+            int dx = (x - 400) * 2;
+            int adx = dx < 0 ? -dx : dx;
+            int d = adx + ady;
+            if (d < 520) {
+                int a = (520 - d) * 105 / 520;
+                blend_ls_px(x, y, RGB565(30, 28, 108), a);
+            }
+        }
+    }
+}
+
+static void draw_bg_pixel(void)
+{
+    memset(g_page, 0, PAGE_BYTES);
+}
+
 static void draw_style_background(int style)
 {
     switch (style) {
-    case STYLE_NEON:   draw_bg_neon(); break;
-    case STYLE_AURORA: draw_bg_aurora(); break;
+    case STYLE_NEON:    draw_bg_neon(); break;
+    case STYLE_AURORA:  draw_bg_aurora(); break;
     case STYLE_MINIMAL: draw_bg_minimal(); break;
-    case STYLE_RETRO:  draw_bg_retro(); break;
+    case STYLE_RETRO:   draw_bg_retro(); break;
+    case STYLE_GRADIENT: draw_bg_gradient(); break;
+    case STYLE_PIXEL:   draw_bg_pixel(); break;
     case STYLE_FOREST:
-    default:           draw_bg_forest(); break;
+    default:            draw_bg_forest(); break;
     }
 }
 
@@ -1000,6 +1044,214 @@ static void draw_status_pct(const clock_theme_t *th, int cx, int cy, int pct)
     }
 }
 
+static void draw_status_pct_right(const clock_theme_t *th, int right_x, int cy, int pct)
+{
+    char pctStr[16];
+    snprintf(pctStr, sizeof(pctStr), "%d%%", pct);
+    int pfont = th->pct_font;
+    int pw = 0, pcnt = 0;
+    for (int i = 0; pctStr[i]; i++) {
+        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
+        if (g) { pw += g->adv + 1; pcnt++; }
+    }
+    if (pcnt > 0) pw -= 1;
+    int pyMin = 9999, pyMax = -9999;
+    for (int i = 0; pctStr[i]; i++) {
+        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
+        if (g && g->h > 0) {
+            if (g->yoff < pyMin) pyMin = g->yoff;
+            if (g->yoff + g->h > pyMax) pyMax = g->yoff + g->h;
+        }
+    }
+    int pctTop = cy - (pyMin + pyMax) / 2;
+    int px = right_x - pw;
+    for (int i = 0; pctStr[i]; i++) {
+        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
+        if (g) {
+            draw_glyph_char(g, px + g->xoff, pctTop + g->yoff, th->col_pct, 242);
+            px += g->adv + 1;
+        }
+    }
+}
+
+/* ---- 渐变填充字形（参考图 1：绿->青 垂直渐变） ---- */
+static void draw_glyph_gradient_char(const glyph_t *g, int x, int y,
+                                     uint16_t top, uint16_t bottom, int gy0, int gy1, int scale)
+{
+    if (!g || g->w <= 0 || g->h <= 0) return;
+    const uint8_t *mask = g_assets + ASSET_GLYPH_OFF + g->off;
+    for (int j = 0; j < g->h; j++) {
+        int gy = y + j;
+        if ((unsigned)gy >= (unsigned)LS_H) continue;
+        int t = (gy - gy0) * 255 / (gy1 - gy0);
+        if (t < 0) t = 0;
+        if (t > 255) t = 255;
+        uint16_t col = rgb_mix565(top, bottom, t);
+        const uint8_t *mrow = mask + (size_t)j * g->w;
+        for (int i = 0; i < g->w; i++) {
+            int a = mrow[i];
+            if (!a) continue;
+            if (scale != 255) a = a * scale / 255;
+            blend_ls_px(x + i, gy, col, a);
+        }
+    }
+}
+
+/* ---- 5x7 LED 点阵字体（参考图 2：像素时钟） ---- */
+static const uint8_t g_pix5x7[12][7] = {
+    {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}, /* 0 */
+    {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}, /* 1 */
+    {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}, /* 2 */
+    {0x1E, 0x01, 0x01, 0x0E, 0x01, 0x01, 0x1E}, /* 3 */
+    {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02}, /* 4 */
+    {0x1F, 0x10, 0x10, 0x1E, 0x01, 0x01, 0x1E}, /* 5 */
+    {0x0E, 0x10, 0x10, 0x1E, 0x11, 0x11, 0x0E}, /* 6 */
+    {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}, /* 7 */
+    {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E}, /* 8 */
+    {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E}, /* 9 */
+    {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00}, /* : */
+    {0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00}, /* - */
+};
+
+static const uint8_t *pix_glyph(char c)
+{
+    if (c >= '0' && c <= '9') return g_pix5x7[c - '0'];
+    if (c == ':') return g_pix5x7[10];
+    if (c == '-') return g_pix5x7[11];
+    return NULL;
+}
+
+static void draw_led_dot(int x, int y, int cell, int lit, uint16_t col)
+{
+    if (!lit) {
+        if (cell >= 12) {
+            int s = cell - 8, o = (cell - s) / 2;
+            for (int dy = 0; dy < s; dy++)
+                for (int dx = 0; dx < s; dx++)
+                    put_ls_px(x + o + dx, y + o + dy, RGB565(7, 12, 16));
+        }
+        return;
+    }
+    if (cell >= 12) {
+        int halo = cell - 1, o = (cell - halo) / 2;
+        for (int dy = 0; dy < halo; dy++)
+            for (int dx = 0; dx < halo; dx++)
+                blend_ls_px(x + o + dx, y + o + dy, RGB565(100, 175, 215), 42);
+    }
+    int s = (cell >= 12) ? (cell - 5) : (cell - 2);
+    if (s < 2) s = 2;
+    int o = (cell - s) / 2;
+    for (int dy = 0; dy < s; dy++)
+        for (int dx = 0; dx < s; dx++)
+            put_ls_px(x + o + dx, y + o + dy, col);
+}
+
+static int draw_pixel_string(const char *s, int left_x, int top_y, int cell,
+                             uint16_t col, int with_unlit)
+{
+    int len = (int)strlen(s);
+    if (len <= 0) return 0;
+    int cols = len * 5 + (len - 1);
+    int w = cols * cell;
+    for (int i = 0; i < len; i++) {
+        const uint8_t *glyph = pix_glyph(s[i]);
+        int base_col = i * 6;
+        for (int r = 0; r < 7; r++) {
+            uint8_t rowbits = glyph ? glyph[r] : 0;
+            for (int c = 0; c < 5; c++) {
+                int lit = (rowbits & (0x10 >> c)) != 0;
+                int x = left_x + (base_col + c) * cell;
+                int y = top_y + r * cell;
+                if (lit) draw_led_dot(x, y, cell, 1, col);
+                else if (with_unlit) draw_led_dot(x, y, cell, 0, col);
+            }
+        }
+    }
+    return w;
+}
+
+static int text_width_utf8(int font, const char *s, int gap)
+{
+    int w = 0, count = 0;
+    for (int i = 0; s[i]; ) {
+        int ch = (unsigned char)s[i], step = 1, cp = ch;
+        if ((ch & 0xE0) == 0xC0 && s[i + 1]) {
+            cp = ((ch & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F); step = 2;
+        } else if ((ch & 0xF0) == 0xE0 && s[i + 1] && s[i + 2]) {
+            cp = ((ch & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) |
+                 ((unsigned char)s[i + 2] & 0x3F); step = 3;
+        } else if ((ch & 0xF8) == 0xF0 && s[i + 1] && s[i + 2] && s[i + 3]) {
+            cp = ((ch & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3F) << 12) |
+                 (((unsigned char)s[i + 2] & 0x3F) << 6) | ((unsigned char)s[i + 3] & 0x3F); step = 4;
+        }
+        const glyph_t *g = find_glyph(font, cp);
+        if (g) { w += g->adv + gap; count++; }
+        i += step;
+    }
+    if (count > 0) w -= gap;
+    return w;
+}
+
+static void draw_text_utf8(int font, const char *s, int left_x, int center_y,
+                           int gap, uint16_t col, int scale)
+{
+    int yMin = 9999, yMax = -9999;
+    for (int i = 0; s[i]; ) {
+        int ch = (unsigned char)s[i], step = 1, cp = ch;
+        if ((ch & 0xE0) == 0xC0 && s[i + 1]) {
+            cp = ((ch & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F); step = 2;
+        } else if ((ch & 0xF0) == 0xE0 && s[i + 1] && s[i + 2]) {
+            cp = ((ch & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) |
+                 ((unsigned char)s[i + 2] & 0x3F); step = 3;
+        } else if ((ch & 0xF8) == 0xF0 && s[i + 1] && s[i + 2] && s[i + 3]) {
+            cp = ((ch & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3F) << 12) |
+                 (((unsigned char)s[i + 2] & 0x3F) << 6) | ((unsigned char)s[i + 3] & 0x3F); step = 4;
+        }
+        const glyph_t *g = find_glyph(font, cp);
+        if (g && g->h > 0) {
+            if (g->yoff < yMin) yMin = g->yoff;
+            if (g->yoff + g->h > yMax) yMax = g->yoff + g->h;
+        }
+        i += step;
+    }
+    int top = center_y - (yMin + yMax) / 2;
+    int x = left_x;
+    for (int i = 0; s[i]; ) {
+        int ch = (unsigned char)s[i], step = 1, cp = ch;
+        if ((ch & 0xE0) == 0xC0 && s[i + 1]) {
+            cp = ((ch & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F); step = 2;
+        } else if ((ch & 0xF0) == 0xE0 && s[i + 1] && s[i + 2]) {
+            cp = ((ch & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) |
+                 ((unsigned char)s[i + 2] & 0x3F); step = 3;
+        } else if ((ch & 0xF8) == 0xF0 && s[i + 1] && s[i + 2] && s[i + 3]) {
+            cp = ((ch & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3F) << 12) |
+                 (((unsigned char)s[i + 2] & 0x3F) << 6) | ((unsigned char)s[i + 3] & 0x3F); step = 4;
+        }
+        const glyph_t *g = find_glyph(font, cp);
+        if (g) {
+            draw_glyph_char(g, x + g->xoff, top + g->yoff, col, scale);
+            x += g->adv + gap;
+        }
+        i += step;
+    }
+}
+
+static void draw_pixel_date_line(int cx, int cy, int year, int month, int mday,
+                                 const char *weekday, uint16_t pix_col, uint16_t text_col)
+{
+    char ds[16];
+    snprintf(ds, sizeof(ds), "%04d-%02d-%02d", year, month, mday);
+    const int cell = 7;
+    int pw = (10 * 5 + 9) * cell; /* 413 */
+    int ww = text_width_utf8(DATE_FONT_THIN, weekday, 2);
+    int gap = 24;
+    int total = pw + gap + ww;
+    int left = cx - total / 2;
+    int top = cy - (7 * cell) / 2;
+    draw_pixel_string(ds, left, top, cell, pix_col, 0);
+    draw_text_utf8(DATE_FONT_THIN, weekday, left + pw + gap, cy, 2, text_col, 220);
+}
+
 static void render_clock_page(void)
 {
     if (!g_page) return;
@@ -1032,6 +1284,16 @@ static void render_clock_page(void)
         time_align = 2; time_anchor = 756; time_cy = 228;
         date_align = 2; date_anchor = 756; date_cy = 360; date_gap = 2;
         break;
+    case STYLE_GRADIENT:
+        /* 参考图1上：居中渐变大字 + 顶部两角状态 */
+        time_align = 0; time_anchor = 400; time_cy = 234;
+        date_align = 0; date_anchor = 400; date_cy = 356; date_gap = 2;
+        break;
+    case STYLE_PIXEL:
+        /* 参考图2：居中 LED 点阵 + 右上状态 */
+        time_align = 0; time_anchor = 400; time_cy = 212;
+        date_align = 0; date_anchor = 400; date_cy = 350; date_gap = 2;
+        break;
     case STYLE_FOREST:
     default:
         time_align = 0; time_anchor = TIME_CX; time_cy = TIME_CENTER_Y;
@@ -1045,64 +1307,88 @@ static void render_clock_page(void)
     struct tm tmv;
     gmtime_r(&local, &tmv);
     int hour = tmv.tm_hour, minute = tmv.tm_min;
+    int year = tmv.tm_year + 1900;
     int month = tmv.tm_mon + 1, mday = tmv.tm_mday, wday = tmv.tm_wday;
     static const char *wd_cn[] = { "日", "一", "二", "三", "四", "五", "六" };
 
     /* --- 时间 HH:MM --- */
-    int tfont = th->time_font;
-    int digitW = 0;
-    for (int c = '0'; c <= '9'; c++) {
-        const glyph_t *g = find_glyph(tfont, c);
-        if (g && g->w > digitW) digitW = g->w;
-    }
-    const glyph_t *colon = find_glyph(tfont, ':');
-    int colonW = colon ? colon->w : 41;
-    int cell = digitW + TIME_DIGIT_GAP;
-    int colonCell = colonW + TIME_COLON_GAP * 2;
-    int totalW = 4 * cell + colonCell - TIME_DIGIT_GAP;
-    int xStart;
-    if (time_align == 1) xStart = time_anchor;
-    else if (time_align == 2) xStart = time_anchor - totalW;
-    else xStart = time_anchor - totalW / 2;
-
-    int tyMin = 9999, tyMax = -9999;
-    for (int c = '0'; c <= '9'; c++) {
-        const glyph_t *g = find_glyph(tfont, c);
-        if (g && g->h > 0) {
-            if (g->yoff < tyMin) tyMin = g->yoff;
-            if (g->yoff + g->h > tyMax) tyMax = g->yoff + g->h;
-        }
-    }
-    int lineTop = time_cy - (tyMin + tyMax) / 2;
-
     char hm[8];
     snprintf(hm, sizeof(hm), "%02d:%02d", hour, minute);
-    /* 先画两层辉光, 再画文字本体; 冒号使用主题强调色 */
-    for (int pass = 0; pass < 3; pass++) {
-        int penX = xStart;
-        for (int i = 0; hm[i]; i++) {
-            const glyph_t *g = find_glyph(tfont, (unsigned char)hm[i]);
-            if (!g) continue;
-            int gx = (hm[i] == ':') ? penX + (colonCell - g->w) / 2 : penX + (cell - g->w) / 2;
-            int gy = lineTop + g->yoff;
-            if (pass == 0) {
-                if (th->glow1_col && th->glow1_scale > 0)
-                    draw_glow_ring(g, gx, gy, th->glow1_col, th->glow1_scale, th->glow1_r);
-            } else if (pass == 1) {
-                if (th->glow2_col && th->glow2_scale > 0)
-                    draw_glow_ring(g, gx, gy, th->glow2_col, th->glow2_scale, th->glow2_r);
-            } else {
-                uint16_t c = (hm[i] == ':') ? th->col_accent : th->col_time;
-                draw_glyph_char(g, gx, gy, c, 255);
+
+    if (style == STYLE_PIXEL) {
+        const int pcell = 18;
+        int pw = (5 * 5 + 4) * pcell; /* "HH:MM" = 29 列 */
+        int top = time_cy - (7 * pcell) / 2;
+        draw_pixel_string(hm, time_anchor - pw / 2, top, pcell, th->col_time, 1);
+    } else {
+        int tfont = th->time_font;
+        int digitW = 0;
+        for (int c = '0'; c <= '9'; c++) {
+            const glyph_t *g = find_glyph(tfont, c);
+            if (g && g->w > digitW) digitW = g->w;
+        }
+        const glyph_t *colon = find_glyph(tfont, ':');
+        int colonW = colon ? colon->w : 41;
+        int cell = digitW + TIME_DIGIT_GAP;
+        int colonCell = colonW + TIME_COLON_GAP * 2;
+        int totalW = 4 * cell + colonCell - TIME_DIGIT_GAP;
+        int xStart;
+        if (time_align == 1) xStart = time_anchor;
+        else if (time_align == 2) xStart = time_anchor - totalW;
+        else xStart = time_anchor - totalW / 2;
+
+        int tyMin = 9999, tyMax = -9999;
+        for (int c = '0'; c <= '9'; c++) {
+            const glyph_t *g = find_glyph(tfont, c);
+            if (g && g->h > 0) {
+                if (g->yoff < tyMin) tyMin = g->yoff;
+                if (g->yoff + g->h > tyMax) tyMax = g->yoff + g->h;
             }
-            if (hm[i] == ':') penX += colonCell;
-            else penX += cell;
+        }
+        int lineTop = time_cy - (tyMin + tyMax) / 2;
+
+        /* 先画两层辉光, 再画文字本体; gradient 风格用垂直渐变填充 */
+        for (int pass = 0; pass < 3; pass++) {
+            int penX = xStart;
+            for (int i = 0; hm[i]; i++) {
+                const glyph_t *g = find_glyph(tfont, (unsigned char)hm[i]);
+                if (!g) continue;
+                int gx = (hm[i] == ':') ? penX + (colonCell - g->w) / 2 : penX + (cell - g->w) / 2;
+                int gy = lineTop + g->yoff;
+                if (pass == 0) {
+                    if (th->glow1_col && th->glow1_scale > 0)
+                        draw_glow_ring(g, gx, gy, th->glow1_col, th->glow1_scale, th->glow1_r);
+                } else if (pass == 1) {
+                    if (th->glow2_col && th->glow2_scale > 0)
+                        draw_glow_ring(g, gx, gy, th->glow2_col, th->glow2_scale, th->glow2_r);
+                } else {
+                    if (style == STYLE_GRADIENT) {
+                        draw_glyph_gradient_char(g, gx, gy,
+                            RGB565(140, 255, 125), RGB565(55, 222, 255),
+                            lineTop + tyMin, lineTop + tyMax, 255);
+                    } else {
+                        uint16_t c = (hm[i] == ':') ? th->col_accent : th->col_time;
+                        draw_glyph_char(g, gx, gy, c, 255);
+                    }
+                }
+                if (hm[i] == ':') penX += colonCell;
+                else penX += cell;
+            }
         }
     }
 
-    /* --- 日期/星期: M月D日 星期X --- */
+    /* --- 日期/星期 --- */
+    if (style == STYLE_PIXEL) {
+        char wd[16];
+        snprintf(wd, sizeof(wd), "星期%s", wd_cn[wday % 7]);
+        draw_pixel_date_line(date_anchor, date_cy, year, month, mday, wd,
+                             RGB565(228, 242, 250), RGB565(198, 215, 226));
+    } else {
     char dateStr[64];
-    snprintf(dateStr, sizeof(dateStr), "%d月%d日 星期%s", month, mday, wd_cn[wday % 7]);
+    if (style == STYLE_GRADIENT)
+        snprintf(dateStr, sizeof(dateStr), "%04d-%02d-%02d 星期%s", year, month, mday, wd_cn[wday % 7]);
+    else
+        snprintf(dateStr, sizeof(dateStr), "%d月%d日 星期%s", month, mday, wd_cn[wday % 7]);
     int dfont = th->date_font;
     int dateW = 0, count = 0;
     for (int i = 0; dateStr[i]; ) {
@@ -1165,11 +1451,23 @@ static void render_clock_page(void)
         i += step;
     }
 
+    }
+
     /* --- 状态图标：按风格独立排版 --- */
     int charging = 0;
     int pct = read_battery_pct(&charging);
     int wifi = read_wifi_connected();
     switch (style) {
+    case STYLE_GRADIENT: /* 参考图1：WiFi 左上, 电量+电池右上 */
+        draw_status_wifi(th, 68, 38, wifi);
+        draw_status_pct_right(th, 666, 64, pct);
+        draw_status_battery(th, 733, 42, pct, charging);
+        break;
+    case STYLE_PIXEL:    /* 参考图2：WiFi/电量/电池收进右上 */
+        draw_status_wifi(th, 566, 38, wifi);
+        draw_status_pct_right(th, 670, 64, pct);
+        draw_status_battery(th, 735, 42, pct, charging);
+        break;
     case STYLE_NEON:   /* 右上角 HUD 竖排 */
         draw_status_wifi(th, 716, 38, wifi);
         draw_status_battery(th, 716, 104, pct, charging);
@@ -1261,8 +1559,7 @@ static int enter_clock(const char *reason)
     int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
     int64_t need = (int64_t)(g_cfg.clock_sec + WD_RESERVE_MS / 1000) * 1000;
     if (wd >= 0 && wd < need) {
-        log_msg("launcher watchdog margin low (%lld ms < %lld ms), wait", (long long)wd, (long long)need);
-        return -2; /* 稍后重试, 不计活动 */
+        return -2; /* 看门狗余量不足, 由调用方稍后重试 */
     }
 
     /* 独占输入, 防止唤醒触摸传到 launcher/sair */
@@ -1827,11 +2124,18 @@ int main(int argc, char **argv)
             if (g_sim_wake) g_sim_wake = 0;
 
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
-                /* Web 风格中心“立即显示”请求 */
+                /* Web 风格中心“立即显示”请求（看门狗余量不足时保持请求并重试） */
                 if (g_web_show_request) {
-                    g_web_show_request = 0;
                     int r = enter_clock("web-preview");
-                    if (r == 0) continue;
+                    if (r == 0) {
+                        g_web_show_request = 0;
+                        continue;
+                    }
+                    if (r == -2) {
+                        msleep(100);
+                        continue;
+                    }
+                    g_web_show_request = 0;
                     log_msg("web preview enter failed (%d)", r);
                     g_last_activity_ms = now;
                 }
