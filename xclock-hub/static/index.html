@@ -161,6 +161,7 @@ function appBase(){
 const BASE = appBase();
 
 function $(id){ return document.getElementById(id); }
+function escapeHtml(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
 function toast(msg){
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
   clearTimeout(window.__toastT);
@@ -193,7 +194,12 @@ function render(){
   const mq = hub.mqtt || {};
   if(!mq.enabled){ $('stMqtt').innerHTML = pill('未启用','warn'); }
   else if(mq.connected){ $('stMqtt').innerHTML = pill('已连接','ok'); }
-  else { $('stMqtt').innerHTML = pill('连接中','bad'); }
+  else if(mq.error){
+    const err = String(mq.error).replace(/"/g,'&quot;');
+    $('stMqtt').innerHTML = pill('连接失败','bad') +
+      `<span title="${err}" style="font-size:11px;color:#fca5a5;font-weight:600;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${escapeHtml(mq.error)}</span>`;
+  }
+  else { $('stMqtt').innerHTML = pill('连接中','warn'); }
 
   if(cur){
     $('curImg').src = `${BASE}previews/${cur.id}.png?t=${Math.floor(Date.now()/30000)}`;

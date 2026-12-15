@@ -1,5 +1,5 @@
 name: "小智控制台（待机时钟 + Panel）"
-version: "1.0.0"
+version: "1.0.1"
 slug: "xiaozhi_console"
 description: "二合一：待机时钟控制/监控台（MQTT 自动发现）+ 小智 Panel 控制面板，一个侧边栏全部搞定"
 url: "https://github.com/firkerword/xiaozhi-zhiban"

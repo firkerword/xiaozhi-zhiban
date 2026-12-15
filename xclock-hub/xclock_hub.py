@@ -374,6 +374,18 @@ def publish_mqtt_discovery():
 
 
 def on_mqtt_connect(client, userdata, flags, rc, properties=None):
+    code = getattr(rc, "value", rc)
+    failed = bool(getattr(rc, "is_failure", False))
+    if not failed and isinstance(code, int) and code != 0:
+        failed = True
+    if failed:
+        MQTT_STATUS["connected"] = False
+        label = str(rc) if rc is not None else str(code)
+        if label in ("", "0") and isinstance(code, int):
+            label = str(code)
+        MQTT_STATUS["error"] = "broker rejected connection: %s" % label
+        log("MQTT connect failed: %s" % label)
+        return
     MQTT_STATUS["connected"] = True
     MQTT_STATUS["error"] = None
     log("MQTT connected")
@@ -386,7 +398,12 @@ def on_mqtt_connect(client, userdata, flags, rc, properties=None):
 
 def on_mqtt_disconnect(client, userdata, *args):
     MQTT_STATUS["connected"] = False
-    log("MQTT disconnected")
+    reason = args[1] if len(args) >= 2 else (args[0] if args else None)
+    code = getattr(reason, "value", reason)
+    if isinstance(code, int) and code != 0:
+        if not MQTT_STATUS.get("error"):
+            MQTT_STATUS["error"] = "MQTT disconnected: %s" % (str(reason) if reason is not None else code)
+    log("MQTT disconnected: %s" % (str(reason) if reason is not None else "unknown"))
 
 
 def on_mqtt_message(client, userdata, msg):
