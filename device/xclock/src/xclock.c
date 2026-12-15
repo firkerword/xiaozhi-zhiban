@@ -156,7 +156,7 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(255, 232, 250), RGB565(208, 246, 255), RGB565(250, 240, 252),
         RGB565(240, 240, 255), RGB565(245, 242, 255), RGB565(255, 190, 232),
         RGB565(170, 255, 230), RGB565(12, 4, 26),
-        0, 0, 0, 0, 0, 0
+        RGB565(255, 120, 215), RGB565(90, 220, 255), 42, 30, 5, 3
     },
     [STYLE_PIXEL] = {
         "pixel", "像素点阵", "双排 LED 点阵时间 · 小号像素日期",
@@ -1676,7 +1676,7 @@ static void render_clock_page(void)
                             lineTop + tyMin, lineTop + tyMax, 255);
                     } else if (style == STYLE_NEON) {
                         draw_glyph_gradient_tri_char(g, gx, gy,
-                            RGB565(255, 236, 250), RGB565(248, 243, 255), RGB565(220, 250, 255),
+                            RGB565(255, 214, 246), RGB565(238, 232, 255), RGB565(196, 248, 255),
                             lineTop + tyMin, lineTop + tyMax, 255);
                     } else if (style == STYLE_SMART) {
                         draw_glyph_gradient_h_char(g, gx, gy,
