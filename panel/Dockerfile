@@ -4,6 +4,6 @@ WORKDIR /app
 COPY . /app
 
 ENV PYTHONUNBUFFERED=1
-EXPOSE 3000
+EXPOSE 8091
 
-CMD ["python", "-u", "/app/addon_entry.py"]
+CMD ["python", "-u", "/app/combined_entry.py"]

@@ -7,6 +7,7 @@ xclock-hub — 智伴 1X 待机时钟 xclock 的轻量控制/监控中心
 - 代理设备 xclock 的 Web API（:8090），供手机/平板/HAOS iframe 使用
 - 可选 MQTT Discovery：接入 Home Assistant OS，自动发现实体
 """
+import http.client
 import json
 import os
 import threading
@@ -354,11 +355,83 @@ def poll_loop():
 
 
 # ---------------- HTTP server ----------------
+PANEL_BACKEND = os.environ.get("PANEL_BACKEND", "127.0.0.1:3000")
+
+
 class HubHandler(BaseHTTPRequestHandler):
     server_version = "xclock-hub/1.0"
+    protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         pass
+
+    def _proxy_panel(self, method):
+        parsed = urlparse(self.path)
+        if not parsed.path.startswith("/panel/"):
+            self._json(404, {"ok": False, "error": "not found"})
+            return
+        target = parsed.path[len("/panel"):]
+        if parsed.query:
+            target += "?" + parsed.query
+        length = 0
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except Exception:
+            length = 0
+        body = self.rfile.read(length) if length > 0 else None
+        headers = {}
+        for h in ("Content-Type", "Accept"):
+            v = self.headers.get(h)
+            if v:
+                headers[h] = v
+        if body is not None:
+            headers["Content-Length"] = str(len(body))
+        host, _, port = PANEL_BACKEND.partition(":")
+        conn = http.client.HTTPConnection(host or "127.0.0.1", int(port or 3000), timeout=300)
+        try:
+            conn.request(method, target, body=body, headers=headers)
+            resp = conn.getresponse()
+            self.send_response(resp.status)
+            ctype = resp.getheader("Content-Type")
+            if ctype:
+                self.send_header("Content-Type", ctype)
+            cc = resp.getheader("Cache-Control")
+            if cc:
+                self.send_header("Cache-Control", cc)
+            clen = resp.getheader("Content-Length")
+            if clen is not None:
+                self.send_header("Content-Length", clen)
+                self.end_headers()
+                while True:
+                    chunk = resp.read(8192)
+                    if not chunk:
+                        break
+                    self.wfile.write(chunk)
+                self.wfile.flush()
+            else:
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                try:
+                    while True:
+                        chunk = resp.read1(4096) if hasattr(resp, "read1") else resp.read(1)
+                        if not chunk:
+                            break
+                        self.wfile.write(("%x\r\n" % len(chunk)).encode("ascii") + chunk + b"\r\n")
+                        self.wfile.flush()
+                except Exception:
+                    pass
+                try:
+                    self.wfile.write(b"0\r\n\r\n")
+                    self.wfile.flush()
+                except Exception:
+                    pass
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError, OSError):
+            pass
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     def _send(self, code, ctype, body, extra_headers=None):
         if isinstance(body, str):
@@ -388,6 +461,15 @@ class HubHandler(BaseHTTPRequestHandler):
     def do_GET(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        if path == "/panel":
+            self.send_response(302)
+            self.send_header("Location", "panel/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        if path.startswith("/panel/"):
+            self._proxy_panel("GET")
+            return
         if path in ("/", "/index.html"):
             try:
                 with open(os.path.join(STATIC_DIR, "index.html"), "rb") as f:
@@ -434,9 +516,30 @@ class HubHandler(BaseHTTPRequestHandler):
             return
         self._json(404, {"ok": False, "error": "not found"})
 
+    def do_PUT(self):
+        if urlparse(self.path).path.startswith("/panel/"):
+            self._proxy_panel("PUT")
+            return
+        self._json(404, {"ok": False, "error": "not found"})
+
+    def do_DELETE(self):
+        if urlparse(self.path).path.startswith("/panel/"):
+            self._proxy_panel("DELETE")
+            return
+        self._json(404, {"ok": False, "error": "not found"})
+
+    def do_PATCH(self):
+        if urlparse(self.path).path.startswith("/panel/"):
+            self._proxy_panel("PATCH")
+            return
+        self._json(404, {"ok": False, "error": "not found"})
+
     def do_POST(self):
         parsed = urlparse(self.path)
         path = parsed.path
+        if path.startswith("/panel/"):
+            self._proxy_panel("POST")
+            return
         length = 0
         try:
             length = int(self.headers.get("Content-Length", "0") or "0")

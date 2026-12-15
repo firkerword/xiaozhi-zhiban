@@ -18,8 +18,7 @@
 
 ### 🧩 本整理版包含的社区贡献
 
-- **待机时钟控制/监控中心 `xclock-hub`** — 位于 [`xclock-hub/`](xclock-hub/README.md)：已做成 **Home Assistant Add-on 仓库**（添加仓库地址即可在 HAOS 加载项商店安装，侧边栏直接出现「待机时钟」面板），也支持飞牛 fnOS Docker；提供设备状态监控（在线、电量、充电、WiFi、当前风格、显示状态）与风格切换，并通过 MQTT Discovery 接入 HAOS 自动发现实体（时钟风格选择、立即显示按钮、电量/在线等传感器），无需每次开电脑。
-- **小智控制面板 Panel HA 加载项** — 同一 Add-on 仓库中还包含 [`panel/`](panel/)：安装后 HA 侧边栏出现「小智面板」，默认无线模式连接设备 `:8080` xwebd，提供设备状态/配置/文件/日志/进程/插件/待机时钟切换，同样无需电脑（USB ADB 有线功能仍需 PC）。
+- **小智控制台 HA 加载项（待机时钟 + Panel 二合一）** — 添加 Home Assistant Add-on 仓库 `https://github.com/firkerword/xiaozhi-zhiban` 后，在 HAOS 加载项商店安装 **「小智控制台（待机时钟 + Panel）」**：侧边栏只有一个「小智控制台」面板，顶部两个标签切换「待机时钟」（状态监控/风格切换 + MQTT 自动发现）和「控制面板 Panel」（无线连接设备 `:8080` xwebd，提供设备状态/配置/文件/日志/进程/插件等），无需飞牛和电脑；`xclock-hub/` 也保留飞牛 fnOS Docker 独立部署方式。
 - **待机时钟 `xclock`** — 位于 [`device/xclock/`](device/xclock/README.md)：无操作 N 秒后显示 800×480 待机时钟（时:分、日期/星期、电量、WiFi），提供 **9 款风格**（forest 森系绿植 / aurora 极光幻境 / gradient 渐变圆体 / neon 霓虹渐变 / pixel 像素点阵 / eink 墨水屏 / flip 翻页时钟 / smart 渐变手表 / led LED 表盘），支持设备内置 Web 风格中心 `http://<设备IP>:8090/` 与 Panel 面板点击切换；**长按 HOME 键**（默认 1.5 秒后松手）可立即唤出，超时自动息屏，触摸/按键/语音唤醒退出；只写背光与 `/dev/fb0`，不改原厂只读分区。含完整源码、素材生成器、预览图、预编译二进制与部署/回退说明。
 - **P0 健壮性修复（JSON 解析/响应/安全拷贝）** — 新增零分配长度受限解析模块 `device/assistant/src/json_util.c`，替换 `mcp_handler.c`、`protocol_handler.c`、`config_manager.c` 中的 `memmem + atoi` 解析；修复响应拼接未转义/截断越界风险；`config_manager.c` 的 `strncpy` 改为保证 NUL 结尾；新增宿主端单元测试 `device/assistant/tests/test_json_util.c`。详见 [`P0_CHANGES.md`](P0_CHANGES.md)。
 - 与上游 develop 的差异补丁见 [`patches/assistant-p0.patch`](patches/assistant-p0.patch)（时钟为全新目录 `device/xclock/`）。
@@ -41,8 +40,7 @@
 - ⏱️ **每日使用时长** — 按 TTS 播放时长累计，触限后唤醒仅播提醒音、不连服务器（默认关闭）
 - 🌙 **会话息屏** — 唤醒期间可配置 N 秒后息屏省电，触摸/按键点亮，语音对话不受影响（默认关闭）
 - 🕒 **待机时钟 `xclock`** — 无操作 N 秒后显示横屏时钟（时:分、日期/星期、电量/WiFi），9 款风格可在 Web 风格中心（设备 `:8090`）或 Panel 面板点击切换；长按 HOME 键（约 1.5 秒后松手）可立即唤出，超时自动息屏，触摸/按键/语音唤醒退出（扩展组件，见 `device/xclock/`）
-- 🏠 **时钟控制/监控中心 `xclock-hub`** — 可直接在 HAOS 加载项商店通过本仓库地址安装（无需飞牛/电脑），侧边栏出现「待机时钟」面板并支持 MQTT 自动发现实体；也可部署到飞牛 NAS Docker（扩展组件，见 `xclock-hub/`）
-- 🤖 **小智控制面板 `panel` HA 加载项** — 同一 HA 加载项仓库还提供「小智面板」，侧边栏打开即可无线管理设备状态/配置/文件/日志/插件/待机时钟（默认连 `192.168.1.143:8080` xwebd，无需电脑）
+- 🏠 **小智控制台 HA 加载项（二合一）** — 在本仓库 HA 加载项商店安装「小智控制台（待机时钟 + Panel）」，侧边栏一个面板内含「待机时钟」与「控制面板 Panel」两个标签：支持状态监控、9 款风格切换、MQTT 自动发现，以及无线管理设备状态/配置/文件/日志/插件等（无需飞牛/电脑；`xclock-hub/` 也保留飞牛 Docker 部署）
 - 🎬 **原生关机链** — MCP 关机走设备原生 MSG_SHORTCUT_POWER 动画链（带关机动画与提示音）
 - 💡 **亮度持久化** — xwebd 可选记忆亮度设置，开机自动应用（默认关闭）
 - 🧪 **自检诊断** — 分层自检架构，部署前验证环境兼容性
