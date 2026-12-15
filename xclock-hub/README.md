@@ -36,6 +36,8 @@
    - `xwebd_port`: `8080`
    - `auto_discover`: `true`（自动扫描设备）
    - `scan_subnet`: `192.168.1.0/24`（要扫描的局域网网段；Docker 容器内需要显式填设备所在网段）
+   - `ha_weather_entity`: `weather.forecast_home`（HA 天气实体；留空/不存在时自动选第一个 `weather.*`）
+   - `ha_sensors`: 最多 3 个 HA 传感器实体，逗号分隔，例如 `sensor.living_temp,sensor.living_humidity,sensor.living_pm25`；留空自动挑选温度/湿度/PM2.5/CO2 等
    - `mqtt_host`: `192.168.1.77`（你的 HAOS Mosquitto 地址）
    - `mqtt_port`: `1883`（不要勾 TLS）
    - `mqtt_user`: 你的 MQTT 账号（如 `firker`）
@@ -47,6 +49,21 @@
 6. 如果 HA 没自动发现，进入 **设置 → 设备与服务 → MQTT** 检查连接；加载项日志里应出现 `MQTT connected` 和 `MQTT discovery published`
 
 > 之前如果已经装过单独的「待机时钟控制台」或「小智控制面板 Panel」加载项，请先卸载它们，再安装这一个二合一版本即可。Panel 的 USB ADB 有线模式（刷机/恢复出厂等）仍需电脑 USB 连接，无线模式功能全部在加载项里可用。
+
+### 天气 / 智能家居表盘
+- 新增 `dash`（天气家居）风格：日期 + 大号时间 + 底部 4 张卡片（天气图标/状况/温度 + 3 个 HA 传感器）
+- 加载项已开启 `homeassistant_api: true`，自动用 Supervisor API 读取 HA 状态，每 20 秒推送给设备 `/api/dashboard`
+- `ha_weather_entity` 指定天气实体，`ha_sensors` 指定最多 3 个传感器；不填会自动查找天气实体并挑选常见传感器
+- 在「小智控制台」风格卡片里切到「天气家居」即可显示
+
+### MCP 服务（增强小智语音）
+- 加载项把容器 `8095` 端口映射到 HAOS 主机（`http://<HAOS_IP>:8095`），提供：
+  - **Streamable HTTP MCP**：`http://<HAOS_IP>:8095/mcp`
+  - **旧版 HTTP+SSE MCP**：`http://<HAOS_IP>:8095/sse`（消息 POST `/messages`）
+  - 健康检查：`http://<HAOS_IP>:8095/health`
+- 提供工具：`clock_status`、`clock_list_styles`、`clock_set_style`（支持中文名/ID）、`clock_show_now`、`ha_weather`、`ha_get_state`、`ha_list_entities`、`ha_call_service`（控制灯/开关/空调等，已屏蔽危险服务域）、`ha_dashboard_data`
+- 在小智控制台/智能体的 MCP 设置里把 MCP 服务器地址填成上面的 `/mcp`（如果界面要求 SSE 就用 `/sse`），之后就能用语音查询天气、控制 HA 设备、切换时钟风格
+- 需要设备能访问 HAOS 的 `8095` 端口；如果改端口在 `docker-compose.yml` 里改 `MCP_PORT` 和端口映射
 
 ### 自动扫描设备
 - 加载项启动时会先检测当前配置的设备地址；如果不通，会自动并发扫描 `scan_subnet` 网段内开放 `:8090` 且 `/api/status` 符合 xclock 特征的设备，找到后自动更新 hub 和 Panel 的设备 IP
@@ -124,6 +141,9 @@ panel_iframe:
 | `POLL_SEC` | `3` | 状态轮询间隔（秒） |
 | `AUTO_DISCOVER` | `true` | 设备地址不通时自动扫描局域网 |
 | `SCAN_SUBNET` | 从 XCLOCK_URL 推导 / `192.168.1.0/24` | 扫描网段（如 `192.168.1.0/24`） |
+| `MCP_PORT` | `8095` | MCP 服务端口（/mcp、/sse） |
+| `HA_URL` / `HA_TOKEN` | 空 | 独立 Docker 部署时手动指定 HA 地址和长期访问令牌（HA 加载项用自动注入的 SUPERVISOR_TOKEN） |
+| `HA_WEATHER_ENTITY` / `HA_SENSORS` | 空 | 天气实体 / 传感器列表（同加载项配置） |
 | `MQTT_HOST` | 空 | MQTT broker 地址，留空则关闭 MQTT |
 | `MQTT_PORT` | `1883` | MQTT 端口 |
 | `MQTT_USER` / `MQTT_PASS` | 空 | MQTT 登录信息 |

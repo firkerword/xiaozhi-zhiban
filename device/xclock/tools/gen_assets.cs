@@ -35,15 +35,19 @@ class Gen
         RenderSet(0, timeFamily, FontStyle.Bold, 222f, "0123456789:");
         // font 1: date / weekday (Chinese)
         string dateFamily = "Microsoft YaHei";
-        RenderSet(1, dateFamily, FontStyle.Bold, 34f, "0123456789- ·月日星期一二三四五六天年");
+        RenderSet(1, dateFamily, FontStyle.Bold, 34f, "0123456789- ·月日星期一二三四五六天年温度湿气晴多云转阴小中大雷阵雨雪雾霾风沙尘暴特殊不明空气质良好污轻点优光噪声开关运行状态电量数据未知室内外客厅卧室厨房");
         // font 2: percentage number
         RenderSet(2, "Segoe UI", FontStyle.Bold, 31f, "0123456789%");
         // font 3: thin time font (minimal theme)
         RenderSet(3, "Segoe UI Light", FontStyle.Regular, 226f, "0123456789:");
         // font 4: thin date / weekday font (minimal theme)
-        RenderSet(4, "Microsoft YaHei Light", FontStyle.Regular, 34f, "0123456789- ·月日星期一二三四五六天年");
+        RenderSet(4, "Microsoft YaHei Light", FontStyle.Regular, 34f, "0123456789- ·月日星期一二三四五六天年温度湿气晴多云转阴小中大雷阵雨雪雾霾风沙尘暴特殊不明空气质良好污轻点优光噪声开关运行状态电量数据未知室内外客厅卧室厨房");
         // font 5: thin percentage font (minimal theme)
         RenderSet(5, "Segoe UI Light", FontStyle.Regular, 31f, "0123456789%");
+        // font 6: dashboard value font (medium bold)
+        RenderSet(6, "Microsoft YaHei", FontStyle.Bold, 46f, "0123456789.-%°℃/开关");
+        // font 7: dashboard label / weather text
+        RenderSet(7, "Microsoft YaHei", FontStyle.Bold, 24f, "0123456789.-%°℃/:ABCDEFGHIJKLMNOPQRSTUVWXYZ 温度湿气晴多云转阴小中大雷阵雨雪雾霾风沙尘暴特殊不明空气质良好污轻点优光噪声开关运行状态电量数据未知室内外客厅卧室厨房");
 
         // ---------- icons ----------
         int wOffW, wOffH;

@@ -12,13 +12,15 @@ import http.client
 import ipaddress
 import json
 import os
+import queue
 import socket
 import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import urlparse
+from urllib.parse import urlparse, parse_qs, quote
 
 def _load_addon_options():
     """Home Assistant Supervisor 会把 add-on 配置写到 /data/options.json"""
@@ -50,6 +52,7 @@ if _XCLOCK_DEVICE_HOST:
 AUTO_DISCOVER = _truthy(os.environ.get("AUTO_DISCOVER") if "AUTO_DISCOVER" in os.environ else OPTS.get("auto_discover"), True)
 SCAN_SUBNET = str(OPTS.get("scan_subnet") or os.environ.get("SCAN_SUBNET", "")).strip()
 HUB_PORT = int(os.environ.get("HUB_PORT", "8091"))
+MCP_PORT = int(os.environ.get("MCP_PORT", "8095"))
 POLL_SEC = float(OPTS.get("poll_sec") or os.environ.get("POLL_SEC", "3"))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
@@ -57,6 +60,21 @@ MQTT_HOST = str(OPTS.get("mqtt_host") or os.environ.get("MQTT_HOST", "")).strip(
 MQTT_PORT = int(OPTS.get("mqtt_port") or os.environ.get("MQTT_PORT", "1883"))
 MQTT_USER = str(OPTS.get("mqtt_user") or os.environ.get("MQTT_USER", "")).strip()
 MQTT_PASS = str(OPTS.get("mqtt_pass") or os.environ.get("MQTT_PASS", "")).strip()
+
+# HA Supervisor API（加载项内）或手工 ha_url + ha_token（独立 Docker）
+SUPERVISOR_TOKEN = os.environ.get("SUPERVISOR_TOKEN", "").strip()
+HA_URL = str(OPTS.get("ha_url") or os.environ.get("HA_URL", "")).strip().rstrip("/")
+HA_TOKEN = str(OPTS.get("ha_token") or os.environ.get("HA_TOKEN", "")).strip()
+HA_API_BASE = ""
+HA_AUTH = ""
+if SUPERVISOR_TOKEN:
+    HA_API_BASE = "http://supervisor/core/api"
+    HA_AUTH = SUPERVISOR_TOKEN
+elif HA_URL and HA_TOKEN:
+    HA_API_BASE = HA_URL + "/api"
+    HA_AUTH = HA_TOKEN
+HA_WEATHER_ENTITY = str(OPTS.get("ha_weather_entity") or os.environ.get("HA_WEATHER_ENTITY", "")).strip()
+HA_SENSORS = [x.strip() for x in str(OPTS.get("ha_sensors") or os.environ.get("HA_SENSORS", "")).split(",") if x.strip()]
 MQTT_PREFIX = os.environ.get("MQTT_PREFIX", "xclock").strip("/") or "xclock"
 HA_DISCOVERY_PREFIX = os.environ.get("HA_DISCOVERY_PREFIX", "homeassistant").strip("/") or "homeassistant"
 
@@ -94,7 +112,7 @@ def device_call(method, path, payload=None, timeout=4.0, raw=False):
     data = None
     headers = {}
     if payload is not None:
-        data = json.dumps(payload).encode("utf-8")
+        data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         headers["Content-Type"] = "application/json"
     req = urllib.request.Request(XCLOCK_URL + path, data=data, method=method, headers=headers)
     try:
@@ -113,6 +131,208 @@ def device_call(method, path, payload=None, timeout=4.0, raw=False):
         raise RuntimeError("HTTP %s %s %s" % (e.code, path, detail))
     except Exception as e:
         raise RuntimeError(str(e))
+
+
+def ha_api_get(path, timeout=5.0):
+    if not HA_API_BASE or not HA_AUTH:
+        return None
+    try:
+        req = urllib.request.Request(HA_API_BASE + path,
+                                     headers={"Authorization": "Bearer " + HA_AUTH,
+                                              "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        return None
+
+
+def ha_api_post(path, payload, timeout=5.0):
+    if not HA_API_BASE or not HA_AUTH:
+        return None, "HA API not configured"
+    try:
+        data = json.dumps(payload).encode("utf-8")
+        req = urllib.request.Request(HA_API_BASE + path, data=data, method="POST",
+                                     headers={"Authorization": "Bearer " + HA_AUTH,
+                                              "Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            body = resp.read().decode("utf-8", "replace")
+            return (json.loads(body) if body.strip() else {}), None
+    except urllib.error.HTTPError as e:
+        detail = ""
+        try:
+            detail = e.read().decode("utf-8", "replace")[:200]
+        except Exception:
+            pass
+        return None, "HTTP %s %s" % (e.code, detail)
+    except Exception as e:
+        return None, str(e)
+
+
+WEATHER_MAP = {
+    "sunny": ("sun", "晴"),
+    "clear-night": ("moon", "晴"),
+    "partlycloudy": ("partly", "多云"),
+    "cloudy": ("cloud", "阴"),
+    "rainy": ("rain", "小雨"),
+    "pouring": ("rain", "大雨"),
+    "lightning": ("storm", "雷雨"),
+    "lightning-rainy": ("storm", "雷雨"),
+    "snowy": ("snow", "雪"),
+    "snowy-rainy": ("snow", "雨雪"),
+    "fog": ("fog", "雾"),
+    "windy": ("wind", "大风"),
+    "windy-variant": ("wind", "大风"),
+    "hail": ("storm", "暴雨"),
+    "exceptional": ("cloud", "特殊"),
+}
+
+
+def _is_number(v):
+    try:
+        float(str(v))
+        return True
+    except Exception:
+        return False
+
+
+def _fmt_num(v):
+    try:
+        f = float(v)
+    except Exception:
+        return None
+    if abs(f - round(f)) < 0.05:
+        return str(int(round(f)))
+    return ("%.1f" % f).rstrip("0").rstrip(".")
+
+
+def _sensor_label(entity_id, attrs):
+    text = (str(attrs.get("friendly_name", "")) + " " + entity_id).lower()
+    if "pm2.5" in text or "pm25" in text or "pm_2_5" in text:
+        return "PM2.5"
+    if "co2" in text or "二氧化碳" in text:
+        return "CO2"
+    if "温度" in text or "temp" in text:
+        return "温度"
+    if "湿度" in text or "humid" in text:
+        return "湿度"
+    if "空气" in text or "aqi" in text:
+        return "空气"
+    if "光照" in text or "illumin" in text or "lux" in text:
+        return "光照"
+    if "噪声" in text or "noise" in text:
+        return "噪声"
+    return "数据"
+
+
+def _sensor_value(state_obj):
+    state = str(state_obj.get("state", "")).strip()
+    attrs = state_obj.get("attributes", {}) or {}
+    if state in ("", "unknown", "unavailable"):
+        return "--"
+    if state in ("on", "off"):
+        return "开" if state == "on" else "关"
+    if _is_number(state):
+        unit = str(attrs.get("unit_of_measurement", "")).strip()
+        f = float(state)
+        if unit in ("°C", "C"):
+            unit = "℃"
+        elif unit in ("°F", "F"):
+            f = (f - 32.0) * 5.0 / 9.0
+            unit = "℃"
+        elif unit == "%":
+            unit = "%"
+        else:
+            unit = ""
+        s = _fmt_num(f)
+        return (s + unit) if s is not None else "--"
+    return state[:6]
+
+
+def build_dashboard_payload():
+    if not HA_API_BASE or not HA_AUTH:
+        return None
+    states = ha_api_get("/states", timeout=6.0)
+    if not isinstance(states, list):
+        return None
+    by_id = {}
+    for s in states:
+        if isinstance(s, dict) and s.get("entity_id"):
+            by_id[str(s.get("entity_id"))] = s
+
+    payload = {"w_icon": "cloud", "w_cond": "", "w_temp": "", "w_hum": ""}
+    w = None
+    if HA_WEATHER_ENTITY:
+        w = by_id.get(HA_WEATHER_ENTITY)
+    if not w:
+        for s in states:
+            if isinstance(s, dict) and str(s.get("entity_id", "")).startswith("weather."):
+                w = s
+                break
+    if w:
+        st = str(w.get("state", "")).lower()
+        attrs = w.get("attributes", {}) or {}
+        icon, cond = WEATHER_MAP.get(st, ("cloud", "特殊"))
+        payload["w_icon"] = icon
+        payload["w_cond"] = cond
+        try:
+            t = float(attrs.get("temperature"))
+            tu = str(attrs.get("temperature_unit", "°C"))
+            if tu in ("°F", "F"):
+                t = (t - 32.0) * 5.0 / 9.0
+            payload["w_temp"] = "%d℃" % int(round(t))
+        except Exception:
+            payload["w_temp"] = "--"
+        try:
+            payload["w_hum"] = "%d%%" % int(round(float(attrs.get("humidity"))))
+        except Exception:
+            pass
+
+    sensor_ids = list(HA_SENSORS[:3])
+    if not sensor_ids:
+        chosen = []
+        seen = set()
+        for priority in ("温度", "湿度", "PM2.5", "CO2", "空气", "光照", "噪声"):
+            for s in states:
+                if not isinstance(s, dict):
+                    continue
+                eid = str(s.get("entity_id", ""))
+                if not eid.startswith("sensor.") or eid in chosen:
+                    continue
+                state = str(s.get("state", "")).strip()
+                attrs = s.get("attributes", {}) or {}
+                unit = str(attrs.get("unit_of_measurement", ""))
+                if not _is_number(state) or unit not in ("°C", "°F", "%", "ppm", "μg/m³", "lx", "Lux"):
+                    continue
+                if _sensor_label(eid, attrs) == priority:
+                    chosen.append(eid)
+                    break
+            if len(chosen) >= 3:
+                break
+        sensor_ids = chosen
+
+    for idx, sid in enumerate(sensor_ids[:3]):
+        s = by_id.get(sid)
+        if not s:
+            continue
+        attrs = s.get("attributes", {}) or {}
+        payload["i%d_label" % (idx + 1)] = _sensor_label(sid, attrs)
+        payload["i%d_value" % (idx + 1)] = _sensor_value(s)
+
+    STATE["dashboard"] = payload
+    return payload
+
+
+def refresh_dashboard(force=False):
+    if not HA_API_BASE or not HA_AUTH:
+        return False
+    payload = build_dashboard_payload()
+    if not payload:
+        return False
+    try:
+        device_call("POST", "/api/dashboard", payload, timeout=4.0)
+        return True
+    except Exception:
+        return False
 
 
 def probe_xclock(ip, port=8090, timeout=1.5):
@@ -261,6 +481,8 @@ def snapshot():
     data["device_host"] = urlparse(XCLOCK_URL).hostname or ""
     data["auto_discover"] = AUTO_DISCOVER
     data["scan_subnet"] = resolve_scan_subnet()
+    data["ha_bridge"] = bool(HA_API_BASE and HA_AUTH)
+    data["dashboard"] = dict(STATE.get("dashboard", {}))
     return data
 
 
@@ -503,14 +725,19 @@ def start_mqtt():
 
 def poll_loop():
     last_scan = time.time()
+    last_dash = 0.0
     while True:
         poll_once(fetch_styles=True)
         publish_mqtt_state()
+        if HA_API_BASE and HA_AUTH and time.time() - last_dash >= 20:
+            last_dash = time.time()
+            refresh_dashboard()
         if AUTO_DISCOVER and not STATE.get("online") and time.time() - last_scan >= 30:
             last_scan = time.time()
             if auto_discover_if_needed(force=False):
                 poll_once(fetch_styles=True)
                 publish_mqtt_state()
+                refresh_dashboard()
         time.sleep(POLL_SEC)
 
 
@@ -750,6 +977,426 @@ class HubHandler(BaseHTTPRequestHandler):
         self._json(404, {"ok": False, "error": "not found"})
 
 
+# ---------------- MCP Server (Streamable HTTP + legacy SSE) ----------------
+MCP_TOOLS = [
+    {
+        "name": "clock_status",
+        "description": "查询待机时钟设备状态：当前风格、电量、是否充电、WiFi、时钟是否显示中。Get xclock device status.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "clock_list_styles",
+        "description": "列出待机时钟支持的风格和当前正在使用的风格。List available clock styles.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "clock_set_style",
+        "description": "切换待机时钟显示风格。style 可以是英文ID(forest/aurora/gradient/neon/pixel/eink/flip/smart/led/dash)或中文名称(如 霓虹渐变/天气家居)。Set clock watch face style.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"style": {"type": "string", "description": "风格ID或中文名"}},
+            "required": ["style"],
+        },
+    },
+    {
+        "name": "clock_show_now",
+        "description": "立即在设备上显示待机时钟。Show the standby clock on device now.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "ha_weather",
+        "description": "查询 Home Assistant 天气实体当前天气、温度、湿度。Get weather from Home Assistant.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"entity_id": {"type": "string", "description": "可选天气实体ID"}},
+        },
+    },
+    {
+        "name": "ha_get_state",
+        "description": "查询 Home Assistant 指定实体的状态和属性，例如 sensor.indoor_temperature、light.living_room。Get HA entity state.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"entity_id": {"type": "string", "description": "HA 实体 ID"}},
+            "required": ["entity_id"],
+        },
+    },
+    {
+        "name": "ha_list_entities",
+        "description": "列出 Home Assistant 实体（可按 domain 过滤，如 light/switch/sensor/climate）。List HA entities.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "domain": {"type": "string", "description": "可选域名，如 light、switch、sensor"},
+                "limit": {"type": "integer", "description": "最多返回数量，默认 40"},
+            },
+        },
+    },
+    {
+        "name": "ha_call_service",
+        "description": "调用 Home Assistant 服务控制设备，例如开灯/关灯/调空调/开关插座。Call HA service, e.g. domain=light service=turn_on entity_id=light.xxx.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "domain": {"type": "string", "description": "服务域，如 light/switch/climate/cover/media_player"},
+                "service": {"type": "string", "description": "服务名，如 turn_on/turn_off/toggle/set_temperature"},
+                "entity_id": {"type": "string", "description": "目标实体ID，可选"},
+                "data": {"type": "object", "description": "附加服务参数，可选"},
+            },
+            "required": ["domain", "service"],
+        },
+    },
+    {
+        "name": "ha_dashboard_data",
+        "description": "获取待机时钟仪表盘当前使用的天气和传感器数据。Get dashboard weather/sensor data.",
+        "inputSchema": {"type": "object", "properties": {}},
+    },
+]
+
+MCP_SAFE_DOMAINS = {
+    "light", "switch", "climate", "media_player", "cover", "fan", "lock", "vacuum",
+    "scene", "script", "automation", "input_boolean", "input_select", "input_number",
+    "input_text", "input_button", "button", "number", "select", "humidifier",
+    "water_heater", "notify", "siren", "valve", "lawn_mower", "camera",
+}
+
+STYLE_CN_ALIAS = {
+    "森系绿植": "forest", "极光幻境": "aurora", "渐变圆体": "gradient",
+    "霓虹渐变": "neon", "像素点阵": "pixel", "墨水屏": "eink",
+    "翻页时钟": "flip", "渐变手表": "smart", "LED 表盘": "led",
+    "LED表盘": "led", "天气家居": "dash", "天气": "dash", "智能家居": "dash",
+}
+
+
+def _mcp_find_style(query):
+    q = str(query or "").strip()
+    if not q:
+        return None, None
+    low = q.lower()
+    if low in STYLE_CN_ALIAS:
+        low = STYLE_CN_ALIAS[low]
+    data = device_call("GET", "/api/styles", timeout=4.0)
+    for s in data.get("styles", []):
+        if low == str(s.get("id", "")).lower() or q == s.get("name"):
+            return s.get("id"), s.get("name")
+    for s in data.get("styles", []):
+        if low in str(s.get("id", "")).lower() or q in str(s.get("name", "")):
+            return s.get("id"), s.get("name")
+    return None, None
+
+
+def _mcp_call_tool(name, args):
+    args = args or {}
+    try:
+        if name == "clock_status":
+            st = device_call("GET", "/api/status", timeout=4.0)
+            state_cn = {"normal": "待机", "clock": "时钟显示中", "screen_off": "息屏"}.get(st.get("state"), st.get("state"))
+            txt = "当前风格：%s（%s）；设备状态：%s；电量：%s%%；充电：%s；WiFi：%s；待机进入时钟：%s秒；显示时长：%s秒" % (
+                st.get("style_name", st.get("style")), st.get("style"), state_cn,
+                st.get("pct"), "是" if st.get("charging") else "否",
+                "已连接" if st.get("wifi") else "未连接",
+                st.get("idle_sec"), st.get("clock_sec"))
+            return txt, False
+        if name == "clock_list_styles":
+            d = device_call("GET", "/api/styles", timeout=4.0)
+            lines = ["当前风格：%s（%s）" % (d.get("current"), next((s.get("name") for s in d.get("styles", []) if s.get("id") == d.get("current")), ""))]
+            for s in d.get("styles", []):
+                lines.append("- %s：%s（%s）" % (s.get("id"), s.get("name"), s.get("desc", "")))
+            return "\n".join(lines), False
+        if name == "clock_set_style":
+            sid, sname = _mcp_find_style(args.get("style"))
+            if not sid:
+                return "未找到风格：%s" % args.get("style"), True
+            device_call("POST", "/api/style", {"style": sid}, timeout=6.0)
+            poll_once(fetch_styles=True)
+            publish_mqtt_state()
+            return "已切换待机时钟风格为：%s（%s）" % (sname or sid, sid), False
+        if name == "clock_show_now":
+            device_call("POST", "/api/show", {}, timeout=6.0)
+            poll_once(fetch_styles=False)
+            publish_mqtt_state()
+            return "已发送立即显示待机时钟指令", False
+        if name == "ha_weather":
+            if not HA_API_BASE or not HA_AUTH:
+                return "HA API 未配置", True
+            states = ha_api_get("/states", timeout=6.0)
+            if not isinstance(states, list):
+                return "读取 HA 状态失败", True
+            eid = str(args.get("entity_id") or HA_WEATHER_ENTITY or "").strip()
+            w = None
+            for s in states:
+                if not isinstance(s, dict):
+                    continue
+                if eid and s.get("entity_id") == eid:
+                    w = s
+                    break
+                if not eid and str(s.get("entity_id", "")).startswith("weather."):
+                    w = s
+                    break
+            if not w:
+                return "未找到天气实体", True
+            state = str(w.get("state", ""))
+            cond = WEATHER_MAP.get(state.lower(), ("cloud", state))[1]
+            attrs = w.get("attributes", {}) or {}
+            parts = ["天气：%s（%s）" % (attrs.get("friendly_name") or w.get("entity_id"), cond)]
+            if attrs.get("temperature") is not None:
+                parts.append("温度：%s%s" % (attrs.get("temperature"), attrs.get("temperature_unit", "")))
+            if attrs.get("humidity") is not None:
+                parts.append("湿度：%s%%" % attrs.get("humidity"))
+            if attrs.get("wind_speed") is not None:
+                parts.append("风速：%s%s" % (attrs.get("wind_speed"), attrs.get("wind_speed_unit", "")))
+            return "，".join(parts), False
+        if name == "ha_get_state":
+            eid = str(args.get("entity_id") or "").strip()
+            if not eid:
+                return "缺少 entity_id", True
+            st = ha_api_get("/states/" + quote(eid, safe=""), timeout=5.0)
+            if not isinstance(st, dict):
+                return "未找到实体：%s" % eid, True
+            attrs = st.get("attributes", {}) or {}
+            keep = {}
+            for k in ("friendly_name", "unit_of_measurement", "device_class", "temperature",
+                      "humidity", "current_position", "brightness"):
+                if k in attrs:
+                    keep[k] = attrs[k]
+            if len(json.dumps(attrs, ensure_ascii=False)) < 600:
+                keep = attrs
+            txt = "%s（%s）状态=%s%s" % (
+                st.get("entity_id"), attrs.get("friendly_name", ""), st.get("state"),
+                "" if not attrs.get("unit_of_measurement") else " " + str(attrs.get("unit_of_measurement")))
+            if keep:
+                txt += "；属性=" + json.dumps(keep, ensure_ascii=False)
+            return txt, False
+        if name == "ha_list_entities":
+            domain = str(args.get("domain") or "").strip().lower()
+            try:
+                limit = int(args.get("limit") or 40)
+            except Exception:
+                limit = 40
+            limit = max(1, min(limit, 200))
+            states = ha_api_get("/states", timeout=6.0)
+            if not isinstance(states, list):
+                return "读取 HA 状态失败", True
+            lines = []
+            for s in states:
+                if not isinstance(s, dict):
+                    continue
+                eid = str(s.get("entity_id", ""))
+                if domain and not eid.startswith(domain + "."):
+                    continue
+                attrs = s.get("attributes", {}) or {}
+                lines.append("%s | %s | %s %s" % (eid, attrs.get("friendly_name", ""),
+                                                  s.get("state", ""), attrs.get("unit_of_measurement", "")))
+                if len(lines) >= limit:
+                    break
+            return ("共列出 %d 个实体：\n" % len(lines) + "\n".join(lines)) if lines else "没有匹配的实体", False
+        if name == "ha_call_service":
+            if not HA_API_BASE or not HA_AUTH:
+                return "HA API 未配置", True
+            domain = str(args.get("domain") or "").strip().lower()
+            service = str(args.get("service") or "").strip().lower()
+            if domain not in MCP_SAFE_DOMAINS:
+                return "不允许调用该服务域：%s" % domain, True
+            if not service:
+                return "缺少 service 参数", True
+            payload = args.get("data") if isinstance(args.get("data"), dict) else {}
+            payload = dict(payload)
+            eid = args.get("entity_id")
+            if eid and "entity_id" not in payload:
+                payload["entity_id"] = eid
+            result, err = ha_api_post("/services/%s/%s" % (domain, service), payload, timeout=6.0)
+            if err:
+                return "调用失败：%s" % err, True
+            return "已调用 %s.%s%s" % (domain, service, "" if not eid else "（%s）" % eid), False
+        if name == "ha_dashboard_data":
+            d = refresh_dashboard(force=True)
+            with STATE_LOCK:
+                payload = dict(STATE.get("dashboard", {}))
+            if not payload:
+                return "暂无仪表盘数据（HA API 未配置或读取失败）", True
+            return json.dumps(payload, ensure_ascii=False), False
+        return "未知工具：%s" % name, True
+    except Exception as e:
+        return "执行失败：%s" % e, True
+
+
+def _mcp_process_message(msg):
+    if not isinstance(msg, dict):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "Invalid Request"}}
+    mid = msg.get("id")
+    method = str(msg.get("method") or "")
+    params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
+    if method.startswith("notifications/"):
+        return None
+    result = None
+    error = None
+    if method == "initialize":
+        proto = str(params.get("protocolVersion") or "2024-11-05")
+        result = {
+            "protocolVersion": proto,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "xclock-ha-mcp", "version": "1.0.0"},
+        }
+    elif method == "ping":
+        result = {}
+    elif method == "tools/list":
+        result = {"tools": MCP_TOOLS}
+    elif method == "tools/call":
+        tname = str(params.get("name") or "")
+        text, is_err = _mcp_call_tool(tname, params.get("arguments") or {})
+        result = {"content": [{"type": "text", "text": text}], "isError": bool(is_err)}
+    elif method in ("resources/list",):
+        result = {"resources": []}
+    elif method in ("prompts/list",):
+        result = {"prompts": []}
+    else:
+        error = {"code": -32601, "message": "Method not found: %s" % method}
+    if mid is None and method.startswith("notifications/"):
+        return None
+    resp = {"jsonrpc": "2.0", "id": mid}
+    if error is not None:
+        resp["error"] = error
+    else:
+        resp["result"] = result
+    return resp
+
+
+MCP_SSE_SESSIONS = {}
+
+
+class MCPHandler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    server_version = "xclock-mcp/1.0"
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _json(self, code, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id")
+        self.end_headers()
+        try:
+            self.wfile.write(body)
+        except Exception:
+            pass
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("Content-Length", "0")
+        self.send_header("Access-Control-Allow-Origin", "*")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id")
+        self.end_headers()
+
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        try:
+            length = int(self.headers.get("Content-Length", "0") or "0")
+        except Exception:
+            length = 0
+        raw = self.rfile.read(length) if length > 0 else b""
+        try:
+            msg = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            self._json(400, {"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "Parse error"}})
+            return
+        if isinstance(msg, list):
+            responses = []
+            for m in msg:
+                r = _mcp_process_message(m)
+                if r is not None:
+                    responses.append(r)
+            resp = responses
+        else:
+            resp = _mcp_process_message(msg)
+        if path == "/messages":
+            qs = parse_qs(parsed.query)
+            sid = (qs.get("session_id") or [None])[0]
+            with MCP_SSE_LOCK:
+                q = MCP_SSE_SESSIONS.get(sid)
+            if q is not None and resp is not None:
+                q.put(resp)
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            return
+        if path not in ("/mcp", "/"):
+            self._json(404, {"error": "not found"})
+            return
+        if resp is None:
+            self.send_response(202)
+            self.send_header("Content-Length", "0")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            return
+        self._json(200, resp)
+
+    def _sse_stream(self, sid, send_endpoint):
+        q = queue.Queue()
+        with MCP_SSE_LOCK:
+            MCP_SSE_SESSIONS[sid] = q
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "keep-alive")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.end_headers()
+            if send_endpoint:
+                data = "event: endpoint\ndata: /messages?session_id=%s\n\n" % sid
+                self.wfile.write(data.encode("utf-8"))
+                self.wfile.flush()
+            else:
+                self.wfile.write(b": connected\n\n")
+                self.wfile.flush()
+            while True:
+                try:
+                    item = q.get(timeout=15)
+                    data = "event: message\ndata: %s\n\n" % json.dumps(item, ensure_ascii=False)
+                    self.wfile.write(data.encode("utf-8"))
+                    self.wfile.flush()
+                except queue.Empty:
+                    self.wfile.write(b": ping\n\n")
+                    self.wfile.flush()
+        except Exception:
+            pass
+        finally:
+            with MCP_SSE_LOCK:
+                MCP_SSE_SESSIONS.pop(sid, None)
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        path = parsed.path
+        if path == "/health":
+            self._json(200, {"ok": True, "service": "xclock-mcp", "ha_bridge": bool(HA_API_BASE and HA_AUTH)})
+            return
+        if path in ("/sse", "/"):
+            self._sse_stream(uuid.uuid4().hex, True)
+            return
+        if path == "/mcp":
+            self._sse_stream(uuid.uuid4().hex, False)
+            return
+        self._json(404, {"error": "not found"})
+
+
+MCP_SSE_LOCK = threading.Lock()
+
+
+def run_mcp_server():
+    try:
+        httpd = ThreadingHTTPServer(("0.0.0.0", MCP_PORT), MCPHandler)
+        log("MCP server listening on :%d (/mcp streamable, /sse legacy)" % MCP_PORT)
+        httpd.serve_forever()
+    except Exception as e:
+        log("MCP server failed on :%d: %s" % (MCP_PORT, e))
+
+
 def main():
     if AUTO_DISCOVER:
         u = urlparse(XCLOCK_URL)
@@ -758,7 +1405,10 @@ def main():
             auto_discover_if_needed(force=False)
     log("xclock-hub listening on :%d -> device %s" % (HUB_PORT, XCLOCK_URL))
     poll_once(fetch_styles=True)
+    if HA_API_BASE and HA_AUTH:
+        refresh_dashboard()
     threading.Thread(target=poll_loop, daemon=True).start()
+    threading.Thread(target=run_mcp_server, daemon=True).start()
     start_mqtt()
     httpd = ThreadingHTTPServer(("0.0.0.0", HUB_PORT), HubHandler)
     try:

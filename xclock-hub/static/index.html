@@ -127,6 +127,8 @@ body{min-height:100vh;background:
         <li><span>显示时长</span><b id="infoClock">--</b></li>
         <li><span>时钟功能</span><b id="infoEnabled">--</b></li>
         <li><span>最近更新</span><b id="infoUpdated">--</b></li>
+        <li><span>HA 数据桥接</span><b id="infoHa">--</b></li>
+        <li><span>MCP 服务</span><b>:8095 /mcp · /sse</b></li>
       </ul>
       <div class="sub" id="infoError"></div>
     </div>
@@ -217,6 +219,7 @@ function render(){
   $('infoClock').textContent = online ? (dev.clock_sec ?? '--') + ' 秒' : '--';
   $('infoEnabled').textContent = online ? (dev.enabled ? '已开启' : '已关闭') : '--';
   $('infoUpdated').textContent = hub.last_update ? new Date(hub.last_update * 1000).toLocaleTimeString() : '--';
+  $('infoHa').innerHTML = hub.ha_bridge ? pill('已连接','ok') : pill('未配置','warn');
   $('infoError').textContent = hub.error ? ('错误：' + hub.error) : '';
 
   $('styleCount').textContent = `共 ${styles.length} 款`;

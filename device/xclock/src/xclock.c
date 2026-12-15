@@ -113,6 +113,7 @@ typedef enum {
     STYLE_FLIP,
     STYLE_SMART,
     STYLE_LED,
+    STYLE_DASH,
     STYLE_COUNT
 } style_id_t;
 
@@ -198,7 +199,26 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(150, 240, 200), RGB565(4, 10, 12),
         0, 0, 0, 0, 0, 0
     },
+    [STYLE_DASH] = {
+        "dash", "天气家居", "时间日期 · 天气与智能家居数据",
+        0, 1, 2,
+        RGB565(242, 248, 255), RGB565(100, 220, 255), RGB565(176, 206, 236),
+        RGB565(230, 242, 255), RGB565(235, 245, 255), RGB565(235, 245, 255),
+        RGB565(150, 255, 200), RGB565(8, 16, 28),
+        0, 0, 0, 0, 0, 0
+    },
 };
+
+typedef struct {
+    int valid;
+    char w_icon[16];
+    char w_cond[40];
+    char w_temp[24];
+    char w_hum[16];
+    char label[4][24];
+    char value[4][32];
+} dash_data_t;
+static dash_data_t g_dash;
 
 /* ---------------- 状态 ---------------- */
 typedef struct {
@@ -789,6 +809,89 @@ static void fill_circle(int cx, int cy, int r, uint16_t col)
         }
 }
 
+static void draw_line_px(int x0, int y0, int x1, int y1, int thick, uint16_t col)
+{
+    int dx = x1 - x0, dy = y1 - y0;
+    int sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
+    if (dx < 0) dx = -dx;
+    if (dy < 0) dy = -dy;
+    int err = (dx > dy ? dx : -dy) / 2;
+    int half = thick / 2;
+    while (1) {
+        for (int oy = -half; oy <= half; oy++)
+            for (int ox = -half; ox <= half; ox++)
+                put_ls_px(x0 + ox, y0 + oy, col);
+        if (x0 == x1 && y0 == y1) break;
+        int e2 = err;
+        if (e2 > -dx) { err -= dy; x0 += sx; }
+        if (e2 < dy) { err += dx; y0 += sy; }
+    }
+}
+
+static void draw_dash_cloud(int cx, int cy, int r, uint16_t col)
+{
+    fill_circle(cx - r * 45 / 100, cy - r * 20 / 100, r * 40 / 100, col);
+    fill_circle(cx + r * 12 / 100, cy - r * 42 / 100, r * 48 / 100, col);
+    fill_circle(cx + r * 55 / 100, cy - r * 8 / 100, r * 36 / 100, col);
+    fill_round_rect(cx - r * 82 / 100, cy - r * 18 / 100, r * 148 / 100, r * 56 / 100, r * 28 / 100, col);
+}
+
+static void draw_dash_sun(int cx, int cy, int r, uint16_t col)
+{
+    fill_circle(cx, cy, r * 46 / 100, col);
+    static const int dx[8] = { 0, 1, 1, 1, 0, -1, -1, -1 };
+    static const int dy[8] = { -1, -1, 0, 1, 1, 1, 0, -1 };
+    for (int i = 0; i < 8; i++) {
+        int x0 = cx + dx[i] * r * 68 / 100, y0 = cy + dy[i] * r * 68 / 100;
+        int x1 = cx + dx[i] * r * 95 / 100, y1 = cy + dy[i] * r * 95 / 100;
+        draw_line_px(x0, y0, x1, y1, 3, col);
+    }
+}
+
+static void draw_weather_icon(int cx, int cy, int r, const char *icon)
+{
+    uint16_t amber = RGB565(255, 198, 72);
+    uint16_t cloud = RGB565(224, 238, 252);
+    uint16_t cardbg = RGB565(11, 24, 44);
+    uint16_t rain = RGB565(96, 190, 255);
+    uint16_t bolt = RGB565(255, 225, 90);
+    if (!icon) icon = "cloud";
+    if (!strcmp(icon, "sun")) {
+        draw_dash_sun(cx, cy, r, amber);
+    } else if (!strcmp(icon, "moon")) {
+        fill_circle(cx, cy, r * 55 / 100, amber);
+        fill_circle(cx + r * 24 / 100, cy - r * 14 / 100, r * 45 / 100, cardbg);
+    } else if (!strcmp(icon, "partly")) {
+        draw_dash_sun(cx + r * 25 / 100, cy - r * 25 / 100, r * 62 / 100, amber);
+        draw_dash_cloud(cx - r * 10 / 100, cy + r * 12 / 100, r * 78 / 100, cloud);
+    } else if (!strcmp(icon, "rain")) {
+        draw_dash_cloud(cx, cy - r * 10 / 100, r * 82 / 100, cloud);
+        for (int i = -1; i <= 1; i++)
+            draw_line_px(cx + i * r * 34 / 100, cy + r * 42 / 100,
+                         cx + i * r * 34 / 100 - r * 12 / 100, cy + r * 78 / 100, 3, rain);
+    } else if (!strcmp(icon, "storm")) {
+        draw_dash_cloud(cx, cy - r * 10 / 100, r * 82 / 100, cloud);
+        draw_line_px(cx + r * 8 / 100, cy + r * 30 / 100, cx - r * 10 / 100, cy + r * 56 / 100, 3, bolt);
+        draw_line_px(cx - r * 10 / 100, cy + r * 56 / 100, cx + r * 10 / 100, cy + r * 56 / 100, 3, bolt);
+        draw_line_px(cx + r * 10 / 100, cy + r * 56 / 100, cx - r * 2 / 100, cy + r * 84 / 100, 3, bolt);
+    } else if (!strcmp(icon, "snow")) {
+        draw_dash_cloud(cx, cy - r * 10 / 100, r * 82 / 100, cloud);
+        fill_circle(cx - r * 30 / 100, cy + r * 56 / 100, 3, cloud);
+        fill_circle(cx + r * 4 / 100, cy + r * 72 / 100, 3, cloud);
+        fill_circle(cx + r * 34 / 100, cy + r * 50 / 100, 3, cloud);
+    } else if (!strcmp(icon, "fog")) {
+        draw_dash_cloud(cx, cy - r * 18 / 100, r * 78 / 100, cloud);
+        draw_line_px(cx - r * 72 / 100, cy + r * 48 / 100, cx + r * 64 / 100, cy + r * 48 / 100, 3, cloud);
+        draw_line_px(cx - r * 52 / 100, cy + r * 70 / 100, cx + r * 76 / 100, cy + r * 70 / 100, 3, cloud);
+    } else if (!strcmp(icon, "wind")) {
+        draw_line_px(cx - r * 75 / 100, cy - r * 12 / 100, cx + r * 48 / 100, cy - r * 12 / 100, 3, cloud);
+        draw_line_px(cx - r * 55 / 100, cy + r * 18 / 100, cx + r * 72 / 100, cy + r * 18 / 100, 3, cloud);
+        draw_line_px(cx - r * 70 / 100, cy + r * 48 / 100, cx + r * 32 / 100, cy + r * 48 / 100, 3, cloud);
+    } else {
+        draw_dash_cloud(cx, cy, r * 82 / 100, cloud);
+    }
+}
+
 static void draw_stars(uint32_t seed, int count, uint16_t col)
 {
     for (int i = 0; i < count; i++) {
@@ -917,6 +1020,30 @@ static void draw_bg_smart(void)
     }
 }
 
+static void draw_bg_dash(void)
+{
+    fill_vertical(RGB565(8, 14, 34), RGB565(3, 6, 16));
+    for (int y = 20; y < LS_H; y += 40)
+        for (int x = 0; x < LS_W; x++)
+            blend_ls_px(x, y, RGB565(36, 76, 130), 16);
+    for (int x = 20; x < LS_W; x += 40)
+        for (int y = 0; y < LS_H; y++)
+            blend_ls_px(x, y, RGB565(36, 76, 130), 14);
+    for (int y = 0; y < 270; y++) {
+        int dy = (y - 130) * 3;
+        int ady = dy < 0 ? -dy : dy;
+        for (int x = 0; x < LS_W; x++) {
+            int dx = (x - 400) * 2;
+            int adx = dx < 0 ? -dx : dx;
+            int d = adx + ady;
+            if (d < 420) {
+                int a = (420 - d) * 58 / 420;
+                blend_ls_px(x, y, RGB565(30, 86, 160), a);
+            }
+        }
+    }
+}
+
 static void draw_bg_pixel(void)
 {
     memset(g_page, 0, PAGE_BYTES);
@@ -968,6 +1095,7 @@ static void draw_style_background(int style)
     case STYLE_FLIP:     draw_bg_flip(); break;
     case STYLE_SMART:    draw_bg_smart(); break;
     case STYLE_LED:      draw_bg_pixel(); break;
+    case STYLE_DASH:     draw_bg_dash(); break;
     case STYLE_FOREST:
     default:             draw_bg_forest(); break;
     }
@@ -1578,6 +1706,52 @@ static void draw_flip_pills(const clock_theme_t *th, int year, int month, int md
     }
 }
 
+static void draw_centered_text(int font, const char *text, int cx, int cy, int gap,
+                               uint16_t col, int alpha)
+{
+    if (!text || !text[0]) return;
+    int w = measure_text_utf8(font, text, gap, NULL, NULL);
+    draw_text_utf8_centered(font, text, cx - w / 2, cy, gap, col, alpha);
+}
+
+static void draw_dash_card_bg(int x, int y, int w, int h)
+{
+    fill_round_rect(x, y, w, h, 16, RGB565(11, 24, 44));
+    for (int py = y; py < y + h; py++) {
+        for (int px = x; px < x + w; px++) {
+            if (!in_round_rect(px, py, x, y, w, h, 16)) continue;
+            if (in_round_rect(px, py, x + 2, y + 2, w - 4, h - 4, 14)) continue;
+            blend_ls_px(px, py, RGB565(46, 92, 150), 220);
+        }
+    }
+}
+
+static void draw_dash_cards(const clock_theme_t *th)
+{
+    const int left = 35, w = 172, gap = 14, y = 276, h = 160;
+    /* 天气卡片 */
+    int x = left;
+    draw_dash_card_bg(x, y, w, h);
+    const char *cond = (g_dash.valid && g_dash.w_cond[0]) ? g_dash.w_cond : "天气";
+    const char *temp = (g_dash.valid && g_dash.w_temp[0]) ? g_dash.w_temp : "--";
+    const char *icon = (g_dash.valid && g_dash.w_icon[0]) ? g_dash.w_icon : "cloud";
+    draw_centered_text(7, cond, x + w / 2, y + 28, 1, RGB565(120, 220, 255), 245);
+    draw_weather_icon(x + 34, y + 96, 21, icon);
+    draw_centered_text(6, temp, x + 116, y + 96, 1, RGB565(245, 250, 255), 255);
+
+    /* 3 个智能家居传感器卡片 */
+    for (int i = 0; i < 3; i++) {
+        x = left + (i + 1) * (w + gap);
+        draw_dash_card_bg(x, y, w, h);
+        const char *label = (g_dash.valid && g_dash.label[i][0]) ? g_dash.label[i] : "数据";
+        const char *value = (g_dash.valid && g_dash.value[i][0]) ? g_dash.value[i] : "--";
+        draw_centered_text(7, label, x + w / 2, y + 28, 1, RGB565(140, 192, 232), 245);
+        uint16_t vcol = (i == 0) ? RGB565(130, 235, 255) : RGB565(245, 250, 255);
+        draw_centered_text(6, value, x + w / 2, y + 98, 1, vcol, 255);
+    }
+    (void)th;
+}
+
 static int style_shows_seconds(int style)
 {
     return style == STYLE_NEON || style == STYLE_FLIP;
@@ -1630,6 +1804,11 @@ static void render_clock_page(void)
         /* LED 表盘：双排 LED 大时间 + 底部彩色描边胶囊 */
         time_align = 0; time_anchor = 400; time_cy = 236;
         date_align = 0; date_anchor = 400; date_cy = 419; date_gap = 2;
+        break;
+    case STYLE_DASH:
+        /* 天气家居仪表盘：顶部日期 + 中间时间 + 底部四张卡片 */
+        time_align = 0; time_anchor = 400; time_cy = 158;
+        date_align = 0; date_anchor = 400; date_cy = 46; date_gap = 2;
         break;
     case STYLE_FOREST:
     default:
@@ -1758,6 +1937,12 @@ static void render_clock_page(void)
         draw_smart_pills(th, year, month, mday, wd_cn[wday % 7], pct);
     } else if (style == STYLE_LED) {
         draw_led_pills(th, year, month, mday, wd_cn[wday % 7], pct);
+    } else if (style == STYLE_DASH) {
+        char ds[64];
+        snprintf(ds, sizeof(ds), "%04d-%02d-%02d 星期%s", year, month, mday, wd_cn[wday % 7]);
+        int dw = measure_text_utf8(th->date_font, ds, 2, NULL, NULL);
+        draw_text_utf8_centered(th->date_font, ds, 400 - dw / 2, 46, 2, th->col_date, 245);
+        draw_dash_cards(th);
     } else if (style == STYLE_EINK) {
         draw_eink_date(th, year, month, mday, wd_cn[wday % 7]);
     } else if (style == STYLE_FLIP) {
@@ -1862,6 +2047,11 @@ static void render_clock_page(void)
     case STYLE_LED:      /* 顶部两角小图标（百分比在底部胶囊内） */
         draw_status_wifi(th, 64, 34, wifi);
         draw_status_battery(th, 728, 36, pct, charging);
+        break;
+    case STYLE_DASH:     /* 天气家居表盘：顶部两角状态图标 */
+        draw_status_wifi(th, 52, 24, wifi);
+        draw_status_pct_right(th, 660, 50, pct);
+        draw_status_battery(th, 730, 26, pct, charging);
         break;
     case STYLE_AURORA: /* 顶部两角分置 */
         draw_status_wifi(th, 66, 40, wifi);
@@ -2253,6 +2443,51 @@ static void web_api_status(int fd)
     web_send_json(fd, "200 OK", out);
 }
 
+static void json_flat_str(const char *body, const char *key, char *out, size_t out_sz)
+{
+    if (out_sz == 0) return;
+    out[0] = '\0';
+    if (!body || !key) return;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(body, pat);
+    if (!p) return;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != ':') return;
+    p++;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return;
+    p++;
+    size_t o = 0;
+    while (*p && *p != '"' && o + 1 < out_sz) {
+        if (*p == '\\' && p[1]) p++;
+        unsigned char c = (unsigned char)*p++;
+        if (c >= 0x20) out[o++] = (char)c;
+    }
+    out[o] = '\0';
+}
+
+static void web_api_dashboard(int fd, const char *body)
+{
+    json_flat_str(body, "w_icon", g_dash.w_icon, sizeof(g_dash.w_icon));
+    json_flat_str(body, "w_cond", g_dash.w_cond, sizeof(g_dash.w_cond));
+    json_flat_str(body, "w_temp", g_dash.w_temp, sizeof(g_dash.w_temp));
+    json_flat_str(body, "w_hum", g_dash.w_hum, sizeof(g_dash.w_hum));
+    for (int i = 0; i < 4; i++) {
+        char k1[16], k2[16];
+        snprintf(k1, sizeof(k1), "i%d_label", i + 1);
+        snprintf(k2, sizeof(k2), "i%d_value", i + 1);
+        json_flat_str(body, k1, g_dash.label[i], sizeof(g_dash.label[i]));
+        json_flat_str(body, k2, g_dash.value[i], sizeof(g_dash.value[i]));
+    }
+    g_dash.valid = 1;
+    if (g_state == ST_CLOCK && g_cfg.style == STYLE_DASH) {
+        render_clock_into_fb();
+    }
+    web_send_json(fd, "200 OK", "{\"ok\":true}");
+}
+
 static void web_handle_client(int cfd)
 {
     struct timeval tv = { 0, 250000 };
@@ -2333,6 +2568,10 @@ static void web_handle_client(int cfd)
     if (!strcmp(method, "POST") && !strcmp(target, "/api/show")) {
         g_web_show_request = 1;
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if (!strcmp(method, "POST") && !strcmp(target, "/api/dashboard")) {
+        web_api_dashboard(cfd, body ? body : "");
         return;
     }
     if (!strcmp(method, "POST") && !strcmp(target, "/api/style")) {

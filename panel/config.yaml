@@ -1,5 +1,5 @@
 name: "小智控制台（待机时钟 + Panel）"
-version: "1.0.2"
+version: "1.0.3"
 slug: "xiaozhi_console"
 description: "二合一：待机时钟控制/监控台（MQTT 自动发现）+ 小智 Panel 控制面板，一个侧边栏全部搞定"
 url: "https://github.com/firkerword/xiaozhi-zhiban"
@@ -16,6 +16,11 @@ ingress: true
 ingress_port: 8091
 panel_icon: mdi:robot
 panel_title: "小智控制台"
+homeassistant_api: true
+ports:
+  8095/tcp: 8095
+ports_description:
+  8095/tcp: "MCP 服务端口（给小智/语音助手调用 HA 和待机时钟）"
 options:
   xclock_url: "http://192.168.1.143:8090"
   device_host: "192.168.1.143"
@@ -27,6 +32,8 @@ options:
   mqtt_port: 1883
   mqtt_user: ""
   mqtt_pass: ""
+  ha_weather_entity: "weather.forecast_home"
+  ha_sensors: ""
 schema:
   xclock_url: url
   device_host: str
@@ -38,4 +45,6 @@ schema:
   mqtt_port: port?
   mqtt_user: str?
   mqtt_pass: password?
+  ha_weather_entity: str?
+  ha_sensors: str?
 backup: cold
