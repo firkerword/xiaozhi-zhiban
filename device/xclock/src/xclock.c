@@ -2223,6 +2223,36 @@ static void web_api_styles(int fd)
     web_send_json(fd, "200 OK", out);
 }
 
+static const char *state_id_name(state_t st)
+{
+    switch (st) {
+    case ST_CLOCK: return "clock";
+    case ST_SCREEN_OFF: return "screen_off";
+    case ST_NORMAL:
+    default: return "normal";
+    }
+}
+
+static void web_api_status(int fd)
+{
+    char out[768];
+    char name[128];
+    json_escape_basic(g_themes[g_cfg.style].name, name, sizeof(name));
+    int charging = 0;
+    int pct = read_battery_pct(&charging);
+    int wifi = read_wifi_connected();
+    snprintf(out, sizeof(out),
+             "{\"ok\":true,\"online\":true,\"style\":\"%s\",\"style_name\":\"%s\","
+             "\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,"
+             "\"state\":\"%s\",\"clock_active\":%d,\"screen_off\":%d,"
+             "\"pct\":%d,\"charging\":%d,\"wifi\":%d}",
+             g_themes[g_cfg.style].id, name,
+             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec,
+             state_id_name(g_state), g_state == ST_CLOCK ? 1 : 0, g_state == ST_SCREEN_OFF ? 1 : 0,
+             pct, charging ? 1 : 0, wifi ? 1 : 0);
+    web_send_json(fd, "200 OK", out);
+}
+
 static void web_handle_client(int cfd)
 {
     struct timeval tv = { 0, 250000 };
@@ -2294,6 +2324,10 @@ static void web_handle_client(int cfd)
     }
     if (!strcmp(method, "GET") && strncmp(target, "/api/styles", 11) == 0) {
         web_api_styles(cfd);
+        return;
+    }
+    if (!strcmp(method, "GET") && !strcmp(target, "/api/status")) {
+        web_api_status(cfd);
         return;
     }
     if (!strcmp(method, "POST") && !strcmp(target, "/api/show")) {

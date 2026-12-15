@@ -104,7 +104,8 @@ STYLE=aurora     # 风格：forest / aurora / gradient / neon / pixel / eink / f
 - 浏览器打开 `http://<设备IP>:8090/`（例如 `http://192.168.1.143:8090/`）
 - 页面展示 9 款风格缩略图与当前配置，点击任意风格立即切换并刷新设备上的时钟画面
 - “立即显示时钟”按钮会立刻唤出时钟（空闲状态；息屏时会先唤醒再进入）
-- API：`GET /api/styles`、`POST /api/style`（`{"style":"flip"}`）、`POST /api/show`，均带 CORS 头
+- API：`GET /api/styles`、`GET /api/status`（当前风格/电量/WiFi/显示状态等）、`POST /api/style`（`{"style":"flip"}`）、`POST /api/show`，均带 CORS 头
+- 需要长期控制/监控或接入 HAOS/飞牛 NAS 时，可部署 [`xclock-hub`](../../xclock-hub/README.md)
 
 Panel 面板也已集成：无线连接设备后，「待机时钟风格」卡片会通过后端代理访问设备 `:8090`，点击风格即可切换、并可“立即显示时钟”。
 

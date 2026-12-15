@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>待机时钟控制台</title>
+<style>
+:root{
+  --bg:#070b14; --panel:#111827; --panel2:#162033; --line:#233047;
+  --txt:#e8f1ff; --dim:#8da2bd; --accent:#4fd1ff; --accent2:#a78bfa;
+  --ok:#34d399; --warn:#fbbf24; --bad:#f87171;
+}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);
+  font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+body{min-height:100vh;background:
+  radial-gradient(900px 500px at 10% -10%,rgba(40,190,220,.16),transparent 60%),
+  radial-gradient(800px 520px at 100% 0%,rgba(167,139,250,.14),transparent 55%),
+  var(--bg)}
+.wrap{max-width:1180px;margin:0 auto;padding:20px 16px 40px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.title{font-size:22px;font-weight:800;letter-spacing:.5px;display:flex;align-items:center;gap:10px}
+.title .dot{width:12px;height:12px;border-radius:50%;background:var(--bad);box-shadow:0 0 12px currentColor;color:var(--bad)}
+.title.online .dot{background:var(--ok);color:var(--ok)}
+.sub{font-size:12px;color:var(--dim);margin-top:2px}
+.actions{display:flex;gap:10px;flex-wrap:wrap}
+.btn{border:1px solid var(--line);background:var(--panel2);color:var(--txt);border-radius:12px;
+  padding:10px 16px;font-size:14px;font-weight:600;cursor:pointer;transition:.15s;display:inline-flex;align-items:center;gap:8px}
+.btn:hover{border-color:var(--accent);transform:translateY(-1px)}
+.btn.primary{background:linear-gradient(135deg,#2bb8ff,#7c6bff);border:none;color:#fff;box-shadow:0 8px 24px rgba(70,140,255,.28)}
+.btn:disabled{opacity:.55;cursor:wait;transform:none}
+.stats{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+.stat{background:linear-gradient(180deg,rgba(22,32,51,.92),rgba(15,23,38,.92));border:1px solid var(--line);
+  border-radius:16px;padding:14px 16px}
+.stat .k{font-size:12px;color:var(--dim);margin-bottom:6px}
+.stat .v{font-size:18px;font-weight:800;display:flex;align-items:center;gap:8px;word-break:break-all}
+.pill{font-size:11px;padding:2px 8px;border-radius:999px;border:1px solid transparent;font-weight:700}
+.pill.ok{color:#86efac;background:rgba(52,211,153,.13);border-color:rgba(52,211,153,.35)}
+.pill.bad{color:#fca5a5;background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.35)}
+.pill.warn{color:#fde68a;background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.3)}
+.pill.info{color:#bae6fd;background:rgba(79,209,255,.12);border-color:rgba(79,209,255,.3)}
+.current{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(260px,.65fr);gap:16px;margin-bottom:20px}
+@media (max-width:820px){.current{grid-template-columns:1fr}}
+.screen-card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:12px;position:relative;overflow:hidden}
+.screen-card img{width:100%;display:block;border-radius:12px;background:#000;aspect-ratio:5/3;object-fit:cover}
+.screen-meta{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:10px;flex-wrap:wrap}
+.screen-meta .name{font-size:16px;font-weight:800}
+.screen-meta .desc{font-size:12px;color:var(--dim);margin-top:2px}
+.side-card{background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:12px}
+.side-card h3{margin:0;font-size:15px}
+.side-card ul{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:8px;font-size:13px;color:var(--dim)}
+.side-card li{display:flex;justify-content:space-between;gap:10px;border-bottom:1px dashed rgba(141,162,189,.18);padding-bottom:8px}
+.side-card li:last-child{border-bottom:none;padding-bottom:0}
+.side-card li b{color:var(--txt);font-weight:700}
+.section-head{display:flex;align-items:baseline;justify-content:space-between;gap:10px;margin:0 0 12px}
+.section-head h2{margin:0;font-size:17px}
+.section-head span{font-size:12px;color:var(--dim)}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:14px}
+.card{background:linear-gradient(180deg,rgba(22,32,51,.95),rgba(14,21,35,.95));border:1px solid var(--line);
+  border-radius:16px;padding:9px;cursor:pointer;transition:.16s;position:relative;text-align:left}
+.card:hover{border-color:var(--accent);transform:translateY(-2px);box-shadow:0 10px 26px rgba(0,0,0,.35)}
+.card.active{border-color:var(--accent);box-shadow:0 0 0 2px rgba(79,209,255,.3),0 10px 30px rgba(40,150,220,.22)}
+.card img{width:100%;display:block;border-radius:10px;aspect-ratio:5/3;object-fit:cover;background:#000}
+.card .name{font-size:14px;font-weight:800;margin:8px 2px 2px;display:flex;align-items:center;gap:6px}
+.card .desc{font-size:11px;color:var(--dim);margin:0 2px 3px;line-height:1.4;min-height:30px}
+.badge{position:absolute;top:14px;right:14px;background:linear-gradient(135deg,#2bb8ff,#7c6bff);color:#fff;
+  font-size:10px;font-weight:800;padding:3px 8px;border-radius:999px;box-shadow:0 4px 12px rgba(0,0,0,.4)}
+.toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%) translateY(20px);opacity:0;pointer-events:none;
+  background:#17233a;border:1px solid #2c4266;color:#e8f1ff;padding:10px 16px;border-radius:12px;font-size:13px;
+  transition:.2s;z-index:99;box-shadow:0 12px 30px rgba(0,0,0,.45)}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.foot{margin-top:22px;font-size:11px;color:#5f7391;text-align:center;line-height:1.6}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div>
+      <div class="title" id="title"><span class="dot"></span>待机时钟控制台</div>
+      <div class="sub" id="sub">正在连接设备…</div>
+    </div>
+    <div class="actions">
+      <button class="btn" id="btnRefresh">刷新状态</button>
+      <button class="btn primary" id="btnShow">立即显示时钟</button>
+    </div>
+  </div>
+
+  <div class="stats">
+    <div class="stat"><div class="k">设备在线</div><div class="v" id="stOnline">--</div></div>
+    <div class="stat"><div class="k">电量</div><div class="v" id="stBatt">--</div></div>
+    <div class="stat"><div class="k">WiFi</div><div class="v" id="stWifi">--</div></div>
+    <div class="stat"><div class="k">设备状态</div><div class="v" id="stState">--</div></div>
+    <div class="stat"><div class="k">当前风格</div><div class="v" id="stStyle">--</div></div>
+    <div class="stat"><div class="k">HA MQTT 桥接</div><div class="v" id="stMqtt">--</div></div>
+  </div>
+
+  <div class="current">
+    <div class="screen-card">
+      <img id="curImg" src="" alt="当前风格预览">
+      <div class="screen-meta">
+        <div>
+          <div class="name" id="curName">--</div>
+          <div class="desc" id="curDesc">--</div>
+        </div>
+        <span class="pill info" id="curPill">当前显示</span>
+      </div>
+    </div>
+    <div class="side-card">
+      <h3>设备信息</h3>
+      <ul>
+        <li><span>设备地址</span><b id="infoUrl">--</b></li>
+        <li><span>待机进入时钟</span><b id="infoIdle">--</b></li>
+        <li><span>显示时长</span><b id="infoClock">--</b></li>
+        <li><span>时钟功能</span><b id="infoEnabled">--</b></li>
+        <li><span>最近更新</span><b id="infoUpdated">--</b></li>
+      </ul>
+      <div class="sub" id="infoError"></div>
+    </div>
+  </div>
+
+  <div class="section-head">
+    <h2>风格切换</h2>
+    <span id="styleCount">共 0 款</span>
+  </div>
+  <div class="grid" id="grid"></div>
+
+  <div class="foot">
+    xclock-hub · 可部署在飞牛 NAS Docker，也可通过 MQTT Discovery 接入 HAOS<br>
+    数据每 3 秒自动刷新
+  </div>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+let hub = null;
+let busy = false;
+
+function $(id){ return document.getElementById(id); }
+function toast(msg){
+  const t = $('toast'); t.textContent = msg; t.classList.add('show');
+  clearTimeout(window.__toastT);
+  window.__toastT = setTimeout(()=>t.classList.remove('show'), 2200);
+}
+function pill(text, cls){ return `<span class="pill ${cls}">${text}</span>`; }
+const STATE_NAMES = {normal:'待机', clock:'时钟显示中', screen_off:'息屏', offline:'离线'};
+
+function render(){
+  if(!hub) return;
+  const online = !!hub.online;
+  const dev = hub.device || {};
+  const stylesDoc = hub.styles || {};
+  const styles = stylesDoc.styles || [];
+  const currentId = dev.style || stylesDoc.current || '';
+  const cur = styles.find(s => s.id === currentId);
+
+  $('title').classList.toggle('online', online);
+  $('sub').textContent = online
+    ? `已连接 ${hub.xclock_url || ''} · 每 3 秒刷新`
+    : `设备离线${hub.error ? '：' + hub.error : ''}`;
+
+  $('stOnline').innerHTML = online ? pill('在线','ok') : pill('离线','bad');
+  const charging = !!dev.charging;
+  $('stBatt').innerHTML = online ? `${dev.pct ?? '--'}% ${charging ? pill('充电中','warn') : ''}` : '--';
+  $('stWifi').innerHTML = online ? (dev.wifi ? pill('已连接','ok') : pill('未连接','bad')) : '--';
+  $('stState').innerHTML = online ? pill(STATE_NAMES[dev.state] || dev.state || '未知', dev.clock_active ? 'info' : 'ok') : pill('离线','bad');
+  $('stStyle').textContent = online ? (dev.style_name || currentId || '--') : '--';
+
+  const mq = hub.mqtt || {};
+  if(!mq.enabled){ $('stMqtt').innerHTML = pill('未启用','warn'); }
+  else if(mq.connected){ $('stMqtt').innerHTML = pill('已连接','ok'); }
+  else { $('stMqtt').innerHTML = pill('连接中','bad'); }
+
+  if(cur){
+    $('curImg').src = `/previews/${cur.id}.png?t=${Math.floor(Date.now()/30000)}`;
+    $('curName').textContent = cur.name;
+    $('curDesc').textContent = cur.desc;
+  }else{
+    $('curName').textContent = '未知风格';
+    $('curDesc').textContent = online ? '' : '等待设备上线';
+  }
+  $('curPill').textContent = online ? (dev.clock_active ? '正在显示' : '当前风格') : '离线';
+
+  $('infoUrl').textContent = hub.xclock_url || '--';
+  $('infoIdle').textContent = online ? (dev.idle_sec ?? '--') + ' 秒' : '--';
+  $('infoClock').textContent = online ? (dev.clock_sec ?? '--') + ' 秒' : '--';
+  $('infoEnabled').textContent = online ? (dev.enabled ? '已开启' : '已关闭') : '--';
+  $('infoUpdated').textContent = hub.last_update ? new Date(hub.last_update * 1000).toLocaleTimeString() : '--';
+  $('infoError').textContent = hub.error ? ('错误：' + hub.error) : '';
+
+  $('styleCount').textContent = `共 ${styles.length} 款`;
+  const grid = $('grid');
+  grid.innerHTML = '';
+  styles.forEach(s => {
+    const div = document.createElement('button');
+    div.type = 'button';
+    div.className = 'card' + (s.id === currentId ? ' active' : '');
+    div.innerHTML = `${s.id === currentId ? '<span class="badge">当前</span>' : ''}
+      <img loading="lazy" src="/previews/${s.id}.png" alt="${s.name}">
+      <div class="name">${s.name}</div>
+      <div class="desc">${s.desc || ''}</div>`;
+    div.onclick = () => switchStyle(s.id, s.name);
+    grid.appendChild(div);
+  });
+}
+
+async function fetchHub(){
+  try{
+    const r = await fetch('/api/hub', {cache:'no-store'});
+    hub = await r.json();
+    render();
+  }catch(e){
+    $('title').classList.remove('online');
+    $('sub').textContent = '无法连接控制中心服务';
+  }
+}
+
+async function switchStyle(id, name){
+  if(busy) return;
+  busy = true;
+  document.querySelectorAll('.card').forEach(c=>c.style.pointerEvents='none');
+  try{
+    const r = await fetch('/api/style', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body: JSON.stringify({style:id})
+    });
+    const d = await r.json();
+    if(!r.ok || d.ok === false) throw new Error(d.error || '切换失败');
+    toast('已切换：' + (name || id));
+    await fetchHub();
+  }catch(e){
+    toast('切换失败：' + e.message);
+  }finally{
+    busy = false;
+    document.querySelectorAll('.card').forEach(c=>c.style.pointerEvents='');
+  }
+}
+
+async function showNow(){
+  if(busy) return;
+  busy = true; $('btnShow').disabled = true;
+  try{
+    const r = await fetch('/api/show', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const d = await r.json();
+    if(!r.ok || d.ok === false) throw new Error(d.error || '请求失败');
+    toast('已发送显示时钟指令');
+    setTimeout(fetchHub, 900);
+  }catch(e){
+    toast('显示失败：' + e.message);
+  }finally{
+    busy = false; $('btnShow').disabled = false;
+  }
+}
+
+$('btnRefresh').onclick = () => { fetchHub(); toast('已刷新'); };
+$('btnShow').onclick = showNow;
+fetchHub();
+setInterval(fetchHub, 3000);
+</script>
+</body>
+</html>

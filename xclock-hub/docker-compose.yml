@@ -1,0 +1,18 @@
+services:
+  xclock-hub:
+    build: .
+    container_name: xclock-hub
+    restart: unless-stopped
+    ports:
+      - "8091:8091"
+    environment:
+      # 设备 xclock 内置 Web 服务地址（建议在路由器给设备固定 IP）
+      XCLOCK_URL: http://192.168.1.143:8090
+      HUB_PORT: "8091"
+      POLL_SEC: "3"
+      # 可选：填入 HAOS 的 Mosquitto MQTT 地址后启用 Home Assistant 自动发现
+      MQTT_HOST: ""
+      MQTT_PORT: "1883"
+      MQTT_USER: ""
+      MQTT_PASS: ""
+      TZ: Asia/Shanghai

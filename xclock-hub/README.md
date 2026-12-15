@@ -1,0 +1,102 @@
+# xclock-hub — 待机时钟控制/监控中心
+
+把 `xclock` 风格切换和状态监控放到 **飞牛 fnOS（Docker）** 或 **HAOS（Home Assistant）** 里，平时用手机 / 平板 / HA 面板即可控制，不需要开电脑。
+
+> 其实设备本身已内置 Web 风格中心：手机连同一 WiFi 后直接打开 `http://<设备IP>:8090/` 就能切换风格和立即显示。`xclock-hub` 额外提供状态监控、NAS 常驻访问，以及 Home Assistant MQTT 自动发现。
+
+## 功能
+
+- 控制：9 款风格点击切换、立即显示时钟
+- 监控（每 3 秒刷新）：设备在线状态、当前风格、电池电量/充电中、WiFi 连接、时钟是否显示中、待机/显示时长配置
+- 可选 MQTT Discovery：接入 HAOS 后自动出现设备「智伴1X 待机时钟」及实体：
+  - `select` 时钟风格
+  - `button` 立即显示时钟
+  - `sensor` 电量、当前风格、设备状态
+  - `binary_sensor` 设备在线、充电中、WiFi 连接、时钟显示中
+
+## 网络要求
+
+- 运行 `xclock-hub` 的飞牛 NAS / Docker 主机需与设备在同一局域网，能访问 `http://<设备IP>:8090`
+- 建议在路由器给设备固定 IP（设备当前 `192.168.1.143`，如变化请改 `XCLOCK_URL`）
+- 如启用 HA MQTT：NAS 需能访问 HAOS 的 Mosquitto（默认 `1883` 端口）
+
+## 飞牛 fnOS 部署（推荐）
+
+1. 在飞牛文件管理里新建目录，例如 `/vol1/1000/docker/xclock-hub/`
+2. 把本目录（`xclock-hub/`）下的文件全部复制进去：
+   - `xclock_hub.py`
+   - `static/index.html`
+   - `Dockerfile`
+   - `docker-compose.yml`
+3. 用飞牛 Docker Compose 新建项目，选择该目录的 `docker-compose.yml`，按需修改环境变量：
+   - `XCLOCK_URL`：设备地址（默认 `http://192.168.1.143:8090`）
+   - `MQTT_HOST`：HAOS Mosquitto 的 IP；不用 HA 就留空
+   - `MQTT_USER` / `MQTT_PASS`：MQTT 账号密码（没有就留空）
+4. 启动后浏览器打开 `http://<飞牛NAS_IP>:8091/`
+
+也可以 SSH 到飞牛执行：
+
+```sh
+cd /vol1/1000/docker/xclock-hub
+docker compose up -d --build
+```
+
+## 接入 HAOS
+
+### 方式 A：HA 侧边栏 / 网页卡片打开控制台（最简单）
+
+1. HA 设置 → 仪表盘 → 添加仪表盘 → 网页：
+   - 标题：`待机时钟`
+   - URL：`http://<飞牛NAS_IP>:8091/`
+2. 或在 `configuration.yaml` 里添加：
+
+```yaml
+panel_iframe:
+  xclock:
+    title: 待机时钟
+    icon: mdi:clock-digital
+    url: http://<飞牛NAS_IP>:8091/
+    require_admin: false
+```
+
+> 如果 HA 是通过 HTTPS 访问，嵌入 HTTP 页面可能被浏览器拦截，可以改用 HTTP 访问 HA，或直接手机浏览器收藏 `http://<飞牛NAS_IP>:8091/`。
+
+### 方式 B：MQTT 自动发现（HA 里直接有实体）
+
+1. HAOS 安装并启动 **Mosquitto broker** 加载项（如还没有）
+2. 在 `docker-compose.yml` 填好：
+   ```yaml
+   MQTT_HOST: "192.168.1.x"   # HAOS IP
+   MQTT_PORT: "1883"
+   MQTT_USER: "mqtt用户名"
+   MQTT_PASS: "mqtt密码"
+   ```
+3. 重启容器：`docker compose up -d --force-recreate`
+4. 打开 HA → 设置 → 设备与服务 → MQTT，会自动发现「智伴1X 待机时钟」，点击配置即可
+5. 之后可在 HA 自动化/仪表盘里控制风格、显示时钟，并监控电量、WiFi、充电、设备在线等状态
+
+如果 HA 里没看到自动发现，检查容器日志有没有 `MQTT discovery published`，以及 HA MQTT 集成是否已连接到同一个 broker。
+
+## 环境变量
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `XCLOCK_URL` | `http://192.168.1.143:8090` | 设备 xclock Web 服务地址 |
+| `HUB_PORT` | `8091` | 控制台监听端口 |
+| `POLL_SEC` | `3` | 状态轮询间隔（秒） |
+| `MQTT_HOST` | 空 | MQTT broker 地址，留空则关闭 MQTT |
+| `MQTT_PORT` | `1883` | MQTT 端口 |
+| `MQTT_USER` / `MQTT_PASS` | 空 | MQTT 登录信息 |
+| `MQTT_PREFIX` | `xclock` | MQTT 主题前缀 |
+| `HA_DISCOVERY_PREFIX` | `homeassistant` | HA Discovery 前缀 |
+
+## 接口（HTTP）
+
+- `GET /` 控制台页面
+- `GET /api/hub` 汇总状态（设备状态 + 风格列表 + MQTT 状态）
+- `GET /api/status` 设备状态
+- `GET /api/styles` 设备风格列表
+- `POST /api/style` `{"style":"neon"}` 切换风格
+- `POST /api/show` 立即显示时钟
+- `GET /previews/<id>.png` 预览图代理
+- `POST /api/refresh` 立即刷新设备状态
