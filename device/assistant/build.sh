@@ -42,7 +42,7 @@ BUILD_VERSION="${V_MAJOR}.${V_MINOR}.${V_PATCH}"
 echo "#define XIAOZHI_VERSION \"$BUILD_VERSION\"" > "$BUILD_DIR/version.h"
 COMMON_CFLAGS="$COMMON_CFLAGS -I$BUILD_DIR"
 
-DEVICE_LIBS="applib apconfig configpart audio_service_api audio_recorder dds"
+DEVICE_LIBS="applib apconfig configpart audio_service_api audio_recorder dds systime_api"
 for lib in $DEVICE_LIBS; do
     if [ ! -f "$SYSROOT/usr/lib/lib${lib}.so" ] && [ ! -f "$LIB_DIR/lib${lib}.so" ]; then
         echo "Creating stub: lib${lib}.so"
@@ -159,7 +159,7 @@ $CC --sysroot=$SYSROOT \
     -lcjson \
     -lopus \
     -lpthread -lrt -ldl -lm \
-    -lapplib -lapconfig -lconfigpart -laudio_service_api -laudio_recorder -ldds \
+    -lapplib -lapconfig -lconfigpart -laudio_service_api -laudio_recorder -ldds -lsystime_api \
     -Wl,--unresolved-symbols=ignore-all \
     -o "$BUILD_DIR/sair"
 

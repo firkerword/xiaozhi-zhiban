@@ -674,22 +674,7 @@ static void fb_show_page0(void)
     fb_write_pan_page(0);
 }
 
-/* 语音动画期间持续保证可见页为 page0: 原厂 launcher 的实时动画/字幕都画在 page0,
- * page1 可能残留旧画面; 若 launcher 把 pan 切走则立即切回 page0。 */
-static void fb_ensure_visible(void)
-{
-    if (!g_fb) return;
-    char buf[64];
-    int y = 0;
-    if (read_file_str(FB_PAN_PATH, buf, sizeof(buf)) > 0) {
-        char *comma = strchr(buf, ',');
-        if (comma) y = atoi(comma + 1);
-    }
-    if (y >= FB_H) {
-        log_msg("fb guard: pan off-screen, force visible page0");
-        fb_write_pan_page(0);
-    }
-}
+
 
 /* 在 800x480 横屏坐标绘制 alpha 蒙版到可见页 (旋转 90° 原生布局) */
 static inline void blend_mask(const uint8_t *mask, int aw, int ah,
@@ -2198,7 +2183,6 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
         memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
     }
     fb_show_page0();
-    fb_ensure_visible();
     g_home_down = 0;
     g_home_long_release = 0;
     if (g_launcher_pid > 0) {
@@ -2223,7 +2207,6 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
 static void wake_from_screen_off(const char *reason)
 {
     fb_show_page0();
-    fb_ensure_visible();
     set_backlight_on();
     grab_inputs(0);
     int dummy;
@@ -2913,7 +2896,6 @@ int main(int argc, char **argv)
         if (g_state == ST_NORMAL) {
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) g_voice_end_ms = 0;
-            if (sair_active) fb_ensure_visible();
             if (g_sim_wake) g_sim_wake = 0;
 
             if (g_cfg.enabled && g_sair_idle && !sair_active) {

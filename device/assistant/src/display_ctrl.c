@@ -22,6 +22,9 @@
 
 #define POLL_INTERVAL_MS 500
 
+/* 平台库：退出原厂系统屏保（launcher 屏保态会停止刷新画面/字幕） */
+extern int systime_exit_screensaver(void);
+
 typedef struct {
     pthread_t thread;
     volatile int running;
@@ -180,6 +183,12 @@ void display_ctrl_wake_display(const char *reason)
     g_dc.last_activity_ms = now_ms();
     if (g_dc.screen_off && !g_dc.manual_off)
         screen_on_restore(reason ? reason : "voice");
+    if (!g_dc.manual_off)
+    {
+        int sr = systime_exit_screensaver();
+        if (sr != 0)
+            PLOG_D("DISP", "exit_screensaver(%s) ret=%d", reason ? reason : "voice", sr);
+    }
 }
 
 void display_ctrl_set_session(int active)
