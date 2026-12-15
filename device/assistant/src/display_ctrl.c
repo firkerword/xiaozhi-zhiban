@@ -221,24 +221,6 @@ int display_ctrl_manual_on(void)
     return 1; /* 本来就亮着 */
 }
 
-int display_ctrl_wake_screen(void)
-{
-    int bright = g_dc.saved_brightness > 0 ? g_dc.saved_brightness : read_brightness(400);
-    if (bright <= 0) bright = 400;
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%d", bright);
-    write_sysfs(BL_BRIGHTNESS, buf);
-    if (write_sysfs(BL_POWER, "0") == 0)
-    {
-        g_dc.screen_off = 0;
-        g_dc.manual_off = 0;
-        g_dc.last_activity_ms = now_ms();
-        PLOG_I("DISP", "亮屏 (voice-wake, brightness=%s)", buf);
-        return 0;
-    }
-    return -1;
-}
-
 int display_ctrl_notify_input(void)
 {
     if (g_dc.screen_off)

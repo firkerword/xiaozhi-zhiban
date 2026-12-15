@@ -261,23 +261,6 @@ static void subtitle_set(int type, const char *text)
     PLOG_I("SUB", "字幕更新: type=%d text='%.64s'", type, text ? text : "");
 }
 
-/** 状态提示字幕：小智正在聆听/回答等（不参与打字机与自动隐藏） */
-static void subtitle_show_status(const char *text)
-{
-    if (!text || !text[0]) return;
-    pthread_mutex_lock(&g_subtitle_mutex);
-    g_subtitle.type = SUBTITLE_TYPE_STATUS;
-    strncpy(g_subtitle.content, text, SUBTITLE_MAX_LEN - 1);
-    g_subtitle.content[SUBTITLE_MAX_LEN - 1] = '\0';
-    g_type_done = 1;
-    g_type_chars = 0;
-    g_type_shown = 0;
-    g_subtitle_hide_ms = 0;
-    pthread_mutex_unlock(&g_subtitle_mutex);
-    sair_subtitle_push(text);
-    PLOG_I("SUB", "状态字幕: %s", text);
-}
-
 static void subtitle_clear(void)
 {
     pthread_mutex_lock(&g_subtitle_mutex);
@@ -1262,7 +1245,7 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
             char tts_text[SUBTITLE_MAX_LEN] = {0};
             proto_find_json_str(json, len, "text", tts_text, sizeof(tts_text));
             PLOG_I("PROTO", "TTS sentence_start: text='%.64s'", tts_text);
-            if (tts_text[0] && tts_text[0] != '%')
+            if (tts_text[0])
             {
                 subtitle_set(SUBTITLE_TYPE_TTS, tts_text);
             }
@@ -2054,7 +2037,6 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         break;
     case kStateConnecting:
         PLOG_I("STATE", "Connecting: 建立云端连接");
-        subtitle_show_status("小智正在连接…");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         /* 连接时暂停唤醒词检测 */
         if (app->wakeup.started)
@@ -2084,7 +2066,6 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
     case kStateListening:
         PLOG_I("STATE", "Listening: 等待用户语音 (唤醒后+%llums)",
                (unsigned long long)(get_time_ms() - app->session_start_ms));
-        subtitle_show_status("小智正在聆听…");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         display_ctrl_set_session(1);          /* 会话域息屏管理开始计时 */
         if (protocol_handler_is_connected(&app->proto))
@@ -2128,7 +2109,6 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
     case kStateSpeaking:
         PLOG_I("STATE", "Speaking: 播放TTS语音 (模式=%s)",
                app->listening_mode == LISTENING_MODE_REALTIME ? "realtime" : "autostop");
-        subtitle_show_status("小智正在回答…");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         if (app->listening_mode == LISTENING_MODE_REALTIME)
         {
@@ -2353,8 +2333,6 @@ static void process_pending_wakeup(app_context_t *app)
     xiaozhi_state_t state = state_machine_get_state(&app->sm);
     PLOG_I("WAKEUP", "在 %s 状态处理唤醒, type=%d",
            state_machine_get_state_name(state), app->pending_wakeup_type);
-    /* 语音唤醒时点亮屏幕（兼容 xclock 息屏后 backlight 被关闭） */
-    display_ctrl_wake_screen();
 
     if (state == kStateSpeaking)
     {
