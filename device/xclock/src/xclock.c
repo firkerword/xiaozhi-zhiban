@@ -256,6 +256,7 @@ static int g_render_minute = -1;
 static int g_render_second = -1;
 static int g_render_date = -1;
 static int g_render_style = -1;
+static int g_clock_front = -1; /* 时钟双缓冲当前可见页(0/1), -1=未使用翻页 */
 
 static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
@@ -672,6 +673,21 @@ static void fb_write_pan_page(int idx)
 static void fb_show_page0(void)
 {
     fb_write_pan_page(0);
+}
+
+/* 读取当前 fb pan 指向的可见页 (0 或 1)，失败返回 -1 */
+static int fb_read_pan_page(void)
+{
+    int fd = open(FB_PAN_PATH, O_RDONLY);
+    if (fd < 0) return -1;
+    char buf[64] = {0};
+    int n = read(fd, buf, sizeof(buf) - 1);
+    close(fd);
+    if (n <= 0) return -1;
+    char *comma = strchr(buf, ',');
+    if (!comma) return -1;
+    int y = atoi(comma + 1);
+    return (y >= FB_H) ? 1 : 0;
 }
 
 
@@ -2082,10 +2098,19 @@ static void render_clock_page(void)
     g_render_style = g_cfg.style;
 }
 
-/* 双缓冲两页都写: 渲染 page0 后整页复制到 page1 (不依赖 fb pan 可见页判定) */
+/* 时钟双缓冲: 渲染到隐藏页后原子切换 fb pan 显示，避免(尤其 neon/flip 带秒时)
+ * 每秒整屏重绘直接写入可见页造成闪烁/撕裂。未初始化时回退为两页同写。 */
 static void render_clock_into_fb(void)
 {
     if (!g_fb) return;
+    if (g_clock_front >= 0) {
+        int back = g_clock_front ^ 1;
+        fb_select_page(back);
+        render_clock_page();
+        fb_write_pan_page(back);
+        g_clock_front = back;
+        return;
+    }
     fb_select_page(0);
     render_clock_page();
     memcpy((uint8_t *)g_fb + PAGE_BYTES, g_fb, PAGE_BYTES);
@@ -2167,6 +2192,8 @@ static int enter_clock(const char *reason)
     write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
     write_sysfs_int(BL_POWER, 0);
 
+    g_clock_front = fb_read_pan_page();
+    if (g_clock_front < 0) g_clock_front = 0;
     render_clock_into_fb();
     g_state = ST_CLOCK;
     g_clock_start_ms = mono_ms();
@@ -2183,6 +2210,7 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
         memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
     }
     fb_show_page0();
+    g_clock_front = -1;
     g_home_down = 0;
     g_home_long_release = 0;
     if (g_launcher_pid > 0) {

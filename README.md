@@ -857,6 +857,7 @@ python control_panel.py --device-host 192.168.1.96
 - **会话防息屏** — `SCREEN_OFF_IDLE_SEC` 默认 0；会话期间 `systime_forbid_screensaver(1)` + 重置屏保计时，检测到外部进程关闭背光时自动调用 `systime_exit_screensaver()` 并恢复亮度
 - **音频预缓存默认开启** — 唤醒后到云端连接建立期间缓存约 3.8 秒音频，进入 Listening 后自动排空发送
 - **原生字幕胶囊（4.2.4）** — 移除 xclock framebuffer 字幕叠加（此前 SIGSTOP launcher 会导致动画冻结/恢复黑屏）；改为直接使用 0x233 消息由 launcher 原生蓝色字幕胶囊渲染，实测 TTS“我在呢！”等字幕正常显示且眼睛动画持续运行、退出字幕无黑屏
+- **待机时钟防闪烁** — 时钟改为渲染到隐藏页后原子切换 `fb0/pan` 双缓冲显示，修复 `neon`/`flip` 带秒风格每秒整屏重绘可见页导致的画面闪动/撕裂
 - **时间设置页面** — 设备 Web `:8090` 与 HA 加载项 1.0.7「待机时钟」页支持修改 `IDLE_SEC/CLOCK_SEC/VOICE_END_SEC/HOME_LONGPRESS_MS`，`/api/config` 即时生效
 - **看门狗保护** — 紧急回退只删除 `sair`，保留 `xwebd`、配置、xclock 自启与 `xiaozhi.log`
 
