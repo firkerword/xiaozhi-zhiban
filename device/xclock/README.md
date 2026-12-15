@@ -6,14 +6,11 @@
 
 - 无操作 `IDLE_SEC` 秒（默认 30 秒）且小智助手处于 `Idle` 时，自动显示待机时钟
 - 横屏 800×480：大号 `HH:MM`（24 小时制，不显示秒）、`M月D日 星期X`、WiFi 图标、电池图标与百分比（充电时显示闪电）
-- **7 款主题风格（各自独立排版，不只是换色）**，可在内置 Web 风格中心或 Panel 面板中点击切换、实时生效：
+- **4 款主题风格（各自独立排版，不只是换色）**，可在内置 Web 风格中心或 Panel 面板中点击切换、实时生效：
   - `forest` 森系绿植（经典居中构图：时间居中、日期在下、状态图标右侧竖排）
-  - `neon` 赛博霓虹（左对齐霓虹 HUD：时间靠左、状态模块收进右上角、日期旁霓虹竖条 + 透视网格地面）
   - `aurora` 极光幻境（居中宽阔构图：日期移到时间上方、WiFi/电池分居顶部两角、极光飘带 + 远山剪影）
-  - `minimal` 极简黑金（极简居中留白：细体大字、顶部两角状态、宽字距日期 + 金色分隔线）
-  - `retro` 复古电子（复古终端构图：状态列在左侧、时间和日期右对齐、琥珀荧光 + CRT 扫描线）
   - `gradient` 渐变圆体（参考图 1：蓝紫柔光背景、居中大号圆体数字用绿→青垂直渐变 + 发光，日期 `YYYY-MM-DD 星期X`，WiFi 左上、电量+电池右上）
-  - `pixel` 像素点阵（参考图 2：纯黑背景 + 5×7 LED 点阵字体 `HH:MM`，未点亮灯珠呈暗格，像素日期 + 中文星期，状态收进右上角）
+  - `pixel` 像素点阵（参考图 2：纯黑背景 + **上下双排 LED 点阵屏**效果 `HH:MM`，上 3 行/下 4 行中间黑缝、未点亮灯珠呈暗格；像素点阵日期 `YYYY-MM-DD` + 16×16 像素中文星期；WiFi、百分比、电池、充电闪电全部像素点阵化，整体界面统一像素风）
 - 时钟显示 `CLOCK_SEC` 秒（默认 20 秒，安全上限 25 秒）后自动熄灭背光
 - 内置 Web 风格中心（设备 `:8090` 端口）：`http://<设备IP>:8090/`，支持风格预览图、点击切换、立即显示；配置修改后自动热重载（无需重启进程）
 - **长按 HOME 键**（默认 1.5 秒，`HOME_LONGPRESS_MS` 可调）**松手后**唤出时钟（息屏状态下按住松手同样有效；等待松手是为了让原厂进程收到完整按键事件，避免误触发原厂儿童锁循环播报）
@@ -33,7 +30,7 @@ device/xclock/
 │   ├── assets.h            # 生成的字形表/偏移量头文件（6 套字体）
 │   ├── assets.bin          # 预旋转背景 + 字形蒙版 + WiFi/电池/闪电图标
 │   ├── preview.png         # 森林风格旧预览图
-│   └── previews/           # 7 款风格 800×480 实机预览图
+│   └── previews/           # 4 款风格 800×480 实机预览图
 ├── web/
 │   ├── index.html          # 内置 Web 风格中心页面（单文件，无外部依赖）
 │   └── previews/           # 400×240 风格缩略图
@@ -53,7 +50,7 @@ device/xclock/
 | `/var/upgrade/clock/xclock` | 静态 ARM (musl) 可执行文件，约 1MB |
 | `/var/upgrade/clock/xclock.conf` | 配置文件（含 `STYLE=`） |
 | `/var/upgrade/clock/web/index.html` | 内置 Web 风格中心页面 |
-| `/var/upgrade/clock/previews/*.png` | 7 款风格缩略图 |
+| `/var/upgrade/clock/previews/*.png` | 4 款风格缩略图 |
 | `/var/upgrade/clock/clock.log` | 运行日志 |
 | `/var/upgrade/clock/README.txt` | 设备端说明 |
 | `/var/upgrade/test.sh` | 追加开机自启（仅在存在 xclock 时启动） |
@@ -92,7 +89,7 @@ IDLE_SEC=30      # 无操作多少秒后进入时钟
 CLOCK_SEC=20     # 时钟显示多少秒后息屏（安全上限 25）
 UTC_OFFSET=0     # 设备系统时间已是本地时间填 0；系统时间为真 UTC 需北京时间填 8
 HOME_LONGPRESS_MS=1500  # 长按 HOME 唤出时钟（300-5000ms）
-STYLE=aurora     # 风格：forest / neon / aurora / minimal / retro / gradient / pixel
+STYLE=aurora     # 风格：forest / aurora / gradient / pixel
 ```
 
 修改配置后会自动热重载（约 1 秒内检测文件变化），无需重启进程。
@@ -176,5 +173,5 @@ cd tools
 - 修复“时钟不显示”：帧缓冲两页同时绘制（不再依赖 fb pan 判定），退出时两页整体恢复；即使背光被其它进程（如 sair 的会话息屏）关闭，空闲达到 `IDLE_SEC` 后也会接管点亮并进入时钟
 - 长按 HOME 键：注入 `KEY_HOME` 按住 2 秒验证通过，日志出现 `wake from SCREEN_OFF (input)` 后 `enter CLOCK (home-longpress)`；息屏和亮屏空闲状态下均生效
 - 长按 HOME 触发改为“松手时进入时钟”：避免抓取输入时丢失 Key Up，导致原厂 msg_server 误以为 HOME 一直按住而每 5 秒循环触发儿童锁（`MSG_KEYLOCK/MSG_KEYUNLOCK`）
-- 7 款风格（forest/neon/aurora/minimal/retro/gradient/pixel）各自独立排版，在实机逐一切换并抓取帧缓冲验证显示正常；Web `:8090` 风格中心与 Panel 代理接口测试通过（列表/切换/立即显示）；`gradient` 数字用逐像素垂直渐变填充，`pixel` 用内置 5×7 点阵字模 + LED 灯珠绘制
+- 4 款风格（forest/aurora/gradient/pixel）各自独立排版，在实机逐一切换并抓取帧缓冲验证显示正常；Web `:8090` 风格中心与 Panel 代理接口测试通过（列表/切换/立即显示）；`gradient` 数字用逐像素垂直渐变填充，`pixel` 用上下双排 5×7 点阵字模 + LED 灯珠绘制，日期/星期/状态图标全部像素点阵化
 - 注意：触摸/按键唤醒退出使用信号模拟验证；长按 HOME 入口已通过输入注入验证，最终手感建议实机再确认

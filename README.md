@@ -18,7 +18,7 @@
 
 ### 🧩 本整理版包含的社区贡献
 
-- **待机时钟 `xclock`** — 位于 [`device/xclock/`](device/xclock/README.md)：无操作 N 秒后显示 800×480 待机时钟（时:分、日期/星期、电量、WiFi），提供 **7 款风格**（forest 森系绿植 / neon 赛博霓虹 / aurora 极光幻境 / minimal 极简黑金 / retro 复古电子 / gradient 渐变圆体 / pixel 像素点阵），支持设备内置 Web 风格中心 `http://<设备IP>:8090/` 与 Panel 面板点击切换；**长按 HOME 键**（默认 1.5 秒后松手）可立即唤出，超时自动息屏，触摸/按键/语音唤醒退出；只写背光与 `/dev/fb0`，不改原厂只读分区。含完整源码、素材生成器、预览图、预编译二进制与部署/回退说明。
+- **待机时钟 `xclock`** — 位于 [`device/xclock/`](device/xclock/README.md)：无操作 N 秒后显示 800×480 待机时钟（时:分、日期/星期、电量、WiFi），提供 **4 款风格**（forest 森系绿植 / aurora 极光幻境 / gradient 渐变圆体 / pixel 像素点阵），支持设备内置 Web 风格中心 `http://<设备IP>:8090/` 与 Panel 面板点击切换；**长按 HOME 键**（默认 1.5 秒后松手）可立即唤出，超时自动息屏，触摸/按键/语音唤醒退出；只写背光与 `/dev/fb0`，不改原厂只读分区。含完整源码、素材生成器、预览图、预编译二进制与部署/回退说明。
 - **P0 健壮性修复（JSON 解析/响应/安全拷贝）** — 新增零分配长度受限解析模块 `device/assistant/src/json_util.c`，替换 `mcp_handler.c`、`protocol_handler.c`、`config_manager.c` 中的 `memmem + atoi` 解析；修复响应拼接未转义/截断越界风险；`config_manager.c` 的 `strncpy` 改为保证 NUL 结尾；新增宿主端单元测试 `device/assistant/tests/test_json_util.c`。详见 [`P0_CHANGES.md`](P0_CHANGES.md)。
 - 与上游 develop 的差异补丁见 [`patches/assistant-p0.patch`](patches/assistant-p0.patch)（时钟为全新目录 `device/xclock/`）。
 
@@ -38,7 +38,7 @@
 - 💬 **屏幕字幕** — TTS 回复文本经原生 0x23A 消息推送，屏幕底部显示回复内容
 - ⏱️ **每日使用时长** — 按 TTS 播放时长累计，触限后唤醒仅播提醒音、不连服务器（默认关闭）
 - 🌙 **会话息屏** — 唤醒期间可配置 N 秒后息屏省电，触摸/按键点亮，语音对话不受影响（默认关闭）
-- 🕒 **待机时钟 `xclock`** — 无操作 N 秒后显示横屏时钟（时:分、日期/星期、电量/WiFi），7 款炫酷风格可在 Web 风格中心（设备 `:8090`）或 Panel 面板点击切换；长按 HOME 键（约 1.5 秒后松手）可立即唤出，超时自动息屏，触摸/按键/语音唤醒退出（扩展组件，见 `device/xclock/`）
+- 🕒 **待机时钟 `xclock`** — 无操作 N 秒后显示横屏时钟（时:分、日期/星期、电量/WiFi），4 款风格可在 Web 风格中心（设备 `:8090`）或 Panel 面板点击切换；长按 HOME 键（约 1.5 秒后松手）可立即唤出，超时自动息屏，触摸/按键/语音唤醒退出（扩展组件，见 `device/xclock/`）
 - 🎬 **原生关机链** — MCP 关机走设备原生 MSG_SHORTCUT_POWER 动画链（带关机动画与提示音）
 - 💡 **亮度持久化** — xwebd 可选记忆亮度设置，开机自动应用（默认关闭）
 - 🧪 **自检诊断** — 分层自检架构，部署前验证环境兼容性

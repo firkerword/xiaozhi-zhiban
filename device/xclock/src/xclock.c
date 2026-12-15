@@ -105,10 +105,7 @@
 /* ---------------- 主题 ---------------- */
 typedef enum {
     STYLE_FOREST = 0,
-    STYLE_NEON,
     STYLE_AURORA,
-    STYLE_MINIMAL,
-    STYLE_RETRO,
     STYLE_GRADIENT,
     STYLE_PIXEL,
     STYLE_COUNT
@@ -132,14 +129,6 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         COL_TEXT, COL_TEXT, COL_DATE, COL_ICON, COL_PCT, COL_FILL, COL_CHARGE, COL_BOLT,
         0, 0, 0, 0, 0, 0
     },
-    [STYLE_NEON] = {
-        "neon", "赛博霓虹", "霓虹网格 · 青粉辉光",
-        0, 1, 2,
-        RGB565(235, 252, 255), RGB565(255, 90, 220), RGB565(160, 240, 255),
-        RGB565(120, 245, 255), RGB565(220, 245, 255), RGB565(255, 90, 220),
-        RGB565(90, 255, 200), RGB565(6, 8, 64),
-        RGB565(0, 190, 235), RGB565(210, 0, 170), 85, 55, 6, 3
-    },
     [STYLE_AURORA] = {
         "aurora", "极光幻境", "极光飘带 · 星空柔光",
         0, 1, 2,
@@ -147,22 +136,6 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(233, 255, 249), RGB565(213, 247, 238), RGB565(111, 232, 191),
         RGB565(182, 255, 218), RGB565(6, 22, 18),
         RGB565(56, 216, 192), RGB565(122, 108, 255), 70, 48, 6, 3
-    },
-    [STYLE_MINIMAL] = {
-        "minimal", "极简黑金", "纯黑 OLED · 细体金字",
-        TIME_FONT_THIN, DATE_FONT_THIN, PCT_FONT_THIN,
-        RGB565(244, 239, 227), RGB565(212, 175, 55), RGB565(184, 178, 164),
-        RGB565(239, 233, 219), RGB565(207, 200, 182), RGB565(212, 175, 55),
-        RGB565(240, 217, 138), RGB565(0, 0, 0),
-        0, 0, 0, 0, 0, 0
-    },
-    [STYLE_RETRO] = {
-        "retro", "复古电子", "琥珀荧光 · CRT 扫描线",
-        0, 1, 2,
-        RGB565(255, 176, 0), RGB565(255, 224, 138), RGB565(216, 149, 58),
-        RGB565(255, 176, 0), RGB565(255, 194, 74), RGB565(255, 176, 0),
-        RGB565(255, 208, 96), RGB565(27, 14, 3),
-        RGB565(138, 66, 0), RGB565(192, 106, 0), 130, 90, 5, 2
     },
     [STYLE_GRADIENT] = {
         "gradient", "渐变圆体", "蓝紫光晕 · 绿青渐变数字",
@@ -173,11 +146,11 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(90, 255, 165), RGB565(60, 220, 255), 82, 58, 6, 3
     },
     [STYLE_PIXEL] = {
-        "pixel", "像素点阵", "复刻 LED 点阵 · 白色像素时钟",
-        4, 4, 2,
+        "pixel", "像素点阵", "双排 LED 点阵 · 全像素元素",
+        4, 1, 2,
         RGB565(240, 250, 255), RGB565(150, 230, 255), RGB565(190, 205, 215),
-        RGB565(225, 240, 250), RGB565(225, 240, 250), RGB565(225, 240, 250),
-        RGB565(150, 240, 200), RGB565(8, 16, 20),
+        RGB565(235, 245, 252), RGB565(235, 245, 252), RGB565(235, 245, 252),
+        RGB565(150, 240, 200), RGB565(4, 10, 12),
         0, 0, 0, 0, 0, 0
     },
 };
@@ -334,9 +307,6 @@ static int parse_style_name(const char *s)
     for (int i = 0; i < STYLE_COUNT; i++) {
         if (!strcasecmp(s, g_themes[i].id)) return i;
     }
-    if (!strcasecmp(s, "cyber") || !strcasecmp(s, "neon")) return STYLE_NEON;
-    if (!strcasecmp(s, "midnight") || !strcasecmp(s, "minimal")) return STYLE_MINIMAL;
-    if (!strcasecmp(s, "led") || !strcasecmp(s, "retro")) return STYLE_RETRO;
     return STYLE_FOREST;
 }
 
@@ -744,34 +714,6 @@ static void fill_vertical(uint16_t top, uint16_t bottom)
     }
 }
 
-static void draw_hline_blend(int y, int x0, int x1, uint16_t col, int alpha)
-{
-    if (x0 > x1) { int t = x0; x0 = x1; x1 = t; }
-    for (int x = x0; x <= x1; x++) blend_ls_px(x, y, col, alpha);
-}
-
-static void draw_vline_blend(int x, int y0, int y1, uint16_t col, int alpha)
-{
-    if (y0 > y1) { int t = y0; y0 = y1; y1 = t; }
-    for (int y = y0; y <= y1; y++) blend_ls_px(x, y, col, alpha);
-}
-
-static void draw_line_blend(int x0, int y0, int x1, int y1, uint16_t col, int alpha)
-{
-    int dx = x1 - x0, sx = dx < 0 ? -1 : 1;
-    if (dx < 0) dx = -dx;
-    int dy = y1 - y0, sy = dy < 0 ? -1 : 1;
-    if (dy < 0) dy = -dy;
-    int err = (dx > dy ? dx : -dy) / 2;
-    for (;;) {
-        blend_ls_px(x0, y0, col, alpha);
-        if (x0 == x1 && y0 == y1) break;
-        int e2 = err;
-        if (e2 > -dx) { err -= dy; x0 += sx; }
-        if (e2 < dy) { err += dx; y0 += sy; }
-    }
-}
-
 static void draw_stars(uint32_t seed, int count, uint16_t col)
 {
     for (int i = 0; i < count; i++) {
@@ -793,52 +735,6 @@ static void draw_stars(uint32_t seed, int count, uint16_t col)
 static void draw_bg_forest(void)
 {
     memcpy(g_page, g_assets + ASSET_BG_OFF, PAGE_BYTES);
-}
-
-static void draw_bg_neon(void)
-{
-    fill_vertical(RGB565(4, 5, 20), RGB565(20, 5, 36));
-    draw_stars(0x4e454f31u, 85, RGB565(170, 210, 255));
-
-    /* 地平线霓虹辉光 */
-    for (int y = 300; y < 420; y++) {
-        int d = y - 386;
-        int a = 55 - (d < 0 ? -d : d) * 55 / 80;
-        if (a <= 0) continue;
-        uint16_t col = d < 0 ? RGB565(170, 40, 200) : RGB565(40, 190, 230);
-        for (int x = 0; x < LS_W; x += 2)
-            blend_ls_px(x, y, col, a);
-    }
-
-    /* 透视网格地面 */
-    const uint16_t cyan = RGB565(0, 220, 240), magenta = RGB565(255, 70, 220);
-    int hy = 386, vx = TIME_CX;
-    for (int k = -9; k <= 9; k++) {
-        int xb = vx + k * 82;
-        if (k == 0) continue;
-        draw_line_blend(vx, hy, xb, LS_H - 1, (k % 3 == 0) ? magenta : cyan, 42);
-    }
-    draw_vline_blend(vx, hy, LS_H - 1, cyan, 42);
-    static const int gy[] = { 389, 396, 406, 418, 433, 452, 474 };
-    for (int i = 0; i < (int)(sizeof(gy) / sizeof(gy[0])); i++)
-        draw_hline_blend(gy[i], 0, LS_W - 1, i == 0 ? cyan : RGB565(0, 200, 230), i == 0 ? 90 : 46);
-
-    /* 角落霓虹括角 */
-    const int L = 46;
-    draw_hline_blend(30, 28, 28 + L, cyan, 190);
-    draw_vline_blend(28, 30, 30 + L, cyan, 190);
-    draw_hline_blend(30, LS_W - 29 - L, LS_W - 29, magenta, 190);
-    draw_vline_blend(LS_W - 29, 30, 30 + L, magenta, 190);
-    draw_hline_blend(LS_H - 31, 28, 28 + L, magenta, 150);
-    draw_vline_blend(28, LS_H - 31 - L, LS_H - 31, magenta, 150);
-    draw_hline_blend(LS_H - 31, LS_W - 29 - L, LS_W - 29, cyan, 150);
-    draw_vline_blend(LS_W - 29, LS_H - 31 - L, LS_H - 31, cyan, 150);
-
-    /* 侧边装饰光条 */
-    draw_vline_blend(20, 120, 330, cyan, 65);
-    draw_vline_blend(22, 140, 300, cyan, 35);
-    draw_vline_blend(LS_W - 21, 150, 350, magenta, 60);
-    draw_vline_blend(LS_W - 23, 170, 320, magenta, 32);
 }
 
 static void draw_ribbon(int baseY, int amp, int cycles, int phase0, int thick,
@@ -878,16 +774,6 @@ static void draw_bg_aurora(void)
     }
 }
 
-static void draw_bg_minimal(void)
-{
-    memset(g_page, 0, PAGE_BYTES);
-}
-
-static void draw_bg_retro(void)
-{
-    fill_vertical(RGB565(15, 8, 3), RGB565(5, 2, 1));
-}
-
 static void draw_bg_gradient(void)
 {
     fill_vertical(RGB565(8, 9, 34), RGB565(5, 5, 16));
@@ -915,53 +801,11 @@ static void draw_bg_pixel(void)
 static void draw_style_background(int style)
 {
     switch (style) {
-    case STYLE_NEON:    draw_bg_neon(); break;
-    case STYLE_AURORA:  draw_bg_aurora(); break;
-    case STYLE_MINIMAL: draw_bg_minimal(); break;
-    case STYLE_RETRO:   draw_bg_retro(); break;
+    case STYLE_AURORA:   draw_bg_aurora(); break;
     case STYLE_GRADIENT: draw_bg_gradient(); break;
-    case STYLE_PIXEL:   draw_bg_pixel(); break;
+    case STYLE_PIXEL:    draw_bg_pixel(); break;
     case STYLE_FOREST:
-    default:            draw_bg_forest(); break;
-    }
-}
-
-static void draw_style_foreground(int style)
-{
-    if (style == STYLE_MINIMAL) {
-        uint16_t gold = RGB565(212, 175, 55);
-        int cx = 400;
-        draw_hline_blend(330, cx - 128, cx + 128, gold, 130);
-        blend_ls_px(cx - 134, 330, gold, 200);
-        blend_ls_px(cx + 134, 330, gold, 200);
-        draw_hline_blend(30, 28, 58, gold, 90);
-        draw_vline_blend(28, 30, 60, gold, 90);
-        draw_hline_blend(30, LS_W - 59, LS_W - 29, gold, 90);
-        draw_vline_blend(LS_W - 29, 30, 60, gold, 90);
-        draw_hline_blend(LS_H - 31, 28, 58, gold, 70);
-        draw_vline_blend(28, LS_H - 61, LS_H - 31, gold, 70);
-        draw_hline_blend(LS_H - 31, LS_W - 59, LS_W - 29, gold, 70);
-        draw_vline_blend(LS_W - 29, LS_H - 61, LS_H - 31, gold, 70);
-    } else if (style == STYLE_NEON) {
-        /* 左对齐日期旁的霓虹装饰竖条 */
-        uint16_t magenta = RGB565(255, 90, 220);
-        uint16_t cyan = RGB565(0, 220, 240);
-        draw_vline_blend(48, 338, 380, magenta, 190);
-        draw_vline_blend(52, 346, 372, cyan, 120);
-        draw_hline_blend(336, 48, 66, magenta, 170);
-        draw_hline_blend(382, 48, 66, cyan, 140);
-    } else if (style == STYLE_RETRO) {
-        uint16_t amber = RGB565(255, 176, 0);
-        draw_hline_blend(26, 26, 60, amber, 110);
-        draw_vline_blend(26, 26, 60, amber, 110);
-        draw_hline_blend(26, LS_W - 61, LS_W - 27, amber, 110);
-        draw_vline_blend(LS_W - 27, 26, 60, amber, 110);
-        draw_hline_blend(326, 466, 758, amber, 90);
-        draw_hline_blend(392, 466, 758, amber, 70);
-        /* CRT 扫描线: 每 3 行压暗 */
-        for (int y = 0; y < LS_H; y += 3)
-            for (int x = 0; x < LS_W; x++)
-                blend_ls_px(x, y, 0, 42);
+    default:             draw_bg_forest(); break;
     }
 }
 
@@ -1098,7 +942,7 @@ static void draw_glyph_gradient_char(const glyph_t *g, int x, int y,
 }
 
 /* ---- 5x7 LED 点阵字体（参考图 2：像素时钟） ---- */
-static const uint8_t g_pix5x7[12][7] = {
+static const uint8_t g_pix5x7[13][7] = {
     {0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E}, /* 0 */
     {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E}, /* 1 */
     {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F}, /* 2 */
@@ -1111,6 +955,7 @@ static const uint8_t g_pix5x7[12][7] = {
     {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E}, /* 9 */
     {0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00}, /* : */
     {0x00, 0x00, 0x00, 0x0E, 0x00, 0x00, 0x00}, /* - */
+    {0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13}, /* % */
 };
 
 static const uint8_t *pix_glyph(char c)
@@ -1118,6 +963,7 @@ static const uint8_t *pix_glyph(char c)
     if (c >= '0' && c <= '9') return g_pix5x7[c - '0'];
     if (c == ':') return g_pix5x7[10];
     if (c == '-') return g_pix5x7[11];
+    if (c == '%') return g_pix5x7[12];
     return NULL;
 }
 
@@ -1170,69 +1016,182 @@ static int draw_pixel_string(const char *s, int left_x, int top_y, int cell,
     return w;
 }
 
-static int text_width_utf8(int font, const char *s, int gap)
+/* 参考图 TC002 的“双排 LED 屏”效果：上 3 行 + 中间黑缝 + 下 4 行 */
+static int draw_pixel_string_dual(const char *s, int left_x, int top_y, int cell,
+                                  int band_gap, uint16_t col, int with_unlit)
 {
-    int w = 0, count = 0;
-    for (int i = 0; s[i]; ) {
-        int ch = (unsigned char)s[i], step = 1, cp = ch;
-        if ((ch & 0xE0) == 0xC0 && s[i + 1]) {
-            cp = ((ch & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F); step = 2;
-        } else if ((ch & 0xF0) == 0xE0 && s[i + 1] && s[i + 2]) {
-            cp = ((ch & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) |
-                 ((unsigned char)s[i + 2] & 0x3F); step = 3;
-        } else if ((ch & 0xF8) == 0xF0 && s[i + 1] && s[i + 2] && s[i + 3]) {
-            cp = ((ch & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3F) << 12) |
-                 (((unsigned char)s[i + 2] & 0x3F) << 6) | ((unsigned char)s[i + 3] & 0x3F); step = 4;
+    int len = (int)strlen(s);
+    if (len <= 0) return 0;
+    int cols = len * 5 + (len - 1);
+    int w = cols * cell;
+    for (int i = 0; i < len; i++) {
+        const uint8_t *glyph = pix_glyph(s[i]);
+        int base_col = i * 6;
+        for (int r = 0; r < 7; r++) {
+            uint8_t rowbits = glyph ? glyph[r] : 0;
+            int y = top_y + r * cell + (r >= 3 ? band_gap : 0);
+            for (int c = 0; c < 5; c++) {
+                int lit = (rowbits & (0x10 >> c)) != 0;
+                int x = left_x + (base_col + c) * cell;
+                if (lit) draw_led_dot(x, y, cell, 1, col);
+                else if (with_unlit) draw_led_dot(x, y, cell, 0, col);
+            }
         }
-        const glyph_t *g = find_glyph(font, cp);
-        if (g) { w += g->adv + gap; count++; }
-        i += step;
     }
-    if (count > 0) w -= gap;
     return w;
 }
 
-static void draw_text_utf8(int font, const char *s, int left_x, int center_y,
-                           int gap, uint16_t col, int scale)
+/* 手工像素 WiFi 图标：15×11 LED 格，3 道圆弧 + 底部圆点 */
+static void draw_status_wifi_pixel(const clock_theme_t *th, int left_x, int top_y, int wifi)
 {
-    int yMin = 9999, yMax = -9999;
-    for (int i = 0; s[i]; ) {
-        int ch = (unsigned char)s[i], step = 1, cp = ch;
-        if ((ch & 0xE0) == 0xC0 && s[i + 1]) {
-            cp = ((ch & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F); step = 2;
-        } else if ((ch & 0xF0) == 0xE0 && s[i + 1] && s[i + 2]) {
-            cp = ((ch & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) |
-                 ((unsigned char)s[i + 2] & 0x3F); step = 3;
-        } else if ((ch & 0xF8) == 0xF0 && s[i + 1] && s[i + 2] && s[i + 3]) {
-            cp = ((ch & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3F) << 12) |
-                 (((unsigned char)s[i + 2] & 0x3F) << 6) | ((unsigned char)s[i + 3] & 0x3F); step = 4;
+    static const char *const rows[11] = {
+        "....######.....",
+        "..####..####...",
+        ".##........##..",
+        "#....####....#.",
+        "...###..###...#",
+        "..##......##...",
+        "..#..####..#...",
+        "....##..##.....",
+        "...............",
+        "......###......",
+        "......###......"
+    };
+    const int cell = 4, bs = 3;
+    uint16_t col = wifi ? th->col_icon : RGB565(80, 100, 112);
+    for (int r = 0; r < 11; r++) {
+        for (int c = 0; c < 15; c++) {
+            if (rows[r][c] != '#') continue;
+            int bx = left_x + c * cell, by = top_y + r * cell;
+            for (int dy = 0; dy < bs; dy++)
+                for (int dx = 0; dx < bs; dx++)
+                    put_ls_px(bx + dx, by + dy, col);
         }
-        const glyph_t *g = find_glyph(font, cp);
-        if (g && g->h > 0) {
-            if (g->yoff < yMin) yMin = g->yoff;
-            if (g->yoff + g->h > yMax) yMax = g->yoff + g->h;
-        }
-        i += step;
     }
-    int top = center_y - (yMin + yMax) / 2;
+    if (!wifi) {
+        /* 断网：像素斜杠 */
+        for (int i = 2; i < 13; i++) {
+            int bx = left_x + i * cell, by = top_y + (i - 2) * cell;
+            for (int dy = 0; dy < 3; dy++)
+                for (int dx = 0; dx < 3; dx++)
+                    if (i + (dy - 1) <= 14)
+                        put_ls_px(bx + dx, by + dy, th->col_icon);
+        }
+    }
+}
+
+/* 像素风电池：20×9 格，每格 4px，内部按百分比填充，充电时叠加像素闪电 */
+static void draw_status_battery_pixel(const clock_theme_t *th, int left_x, int top_y, int pct, int charging)
+{
+    const int cell = 4, cols = 20, rows = 9;
+    uint16_t col = th->col_icon;
+    int fill_color = charging ? th->col_charge : th->col_fill;
+    /* 外框：左/右竖边 + 上/下横边 + 右侧电池头 */
+    for (int r = 1; r <= 7; r++) {
+        for (int c = 1; c <= 17; c++) {
+            int border = (r == 1 || r == 7) && c >= 1 && c <= 17;
+            if (!border && (c == 1 || c == 17)) border = 1;
+            if (border) {
+                int bs = 3, bx = left_x + c * cell + 0, by = top_y + r * cell + 0;
+                for (int dy = 0; dy < bs; dy++) for (int dx = 0; dx < bs; dx++) put_ls_px(bx + dx, by + dy, col);
+            }
+        }
+    }
+    /* 电池头 */
+    for (int r = 3; r <= 5; r++)
+        for (int c = 18; c <= 19; c++) {
+            int bx = left_x + c * cell, by = top_y + r * cell;
+            for (int dy = 0; dy < 3; dy++) for (int dx = 0; dx < 3; dx++) put_ls_px(bx + dx, by + dy, col);
+        }
+    /* 内部填充：列 2..16 (15 列), 行 2..6 */
+    int fill_w = (15 * pct + 50) / 100;
+    for (int r = 2; r <= 6; r++)
+        for (int c = 2; c < 2 + fill_w && c <= 16; c++) {
+            int bx = left_x + c * cell, by = top_y + r * cell;
+            for (int dy = 0; dy < 3; dy++) for (int dx = 0; dx < 3; dx++) put_ls_px(bx + dx, by + dy, fill_color);
+        }
+    if (charging) {
+        static const uint8_t bolt[7] = { 0x06, 0x0C, 0x1F, 0x06, 0x0C, 0x18, 0x10 };
+        int bcell = 3, bx0 = left_x + 8 * cell, by0 = top_y + 1 * cell + 2;
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 5; c++)
+                if (bolt[r] & (0x10 >> c)) {
+                    int bx = bx0 + c * bcell, by = by0 + r * bcell;
+                    for (int dy = 0; dy < bcell - 1; dy++)
+                        for (int dx = 0; dx < bcell - 1; dx++)
+                            put_ls_px(bx + dx, by + dy, th->col_bolt);
+                }
+    }
+    (void)cols; (void)rows;
+}
+
+static void draw_status_pct_pixel_right(const clock_theme_t *th, int right_x, int cy, int pct)
+{
+    char pctStr[16];
+    snprintf(pctStr, sizeof(pctStr), "%d%%", pct);
+    int len = (int)strlen(pctStr);
+    int cell = 6;
+    int cols = len * 5 + (len - 1);
+    int w = cols * cell;
+    int left = right_x - w;
+    int top = cy - (7 * cell) / 2;
+    draw_pixel_string(pctStr, left, top, cell, th->col_pct, 0);
+}
+
+/* 将中文字形蒙版降采样为 16×16 像素点阵，整体界面统一像素化 */
+static int pixel_cjk_width(const char *s, int cell, int gap)
+{
+    int chars = 0;
+    for (int i = 0; s[i]; ) {
+        int ch = (unsigned char)s[i];
+        i += (ch < 0x80) ? 1 : ((ch & 0xE0) == 0xC0 ? 2 : ((ch & 0xF0) == 0xE0 ? 3 : 4));
+        chars++;
+    }
+    if (chars <= 0) return 0;
+    return chars * 16 * cell + (chars - 1) * gap;
+}
+
+static void draw_pixel_cjk_text(int font, const char *s, int left_x, int center_y,
+                                int cell, int gap, uint16_t col)
+{
+    const int N = 16;
+    int total_h = N * cell;
+    int top = center_y - total_h / 2;
     int x = left_x;
+    int bs = (cell >= 4) ? (cell - 1) : cell;
+    int bo = (cell - bs) / 2;
     for (int i = 0; s[i]; ) {
         int ch = (unsigned char)s[i], step = 1, cp = ch;
         if ((ch & 0xE0) == 0xC0 && s[i + 1]) {
             cp = ((ch & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F); step = 2;
         } else if ((ch & 0xF0) == 0xE0 && s[i + 1] && s[i + 2]) {
-            cp = ((ch & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) |
-                 ((unsigned char)s[i + 2] & 0x3F); step = 3;
+            cp = ((ch & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) | ((unsigned char)s[i + 2] & 0x3F); step = 3;
         } else if ((ch & 0xF8) == 0xF0 && s[i + 1] && s[i + 2] && s[i + 3]) {
             cp = ((ch & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3F) << 12) |
                  (((unsigned char)s[i + 2] & 0x3F) << 6) | ((unsigned char)s[i + 3] & 0x3F); step = 4;
         }
-        const glyph_t *g = find_glyph(font, cp);
-        if (g) {
-            draw_glyph_char(g, x + g->xoff, top + g->yoff, col, scale);
-            x += g->adv + gap;
-        }
         i += step;
+        const glyph_t *g = find_glyph(font, cp);
+        if (!g || g->w <= 0 || g->h <= 0) { x += N * cell + gap; continue; }
+        const uint8_t *mask = g_assets + ASSET_GLYPH_OFF + g->off;
+        for (int r = 0; r < N; r++) {
+            int sy0 = r * g->h / N, sy1 = (r + 1) * g->h / N;
+            if (sy1 <= sy0) sy1 = sy0 + 1;
+            for (int c = 0; c < N; c++) {
+                int sx0 = c * g->w / N, sx1 = (c + 1) * g->w / N;
+                if (sx1 <= sx0) sx1 = sx0 + 1;
+                int sum = 0, cnt = 0;
+                for (int yy = sy0; yy < sy1 && yy < g->h; yy++)
+                    for (int xx = sx0; xx < sx1 && xx < g->w; xx++) { sum += mask[yy * g->w + xx]; cnt++; }
+                if (cnt > 0 && sum / cnt >= 60) {
+                    int bx = x + c * cell + bo, by = top + r * cell + bo;
+                    for (int dy = 0; dy < bs; dy++)
+                        for (int dx = 0; dx < bs; dx++)
+                            put_ls_px(bx + dx, by + dy, col);
+                }
+            }
+        }
+        x += N * cell + gap;
     }
 }
 
@@ -1243,13 +1202,14 @@ static void draw_pixel_date_line(int cx, int cy, int year, int month, int mday,
     snprintf(ds, sizeof(ds), "%04d-%02d-%02d", year, month, mday);
     const int cell = 7;
     int pw = (10 * 5 + 9) * cell; /* 413 */
-    int ww = text_width_utf8(DATE_FONT_THIN, weekday, 2);
-    int gap = 24;
+    int cjk_cell = 3;
+    int ww = pixel_cjk_width(weekday, cjk_cell, 6);
+    int gap = 22;
     int total = pw + gap + ww;
     int left = cx - total / 2;
     int top = cy - (7 * cell) / 2;
     draw_pixel_string(ds, left, top, cell, pix_col, 0);
-    draw_text_utf8(DATE_FONT_THIN, weekday, left + pw + gap, cy, 2, text_col, 220);
+    draw_pixel_cjk_text(DATE_FONT_THIN, weekday, left + pw + gap, cy, cjk_cell, 6, text_col);
 }
 
 static void render_clock_page(void)
@@ -1264,25 +1224,10 @@ static void render_clock_page(void)
     int date_align = 0, date_anchor = TIME_CX, date_cy = DATE_CENTER_Y;
     int date_gap = DATE_GAP;
     switch (style) {
-    case STYLE_NEON:
-        /* 左对齐 HUD 布局：大字靠左, 状态模块收进右上角 */
-        time_align = 1; time_anchor = 58; time_cy = 228;
-        date_align = 1; date_anchor = 64; date_cy = 360; date_gap = 2;
-        break;
     case STYLE_AURORA:
         /* 居中宽阔布局：日期置于上方, 状态图标分居顶部两角 */
         time_align = 0; time_anchor = 400; time_cy = 282;
         date_align = 0; date_anchor = 400; date_cy = 152; date_gap = 2;
-        break;
-    case STYLE_MINIMAL:
-        /* 极简居中：大留白 + 顶部两角状态 + 宽字距日期 */
-        time_align = 0; time_anchor = 400; time_cy = 212;
-        date_align = 0; date_anchor = 400; date_cy = 380; date_gap = 4;
-        break;
-    case STYLE_RETRO:
-        /* 复古终端：状态列在左, 大字与日期右对齐 */
-        time_align = 2; time_anchor = 756; time_cy = 228;
-        date_align = 2; date_anchor = 756; date_cy = 360; date_gap = 2;
         break;
     case STYLE_GRADIENT:
         /* 参考图1上：居中渐变大字 + 顶部两角状态 */
@@ -1290,9 +1235,9 @@ static void render_clock_page(void)
         date_align = 0; date_anchor = 400; date_cy = 356; date_gap = 2;
         break;
     case STYLE_PIXEL:
-        /* 参考图2：居中 LED 点阵 + 右上状态 */
-        time_align = 0; time_anchor = 400; time_cy = 212;
-        date_align = 0; date_anchor = 400; date_cy = 350; date_gap = 2;
+        /* 参考图2：居中双排 LED 点阵 + 右上状态 */
+        time_align = 0; time_anchor = 400; time_cy = 206;
+        date_align = 0; date_anchor = 400; date_cy = 352; date_gap = 2;
         break;
     case STYLE_FOREST:
     default:
@@ -1317,9 +1262,10 @@ static void render_clock_page(void)
 
     if (style == STYLE_PIXEL) {
         const int pcell = 18;
+        const int band_gap = 10; /* 上下两排 LED 屏之间的黑缝 */
         int pw = (5 * 5 + 4) * pcell; /* "HH:MM" = 29 列 */
-        int top = time_cy - (7 * pcell) / 2;
-        draw_pixel_string(hm, time_anchor - pw / 2, top, pcell, th->col_time, 1);
+        int top = time_cy - (7 * pcell + band_gap) / 2;
+        draw_pixel_string_dual(hm, time_anchor - pw / 2, top, pcell, band_gap, th->col_time, 1);
     } else {
         int tfont = th->time_font;
         int digitW = 0;
@@ -1382,7 +1328,7 @@ static void render_clock_page(void)
         char wd[16];
         snprintf(wd, sizeof(wd), "星期%s", wd_cn[wday % 7]);
         draw_pixel_date_line(date_anchor, date_cy, year, month, mday, wd,
-                             RGB565(228, 242, 250), RGB565(198, 215, 226));
+                             RGB565(228, 242, 250), RGB565(210, 226, 236));
     } else {
     char dateStr[64];
     if (style == STYLE_GRADIENT)
@@ -1463,30 +1409,15 @@ static void render_clock_page(void)
         draw_status_pct_right(th, 666, 64, pct);
         draw_status_battery(th, 733, 42, pct, charging);
         break;
-    case STYLE_PIXEL:    /* 参考图2：WiFi/电量/电池收进右上 */
-        draw_status_wifi(th, 566, 38, wifi);
-        draw_status_pct_right(th, 670, 64, pct);
-        draw_status_battery(th, 735, 42, pct, charging);
-        break;
-    case STYLE_NEON:   /* 右上角 HUD 竖排 */
-        draw_status_wifi(th, 716, 38, wifi);
-        draw_status_battery(th, 716, 104, pct, charging);
-        draw_status_pct(th, 716, 170, pct);
+    case STYLE_PIXEL:    /* 参考图2：全像素右上状态条 */
+        draw_status_wifi_pixel(th, 484, 34, wifi);
+        draw_status_pct_pixel_right(th, 676, 58, pct);
+        draw_status_battery_pixel(th, 692, 40, pct, charging);
         break;
     case STYLE_AURORA: /* 顶部两角分置 */
         draw_status_wifi(th, 66, 40, wifi);
         draw_status_battery(th, 724, 46, pct, charging);
         draw_status_pct(th, 724, 108, pct);
-        break;
-    case STYLE_MINIMAL: /* 顶部两角分置, 细体 */
-        draw_status_wifi(th, 74, 46, wifi);
-        draw_status_battery(th, 712, 46, pct, charging);
-        draw_status_pct(th, 712, 108, pct);
-        break;
-    case STYLE_RETRO:  /* 左侧竖列 */
-        draw_status_wifi(th, 78, 150, wifi);
-        draw_status_battery(th, 78, 224, pct, charging);
-        draw_status_pct(th, 78, 296, pct);
         break;
     case STYLE_FOREST:
     default:           /* 右侧竖列（原布局） */
@@ -1495,8 +1426,6 @@ static void render_clock_page(void)
         draw_status_pct(th, 710, 272, pct);
         break;
     }
-
-    draw_style_foreground(style);
 
     g_render_minute = hour * 60 + minute;
     g_render_date = (month * 100 + mday) * 10 + wday;
