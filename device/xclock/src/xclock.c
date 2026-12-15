@@ -241,6 +241,7 @@ static int g_render_pct = -1;
 static int g_render_wifi = -1;
 static int g_render_charging = -1;
 static int g_render_minute = -1;
+static int g_render_second = -1;
 static int g_render_date = -1;
 static int g_render_style = -1;
 
@@ -1496,7 +1497,35 @@ static void draw_flip_card(int x, int y, int w, int h, int digit, const clock_th
     fill_round_rect(x + w - 5, ymid - 7, 7, 15, 3, RGB565(8, 14, 28));
 }
 
-static void draw_flip_clock(int hour, int minute, const clock_theme_t *th)
+static void draw_flip_seconds_card(int x, int y, int w, int h, int second, const clock_theme_t *th)
+{
+    int r = 10;
+    uint16_t topC = RGB565(216, 245, 252);
+    uint16_t botC = RGB565(166, 218, 242);
+    for (int py = y; py < y + h; py++) {
+        int t = (py - y) * 255 / (h - 1);
+        uint16_t rowC = rgb_mix565(topC, botC, t);
+        for (int px = x; px < x + w; px++) {
+            if (!in_round_rect(px, py, x, y, w, h, r)) continue;
+            if (!in_round_rect(px, py, x + 2, y + 2, w - 4, h - 4, r - 2))
+                put_ls_px(px, py, RGB565(118, 188, 220));
+            else
+                put_ls_px(px, py, rowC);
+        }
+    }
+    char ss[4];
+    snprintf(ss, sizeof(ss), "%02d", second);
+    int f = th->date_font, gap = 1;
+    int tw = measure_text_utf8(f, ss, gap, NULL, NULL);
+    draw_text_utf8_centered(f, ss, x + (w - tw) / 2, y + h / 2, gap, th->col_time, 255);
+    int ymid = y + h / 2;
+    for (int px = x + 1; px < x + w - 1; px++) {
+        blend_ls_px(px, ymid, RGB565(16, 30, 52), 230);
+        blend_ls_px(px, ymid + 1, RGB565(16, 30, 52), 215);
+    }
+}
+
+static void draw_flip_clock(int hour, int minute, int second, const clock_theme_t *th)
 {
     const int card_w = 118, card_h = 188, card_y = 114, pair_gap = 14;
     const int left = 124;
@@ -1512,6 +1541,8 @@ static void draw_flip_clock(int hour, int minute, const clock_theme_t *th)
     int cx = 400;
     fill_circle(cx, card_y + 58, 7, RGB565(150, 226, 250));
     fill_circle(cx, card_y + 130, 7, RGB565(150, 226, 250));
+    /* 小号秒卡片：放在主卡片右侧, 不挤占主时间位置 */
+    draw_flip_seconds_card(692, card_y + 50, 72, 88, second, th);
 }
 
 static void draw_flip_pills(const clock_theme_t *th, int year, int month, int mday,
@@ -1545,6 +1576,11 @@ static void draw_flip_pills(const clock_theme_t *th, int year, int month, int md
                                 RGB565(255, 255, 255), 255);
         x += widths[i] + pgap;
     }
+}
+
+static int style_shows_seconds(int style)
+{
+    return style == STYLE_NEON || style == STYLE_LED || style == STYLE_FLIP;
 }
 
 static void render_clock_page(void)
@@ -1607,7 +1643,7 @@ static void render_clock_page(void)
     time_t local = (time_t)((long long)now + (long long)g_cfg.utc_offset * 3600);
     struct tm tmv;
     gmtime_r(&local, &tmv);
-    int hour = tmv.tm_hour, minute = tmv.tm_min;
+    int hour = tmv.tm_hour, minute = tmv.tm_min, second = tmv.tm_sec;
     int year = tmv.tm_year + 1900;
     int month = tmv.tm_mon + 1, mday = tmv.tm_mday, wday = tmv.tm_wday;
     static const char *wd_cn[] = { "日", "一", "二", "三", "四", "五", "六" };
@@ -1626,8 +1662,19 @@ static void render_clock_page(void)
         int pw = (5 * 5 + 4) * pcell; /* "HH:MM" = 29 列 */
         int top = time_cy - (7 * pcell + band_gap) / 2;
         draw_pixel_string_dual(hm, time_anchor - pw / 2, top, pcell, band_gap, th->col_time, 1);
+        if (style == STYLE_LED) {
+            /* 小号单排像素秒：放在主时间右侧空白处 */
+            char secStr[4];
+            snprintf(secStr, sizeof(secStr), "%02d", second);
+            const int scell = 6;
+            int sw = pixel_string_width(secStr, scell);
+            int sx = time_anchor + pw / 2 + 12;
+            if (sx + sw > 792) sx = 792 - sw;
+            draw_pixel_string(secStr, sx, time_cy - (7 * scell) / 2,
+                              scell, th->col_accent, 0);
+        }
     } else if (style == STYLE_FLIP) {
-        draw_flip_clock(hour, minute, th);
+        draw_flip_clock(hour, minute, second, th);
     } else {
         int tfont = th->time_font;
         int digitW = 0;
@@ -1690,6 +1737,17 @@ static void render_clock_page(void)
                 if (hm[i] == ':') penX += colonCell;
                 else penX += cell;
             }
+        }
+        if (style == STYLE_NEON) {
+            /* 小号秒：放在主时间右下角空白处, 不改变主时间位置 */
+            char secStr[4];
+            snprintf(secStr, sizeof(secStr), "%02d", second);
+            int sf = th->date_font, sgap = 1;
+            int sw = measure_text_utf8(sf, secStr, sgap, NULL, NULL);
+            int sx = xStart + totalW + 14;
+            if (sx + sw > 792) sx = 792 - sw;
+            draw_text_utf8_centered(sf, secStr, sx, time_cy + 48, sgap,
+                                    RGB565(220, 248, 255), 245);
         }
     }
 
@@ -1830,6 +1888,7 @@ static void render_clock_page(void)
     }
 
     g_render_minute = hour * 60 + minute;
+    g_render_second = second;
     g_render_date = (month * 100 + mday) * 10 + wday;
     g_render_pct = pct;
     g_render_wifi = wifi;
@@ -2532,7 +2591,9 @@ int main(int argc, char **argv)
                 int charging = 0;
                 int pct = read_battery_pct(&charging);
                 int wifi = read_wifi_connected();
-                if (minute != g_render_minute || dateKey != g_render_date ||
+                int secChanged = style_shows_seconds((int)g_cfg.style) &&
+                                 tmv.tm_sec != g_render_second;
+                if (minute != g_render_minute || secChanged || dateKey != g_render_date ||
                     pct != g_render_pct || wifi != g_render_wifi || charging != g_render_charging ||
                     (int)g_cfg.style != g_render_style) {
                     render_clock_into_fb();
