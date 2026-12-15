@@ -135,10 +135,12 @@ static int g_render_date = -1;
 static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
 
-/* 长按 HOME 键唤出时钟 */
+/* 长按 HOME 键唤出时钟: 按住达到阈值后, 在松开时触发,
+ * 确保原厂 msg_server/launcher 能收到完整的按下+松开事件,
+ * 避免因缺失 Key Up 被原厂当成一直按住而循环触发儿童锁提示音。 */
 static int g_home_down = 0;
 static uint64_t g_home_down_ms = 0;
-static int g_home_long_fired = 0;
+static int g_home_long_release = 0;
 
 /* ---------------- 小工具 ---------------- */
 static uint64_t mono_ms(void)
@@ -444,9 +446,14 @@ static int drain_inputs(int *wake)
                     if (ev.code == GOODIX_KEY_HOME) {
                         g_home_down = 1;
                         g_home_down_ms = mono_ms();
-                        g_home_long_fired = 0;
+                        g_home_long_release = 0;
                     }
                 } else if (ev.value == 0 && ev.code == GOODIX_KEY_HOME) {
+                    if (g_home_down && g_cfg.enabled) {
+                        uint64_t held = mono_ms() - g_home_down_ms;
+                        if (held >= (uint64_t)g_cfg.home_longpress_ms)
+                            g_home_long_release = 1;
+                    }
                     g_home_down = 0;
                 }
             }
@@ -846,7 +853,7 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
         memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
     }
     g_home_down = 0;
-    g_home_long_fired = 0;
+    g_home_long_release = 0;
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
@@ -982,22 +989,19 @@ int main(int argc, char **argv)
             if (g_sim_wake) g_sim_wake = 0;
 
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
-                /* 长按 HOME 键立即唤出时钟（屏幕已息屏时按住同样有效） */
-                if (g_home_down && !g_home_long_fired &&
-                    now - g_home_down_ms >= (uint64_t)g_cfg.home_longpress_ms) {
+                /* 长按 HOME 达到阈值并在松手后唤出时钟（息屏状态按住松手同样有效） */
+                if (g_home_long_release) {
+                    g_home_long_release = 0;
                     int r = enter_clock("home-longpress");
                     if (r == 0) {
-                        g_home_long_fired = 1;
                         g_home_down = 0;
                         continue;
                     }
                     if (r == -2) {
-                        msleep(100);
-                        continue;
+                        log_msg("launcher watchdog margin low, home-longpress canceled");
+                    } else {
+                        log_msg("enter clock failed (%d), reset idle timer", r);
                     }
-                    log_msg("enter clock failed (%d), reset idle timer", r);
-                    g_home_long_fired = 1;
-                    g_home_down = 0;
                     g_last_activity_ms = now;
                 }
                 /* 无操作达到 IDLE_SEC 自动进入; 背光即使被其它进程关闭也接管点亮 */
@@ -1013,6 +1017,9 @@ int main(int argc, char **argv)
                     log_msg("enter clock failed (%d), reset idle timer", r);
                     g_last_activity_ms = now;
                 }
+            } else {
+                /* sair 活跃或时钟功能关闭时, 丢弃长按标记 */
+                g_home_long_release = 0;
             }
             int timeout = 200;
             struct pollfd pfd[2];
