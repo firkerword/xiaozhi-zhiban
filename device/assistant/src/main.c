@@ -522,19 +522,21 @@ app_info_t *g_this_app_info = NULL;
 
 static int read_precache_enabled(void)
 {
+    /* 默认开启：唤醒后到云端连接建立约 0.7-1.5s，缓存这段音频避免第一句话丢失；
+     * 仍可通过 xwebd_persist.conf 的 precache=0 显式关闭 */
     char buf[256];
     int fd = open("/var/upgrade/xwebd_persist.conf", O_RDONLY);
     if (fd < 0)
-        return 0;
+        return 1;
     int n = read(fd, buf, sizeof(buf) - 1);
     close(fd);
     if (n <= 0)
-        return 0;
+        return 1;
     buf[n] = '\0';
     char *p = strstr(buf, "precache=");
     if (p)
         return atoi(p + 9);
-    return 0;
+    return 1;
 }
 
 static void read_custom_ws_url(char *out, int out_size)
@@ -3415,6 +3417,11 @@ int main(int argc, char *argv[])
                 last_slow_check_ms = now_ms;
                 api_server_check_commands();
                 use_limit_tick(); /* 空闲态跨日解锁(达限锁自锁事故 2026-10-09) */
+                {
+                    xiaozhi_state_t _st = state_machine_get_state(&app->sm);
+                    if (_st == kStateConnecting || _st == kStateListening || _st == kStateSpeaking)
+                        display_ctrl_keep_awake();
+                }
 
                 struct stat trigger_st;
                 if (stat("/tmp/xiaozhi_wakeup_trigger", &trigger_st) == 0)

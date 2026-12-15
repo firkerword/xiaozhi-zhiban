@@ -36,6 +36,9 @@ void display_ctrl_note_activity(void);
  *  手动息屏(manual_off)保持不动，避免覆盖用户显式息屏意图 */
 void display_ctrl_wake_display(const char *reason);
 
+/** 会话进行中刷新系统屏保计时，避免原厂 launcher 屏保在对话期间再次触发 */
+void display_ctrl_keep_awake(void);
+
 /** 会话生命周期：进入对话会话=1，回到 Idle=0（Idle 时若黑屏则恢复亮屏） */
 void display_ctrl_set_session(int active);
 
