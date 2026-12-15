@@ -16,12 +16,20 @@ adb push prebuilt/wakecfg /var/upgrade/wakecfg
 adb shell "chmod 755 /var/upgrade/wakecfg"
 adb shell "/var/upgrade/wakecfg show"
 
-# 同时保留 智伴智伴，并新增 小智
-adb shell "/var/upgrade/wakecfg set 'zhi ban zhi ban,xiao zhi' '0.28,0.32'"
+# 主唤醒词（原有 智伴智伴）
+adb shell "/var/upgrade/wakecfg set 'zhi ban zhi ban' '0.28'"
+
+# 自定义唤醒词槽位（保留主唤醒词，同时添加 小智小智 / 你好小智）
+adb shell "/var/upgrade/wakecfg setcustom 'xiao zhi xiao zhi,ni hao xiao zhi' '0.34,0.36'"
+
+# 清空自定义唤醒词
+adb shell "/var/upgrade/wakecfg setcustom '' ''"
 
 # 修改后重启设备 / 重启小智使唤醒引擎重新加载配置
 adb reboot
 ```
+
+> 注意：多唤醒词受 DUI 唤醒模型和主/自定义槽位限制。如果不生效，先用 `setcustom '' ''` 清空，保留原始的 `zhi ban zhi ban` 即可恢复。
 
 修改前建议先备份配置分区：
 
