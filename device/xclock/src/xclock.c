@@ -113,7 +113,6 @@ typedef enum {
     STYLE_FLIP,
     STYLE_SMART,
     STYLE_LED,
-    STYLE_DASH,
     STYLE_COUNT
 } style_id_t;
 
@@ -197,14 +196,6 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(230, 245, 255), RGB565(150, 225, 255), RGB565(205, 225, 240),
         RGB565(235, 245, 255), RGB565(235, 245, 255), RGB565(235, 245, 255),
         RGB565(150, 240, 200), RGB565(4, 10, 12),
-        0, 0, 0, 0, 0, 0
-    },
-    [STYLE_DASH] = {
-        "dash", "天气家居", "时间日期 · 天气与智能家居数据",
-        0, 1, 2,
-        RGB565(242, 248, 255), RGB565(100, 220, 255), RGB565(176, 206, 236),
-        RGB565(230, 242, 255), RGB565(235, 245, 255), RGB565(235, 245, 255),
-        RGB565(150, 255, 200), RGB565(8, 16, 28),
         0, 0, 0, 0, 0, 0
     },
 };
@@ -1095,7 +1086,6 @@ static void draw_style_background(int style)
     case STYLE_FLIP:     draw_bg_flip(); break;
     case STYLE_SMART:    draw_bg_smart(); break;
     case STYLE_LED:      draw_bg_pixel(); break;
-    case STYLE_DASH:     draw_bg_dash(); break;
     case STYLE_FOREST:
     default:             draw_bg_forest(); break;
     }
@@ -1805,11 +1795,6 @@ static void render_clock_page(void)
         time_align = 0; time_anchor = 400; time_cy = 236;
         date_align = 0; date_anchor = 400; date_cy = 419; date_gap = 2;
         break;
-    case STYLE_DASH:
-        /* 天气家居仪表盘：顶部日期 + 中间时间 + 底部四张卡片 */
-        time_align = 0; time_anchor = 400; time_cy = 158;
-        date_align = 0; date_anchor = 400; date_cy = 46; date_gap = 2;
-        break;
     case STYLE_FOREST:
     default:
         time_align = 0; time_anchor = TIME_CX; time_cy = TIME_CENTER_Y;
@@ -1937,12 +1922,6 @@ static void render_clock_page(void)
         draw_smart_pills(th, year, month, mday, wd_cn[wday % 7], pct);
     } else if (style == STYLE_LED) {
         draw_led_pills(th, year, month, mday, wd_cn[wday % 7], pct);
-    } else if (style == STYLE_DASH) {
-        char ds[64];
-        snprintf(ds, sizeof(ds), "%04d-%02d-%02d 星期%s", year, month, mday, wd_cn[wday % 7]);
-        int dw = measure_text_utf8(th->date_font, ds, 2, NULL, NULL);
-        draw_text_utf8_centered(th->date_font, ds, 400 - dw / 2, 46, 2, th->col_date, 245);
-        draw_dash_cards(th);
     } else if (style == STYLE_EINK) {
         draw_eink_date(th, year, month, mday, wd_cn[wday % 7]);
     } else if (style == STYLE_FLIP) {
@@ -2047,11 +2026,6 @@ static void render_clock_page(void)
     case STYLE_LED:      /* 顶部两角小图标（百分比在底部胶囊内） */
         draw_status_wifi(th, 64, 34, wifi);
         draw_status_battery(th, 728, 36, pct, charging);
-        break;
-    case STYLE_DASH:     /* 天气家居表盘：顶部两角状态图标 */
-        draw_status_wifi(th, 52, 24, wifi);
-        draw_status_pct_right(th, 660, 50, pct);
-        draw_status_battery(th, 730, 26, pct, charging);
         break;
     case STYLE_AURORA: /* 顶部两角分置 */
         draw_status_wifi(th, 66, 40, wifi);
@@ -2482,9 +2456,6 @@ static void web_api_dashboard(int fd, const char *body)
         json_flat_str(body, k2, g_dash.value[i], sizeof(g_dash.value[i]));
     }
     g_dash.valid = 1;
-    if (g_state == ST_CLOCK && g_cfg.style == STYLE_DASH) {
-        render_clock_into_fb();
-    }
     web_send_json(fd, "200 OK", "{\"ok\":true}");
 }
 
