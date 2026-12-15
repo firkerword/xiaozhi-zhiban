@@ -24,7 +24,9 @@ def load_options():
 
 def main():
     opts = load_options()
-    device_host = str(opts.get("device_host") or os.environ.get("XIAOZHI_DEVICE_HOST") or "192.168.1.143")
+    device_host = str(os.environ.get("XIAOZHI_DEVICE_HOST_OVERRIDE")
+                      or os.environ.get("XIAOZHI_DEVICE_HOST")
+                      or opts.get("device_host") or "192.168.1.143")
     xwebd_port = int(opts.get("xwebd_port") or os.environ.get("XIAOZHI_XWEBD_PORT") or 8080)
     os.environ["XIAOZHI_DEVICE_HOST"] = device_host
     os.environ["XIAOZHI_XWEBD_PORT"] = str(xwebd_port)

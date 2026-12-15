@@ -31,9 +31,11 @@
    ```
 3. 刷新加载项商店，找到 **「小智控制台（待机时钟 + Panel）」**（如果没看到可重启 Home Assistant 后再刷新）
 4. 点击安装，**配置** 标签页里填写：
-   - `xclock_url`: `http://192.168.1.143:8090`（设备 IP 变了就改这里）
+   - `xclock_url`: `http://192.168.1.143:8090`（初始参考地址；开启自动扫描时不通会自动发现新 IP）
    - `device_host`: `192.168.1.143`（Panel 通过设备 `:8080` xwebd 连接）
    - `xwebd_port`: `8080`
+   - `auto_discover`: `true`（自动扫描设备）
+   - `scan_subnet`: `192.168.1.0/24`（要扫描的局域网网段；Docker 容器内需要显式填设备所在网段）
    - `mqtt_host`: `192.168.1.77`（你的 HAOS Mosquitto 地址）
    - `mqtt_port`: `1883`（不要勾 TLS）
    - `mqtt_user`: 你的 MQTT 账号（如 `firker`）
@@ -45,6 +47,12 @@
 6. 如果 HA 没自动发现，进入 **设置 → 设备与服务 → MQTT** 检查连接；加载项日志里应出现 `MQTT connected` 和 `MQTT discovery published`
 
 > 之前如果已经装过单独的「待机时钟控制台」或「小智控制面板 Panel」加载项，请先卸载它们，再安装这一个二合一版本即可。Panel 的 USB ADB 有线模式（刷机/恢复出厂等）仍需电脑 USB 连接，无线模式功能全部在加载项里可用。
+
+### 自动扫描设备
+- 加载项启动时会先检测当前配置的设备地址；如果不通，会自动并发扫描 `scan_subnet` 网段内开放 `:8090` 且 `/api/status` 符合 xclock 特征的设备，找到后自动更新 hub 和 Panel 的设备 IP
+- 运行中设备离线时，每 30 秒自动重新扫描并切换；也可以点击控制台右上角 **「扫描设备」** 按钮手动扫描
+- 扫描网段默认 `192.168.1.0/24`；如果设备换了网段，在加载项配置里改 `scan_subnet` 即可
+- 建议在路由器给设备固定 IP，扫描作为 IP 变化时的兜底
 > 也可以直接手机浏览器访问 `http://<HAOS_IP>:8123` 使用侧边栏面板，不需要开电脑或飞牛。
 
 ## 飞牛 fnOS 部署（可选）
@@ -114,6 +122,8 @@ panel_iframe:
 | `XCLOCK_URL` | `http://192.168.1.143:8090` | 设备 xclock Web 服务地址 |
 | `HUB_PORT` | `8091` | 控制台监听端口 |
 | `POLL_SEC` | `3` | 状态轮询间隔（秒） |
+| `AUTO_DISCOVER` | `true` | 设备地址不通时自动扫描局域网 |
+| `SCAN_SUBNET` | 从 XCLOCK_URL 推导 / `192.168.1.0/24` | 扫描网段（如 `192.168.1.0/24`） |
 | `MQTT_HOST` | 空 | MQTT broker 地址，留空则关闭 MQTT |
 | `MQTT_PORT` | `1883` | MQTT 端口 |
 | `MQTT_USER` / `MQTT_PASS` | 空 | MQTT 登录信息 |
@@ -124,6 +134,7 @@ panel_iframe:
 
 - `GET /` 控制台页面
 - `GET /api/hub` 汇总状态（设备状态 + 风格列表 + MQTT 状态）
+- `GET /api/scan` 扫描局域网 xclock 设备并自动切换
 - `GET /api/status` 设备状态
 - `GET /api/styles` 设备风格列表
 - `POST /api/style` `{"style":"neon"}` 切换风格

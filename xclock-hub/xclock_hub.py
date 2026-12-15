@@ -7,9 +7,12 @@ xclock-hub — 智伴 1X 待机时钟 xclock 的轻量控制/监控中心
 - 代理设备 xclock 的 Web API（:8090），供手机/平板/HAOS iframe 使用
 - 可选 MQTT Discovery：接入 Home Assistant OS，自动发现实体
 """
+import concurrent.futures
 import http.client
+import ipaddress
 import json
 import os
+import socket
 import threading
 import time
 import urllib.error
@@ -33,7 +36,19 @@ def _load_addon_options():
 
 OPTS = _load_addon_options()
 
+
+def _truthy(v, default=True):
+    if v is None:
+        return default
+    return str(v).strip().lower() not in ("0", "false", "no", "off", "")
+
+
 XCLOCK_URL = str(OPTS.get("xclock_url") or os.environ.get("XCLOCK_URL") or "http://192.168.1.143:8090").rstrip("/")
+_XCLOCK_DEVICE_HOST = os.environ.get("XCLOCK_DEVICE_HOST", "").strip()
+if _XCLOCK_DEVICE_HOST:
+    XCLOCK_URL = "http://%s:8090" % _XCLOCK_DEVICE_HOST
+AUTO_DISCOVER = _truthy(os.environ.get("AUTO_DISCOVER") if "AUTO_DISCOVER" in os.environ else OPTS.get("auto_discover"), True)
+SCAN_SUBNET = str(OPTS.get("scan_subnet") or os.environ.get("SCAN_SUBNET", "")).strip()
 HUB_PORT = int(os.environ.get("HUB_PORT", "8091"))
 POLL_SEC = float(OPTS.get("poll_sec") or os.environ.get("POLL_SEC", "3"))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
@@ -100,6 +115,114 @@ def device_call(method, path, payload=None, timeout=4.0, raw=False):
         raise RuntimeError(str(e))
 
 
+def probe_xclock(ip, port=8090, timeout=1.5):
+    """检查指定 IP 是否为 xclock 设备（/api/status 特征）"""
+    if not ip:
+        return None
+    try:
+        url = "http://%s:%d/api/status" % (ip, port)
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        if isinstance(data, dict) and data.get("ok") and "style" in data and "clock_sec" in data:
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def resolve_scan_subnet(subnet=None):
+    s = str(subnet or SCAN_SUBNET or "").strip()
+    if not s:
+        try:
+            host = urlparse(XCLOCK_URL).hostname or ""
+            parts = host.split(".")
+            if len(parts) == 4 and all(p.isdigit() for p in parts):
+                s = ".".join(parts[:3]) + ".0/24"
+        except Exception:
+            pass
+    if not s:
+        s = "192.168.1.0/24"
+    if "/" not in s:
+        s += "/24"
+    return s
+
+
+def scan_xclock_subnet(subnet=None, port=8090, timeout=0.35, workers=64):
+    """并发扫描局域网 /24 网段内开放的 xclock 设备"""
+    net_str = resolve_scan_subnet(subnet)
+    try:
+        net = ipaddress.ip_network(net_str, strict=False)
+    except Exception:
+        net = ipaddress.ip_network("192.168.1.0/24")
+    hosts = [str(ip) for ip in net.hosts()]
+    if len(hosts) > 1024:
+        hosts = hosts[:1024]
+
+    def check(ip):
+        try:
+            with socket.create_connection((ip, port), timeout=timeout):
+                pass
+        except Exception:
+            return None
+        info = probe_xclock(ip, port, timeout=1.5)
+        if not info:
+            return None
+        return {
+            "ip": ip,
+            "style": info.get("style"),
+            "style_name": info.get("style_name"),
+            "pct": info.get("pct"),
+            "state": info.get("state"),
+        }
+
+    found = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as ex:
+        for r in ex.map(check, hosts):
+            if r:
+                found.append(r)
+    found.sort(key=lambda x: tuple(int(p) for p in x["ip"].split(".")) if all(p.isdigit() for p in x["ip"].split(".")) else (0,))
+    return found
+
+
+def apply_device_host(host):
+    """切换设备 IP，并通知同容器内的 Panel 后端重连"""
+    global XCLOCK_URL
+    new_url = "http://%s:8090" % host
+    old = XCLOCK_URL
+    XCLOCK_URL = new_url
+    if old != new_url:
+        log("device host -> %s" % host)
+    try:
+        body = json.dumps({"host": host}).encode("utf-8")
+        conn = http.client.HTTPConnection("127.0.0.1", 3000, timeout=5)
+        conn.request("POST", "/api/connect", body=body,
+                     headers={"Content-Type": "application/json", "Content-Length": str(len(body))})
+        resp = conn.getresponse()
+        resp.read()
+        conn.close()
+    except Exception:
+        pass
+
+
+def auto_discover_if_needed(force=False):
+    """启动/离线自动发现：先试当前地址，不通再扫描网段"""
+    if not AUTO_DISCOVER and not force:
+        return []
+    u = urlparse(XCLOCK_URL)
+    host = u.hostname
+    port = u.port or 8090
+    if host and not force and probe_xclock(host, port, timeout=1.5):
+        return []
+    log("scanning LAN for xclock device (%s)..." % resolve_scan_subnet())
+    found = scan_xclock_subnet()
+    if found:
+        apply_device_host(found[0]["ip"])
+        log("discovered xclock device: %s" % ", ".join(x["ip"] for x in found))
+    else:
+        log("no xclock device found in %s" % resolve_scan_subnet())
+    return found
+
+
 def poll_once(fetch_styles=True):
     global MQTT_DISCOVERY_SENT_FOR
     try:
@@ -135,6 +258,9 @@ def snapshot():
         }
     data["mqtt"] = dict(MQTT_STATUS)
     data["xclock_url"] = XCLOCK_URL
+    data["device_host"] = urlparse(XCLOCK_URL).hostname or ""
+    data["auto_discover"] = AUTO_DISCOVER
+    data["scan_subnet"] = resolve_scan_subnet()
     return data
 
 
@@ -348,9 +474,15 @@ def start_mqtt():
 
 
 def poll_loop():
+    last_scan = time.time()
     while True:
         poll_once(fetch_styles=True)
         publish_mqtt_state()
+        if AUTO_DISCOVER and not STATE.get("online") and time.time() - last_scan >= 30:
+            last_scan = time.time()
+            if auto_discover_if_needed(force=False):
+                poll_once(fetch_styles=True)
+                publish_mqtt_state()
         time.sleep(POLL_SEC)
 
 
@@ -481,6 +613,15 @@ class HubHandler(BaseHTTPRequestHandler):
         if path == "/api/hub":
             self._json(200, snapshot())
             return
+        if path == "/api/scan":
+            found = scan_xclock_subnet()
+            if found:
+                apply_device_host(found[0]["ip"])
+                poll_once(fetch_styles=True)
+                publish_mqtt_state()
+            self._json(200, {"ok": True, "devices": found, "xclock_url": XCLOCK_URL,
+                             "device_host": urlparse(XCLOCK_URL).hostname or ""})
+            return
         if path == "/api/status":
             try:
                 data = device_call("GET", "/api/status", timeout=3.0)
@@ -582,6 +723,11 @@ class HubHandler(BaseHTTPRequestHandler):
 
 
 def main():
+    if AUTO_DISCOVER:
+        u = urlparse(XCLOCK_URL)
+        host = u.hostname
+        if not host or not probe_xclock(host, u.port or 8090, timeout=1.5):
+            auto_discover_if_needed(force=False)
     log("xclock-hub listening on :%d -> device %s" % (HUB_PORT, XCLOCK_URL))
     poll_once(fetch_styles=True)
     threading.Thread(target=poll_loop, daemon=True).start()

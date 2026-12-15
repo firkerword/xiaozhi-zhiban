@@ -87,6 +87,7 @@ body{min-height:100vh;background:
       <div class="sub" id="sub">正在连接设备…</div>
     </div>
     <div class="actions">
+      <button class="btn" id="btnScan">扫描设备</button>
       <button class="btn" id="btnRefresh">刷新状态</button>
       <button class="btn primary" id="btnShow">立即显示时钟</button>
     </div>
@@ -277,6 +278,31 @@ async function showNow(){
 
 $('btnRefresh').onclick = () => { fetchHub(); toast('已刷新'); };
 $('btnShow').onclick = showNow;
+
+async function scanDevices(){
+  if(busy) return;
+  busy = true;
+  $('btnScan').disabled = true;
+  toast('正在扫描局域网中的设备…');
+  try{
+    const r = await fetch(BASE + 'api/scan', {cache:'no-store'});
+    const d = await r.json();
+    if(!r.ok || d.ok === false) throw new Error(d.error || '扫描失败');
+    const list = d.devices || [];
+    if(list.length){
+      toast('发现设备：' + list.map(x=>x.ip).join(', '));
+      await fetchHub();
+    }else{
+      toast('未发现设备（请确认设备在线且与 HA 在同一网段）');
+    }
+  }catch(e){
+    toast('扫描失败：' + e.message);
+  }finally{
+    busy = false;
+    $('btnScan').disabled = false;
+  }
+}
+$('btnScan').onclick = scanDevices;
 
 function showTab(which){
   const clockView = $('viewClock');

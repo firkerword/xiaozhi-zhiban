@@ -20,6 +20,8 @@ options:
   xclock_url: "http://192.168.1.143:8090"
   device_host: "192.168.1.143"
   xwebd_port: 8080
+  auto_discover: true
+  scan_subnet: "192.168.1.0/24"
   poll_sec: 3
   mqtt_host: "192.168.1.77"
   mqtt_port: 1883
@@ -29,6 +31,8 @@ schema:
   xclock_url: url
   device_host: str
   xwebd_port: port
+  auto_discover: bool
+  scan_subnet: str?
   poll_sec: int(1,60)
   mqtt_host: str?
   mqtt_port: port?
