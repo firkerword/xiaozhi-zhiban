@@ -151,12 +151,12 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(90, 255, 165), RGB565(60, 220, 255), 82, 58, 6, 3
     },
     [STYLE_NEON] = {
-        "neon", "霓虹渐变", "渐变圆体 · 粉紫青霓虹渐变",
+        "neon", "霓虹渐变", "渐变圆体 · 偏白淡彩渐变数字",
         0, 1, 2,
-        RGB565(255, 105, 214), RGB565(105, 232, 255), RGB565(255, 214, 246),
-        RGB565(240, 240, 255), RGB565(245, 235, 255), RGB565(255, 140, 220),
-        RGB565(150, 255, 220), RGB565(12, 4, 26),
-        RGB565(255, 60, 195), RGB565(50, 215, 255), 92, 66, 7, 3
+        RGB565(255, 232, 250), RGB565(208, 246, 255), RGB565(250, 240, 252),
+        RGB565(240, 240, 255), RGB565(245, 242, 255), RGB565(255, 190, 232),
+        RGB565(170, 255, 230), RGB565(12, 4, 26),
+        0, 0, 0, 0, 0, 0
     },
     [STYLE_PIXEL] = {
         "pixel", "像素点阵", "双排 LED 点阵时间 · 小号像素日期",
@@ -1676,7 +1676,7 @@ static void render_clock_page(void)
                             lineTop + tyMin, lineTop + tyMax, 255);
                     } else if (style == STYLE_NEON) {
                         draw_glyph_gradient_tri_char(g, gx, gy,
-                            RGB565(255, 72, 205), RGB565(154, 96, 255), RGB565(48, 228, 255),
+                            RGB565(255, 236, 250), RGB565(248, 243, 255), RGB565(220, 250, 255),
                             lineTop + tyMin, lineTop + tyMax, 255);
                     } else if (style == STYLE_SMART) {
                         draw_glyph_gradient_h_char(g, gx, gy,
