@@ -36,11 +36,11 @@
 - ⚡ **低功耗优化** — 动态 poll 超时（空闲200ms/活跃50ms）、发送线程低频唤醒、WebSocket 帧掩码零文件I/O、MQTT 栈缓冲区、线程栈精简，最大化 CPU 深睡眠时间
 - 🔗 **MCP 接入点** — 支持配置 xiaozhi.me 智能体专属 MCP 端点，实现工具调用能力扩展
 - 🔇 **本地回声消除** — 定点 NLMS AEC（纯整数运算），mic0+mic1 混合消参考后单通道上行，Realtime 模式不再依赖云端 AEC
-- 💬 **屏幕字幕** — 对话期间由 sair 将识别/TTS 文本写入 `/tmp/sair_subtitle.txt`，xclock 用设备自带 `gb2312.ttf` 在 framebuffer 底部叠加中文字幕（原厂 launcher 桌面场景不渲染 0x233 字幕消息），字幕消失或会话结束自动恢复画面
+- 💬 **屏幕字幕** — 对话期间 sair 通过原生 0x233 消息把识别/TTS 文本推送给 launcher，由桌面原生蓝色字幕胶囊显示（不暂停 launcher、不写 framebuffer，动画持续流畅，字幕消失后自然恢复）
 - ⏱️ **每日使用时长** — 按 TTS 播放时长累计，触限后唤醒仅播提醒音、不连服务器（默认关闭）
 - 🌙 **会话息屏** — 唤醒期间可配置 N 秒后息屏省电，触摸/按键点亮，语音对话不受影响（默认关闭）
 - 🕒 **待机时钟 `xclock`** — 无操作 N 秒后显示横屏时钟（时:分、日期/星期、电量/WiFi），9 款风格可在 Web 风格中心（设备 `:8090`）或 Panel 面板点击切换；长按 HOME 键（约 1.5 秒后松手）可立即唤出，超时自动息屏，触摸/按键/语音唤醒退出（扩展组件，见 `device/xclock/`）
-- 🏠 **小智控制台 HA 加载项（二合一）** — 在本仓库 HA 加载项商店安装「小智控制台（待机时钟 + Panel）」，侧边栏一个面板内含「待机时钟」与「控制面板 Panel」两个标签：支持状态监控、9 款风格切换、MQTT 自动发现，以及无线管理设备状态/配置/文件/日志/插件等（无需飞牛/电脑；`xclock-hub/` 也保留飞牛 Docker 部署）
+- 🏠 **小智控制台 HA 加载项（二合一）** — 已拆分至独立仓库 [`firkerword/xiaozhi-console`](https://github.com/firkerword/xiaozhi-console)，添加该仓库后在 HA 加载项商店安装「小智控制台（待机时钟 + Panel）」，侧边栏一个面板内含「待机时钟」与「控制面板 Panel」两个标签：支持状态监控、9 款风格切换、MQTT 自动发现，以及无线管理设备状态/配置/文件/日志/插件等（无需飞牛/电脑；`xclock-hub/` 也保留飞牛 Docker 部署）
 - 🎬 **原生关机链** — MCP 关机走设备原生 MSG_SHORTCUT_POWER 动画链（带关机动画与提示音）
 - 💡 **亮度持久化** — xwebd 可选记忆亮度设置，开机自动应用（默认关闭）
 - 🧪 **自检诊断** — 分层自检架构，部署前验证环境兼容性
@@ -849,14 +849,14 @@ python control_panel.py --device-host 192.168.1.96
 
 ## 📝 变更记录
 
-### sair 4.2.2 / xclock 字幕叠加（2026-12-16 · 语音体验修复）
+### sair 4.2.4（2026-12-16 · 语音体验修复）
 
 - **唤醒回应** — `Listening` 首次进入时发送 `listen detect`，云端返回 STT/TTS 唤醒回应（“哎！我在呢！”）
 - **修复回声自对话（4.2.3）** — AutoStop 模式播放 TTS 期间暂停上行录音发送，TTS 结束后再恢复监听录音；避免扬声器播报被麦克风采集上传、云端把回声识别成用户说话导致 Speaking → Listening 循环“跟虚空对话”
 - **监听等待收敛** — `LISTEN_TIMEOUT_MS` 默认 120000 → 15000（15 秒无语音自动结束监听）
 - **会话防息屏** — `SCREEN_OFF_IDLE_SEC` 默认 0；会话期间 `systime_forbid_screensaver(1)` + 重置屏保计时，检测到外部进程关闭背光时自动调用 `systime_exit_screensaver()` 并恢复亮度
 - **音频预缓存默认开启** — 唤醒后到云端连接建立期间缓存约 3.8 秒音频，进入 Listening 后自动排空发送
-- **本地字幕叠加** — 新增 `/tmp/sair_subtitle.txt` 字幕通道，xclock 读取 `gb2312.ttf` 在 framebuffer 底部绘制中文字幕（短暂暂停/恢复 launcher 避免覆盖），实机帧缓冲验证可见
+- **原生字幕胶囊（4.2.4）** — 移除 xclock framebuffer 字幕叠加（此前 SIGSTOP launcher 会导致动画冻结/恢复黑屏）；改为直接使用 0x233 消息由 launcher 原生蓝色字幕胶囊渲染，实测 TTS“我在呢！”等字幕正常显示且眼睛动画持续运行、退出字幕无黑屏
 - **时间设置页面** — 设备 Web `:8090` 与 HA 加载项 1.0.7「待机时钟」页支持修改 `IDLE_SEC/CLOCK_SEC/VOICE_END_SEC/HOME_LONGPRESS_MS`，`/api/config` 即时生效
 - **看门狗保护** — 紧急回退只删除 `sair`，保留 `xwebd`、配置、xclock 自启与 `xiaozhi.log`
 

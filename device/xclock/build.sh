@@ -7,6 +7,6 @@ ZIG="${ZIG:-zig}"
 cd "$DIR/src"
 "$ZIG" cc -target arm-linux-musleabihf -mcpu=cortex_a5 -std=gnu99 \
     -I../assets -static -Os -s \
-    -o "$DIR/prebuilt/xclock" xclock.c assets.S -lm
+    -o "$DIR/prebuilt/xclock" xclock.c assets.S
 
 ls -l "$DIR/prebuilt/xclock"
