@@ -15,10 +15,11 @@ void plog_init(const char* path);
 void plog_close(void);
 void plog_set_level(int level);
 int plog_get_level(void);
-void plog_write(int level, const char* tag, const char* fmt, ...);
+void plog_write(int level, const char* tag, const char* fmt, ...)
+    __attribute__((format(printf, 3, 4)));
 void plog_vwrite(int level, const char* tag, const char* fmt, va_list ap);
 void plog_sync(void);
-void plog_crash(const char* fmt, ...);
+void plog_crash(const char* fmt, ...) __attribute__((format(printf, 1, 2)));
 void plog_flush(void);
 off_t plog_get_size(void);
 const char* plog_get_path(void);

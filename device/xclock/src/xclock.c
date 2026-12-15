@@ -258,6 +258,11 @@ static int g_render_style = -1;
 
 static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
+static int g_prev_sair_active = 0;
+static uint64_t g_voice_end_ms = 0;
+
+/* 语音会话结束后短暂显示原厂界面，再自动回到时钟，避免 launcher 空白页黑屏 */
+#define VOICE_END_CLOCK_DELAY_MS 2000
 
 /* 配置热重载 */
 static time_t g_cfg_mtime = 0;
@@ -463,8 +468,12 @@ static int read_sair_state(int *idle)
     char *e = strchr(p, '"');
     if (!e) return 0;
     size_t len = (size_t)(e - p);
-    if (len == 4 && strncasecmp(p, "Idle", 4) == 0) *idle = 1;
-    else *idle = 0;
+    if ((len == 4 && strncasecmp(p, "Idle", 4) == 0) ||
+        (len == 8 && strncasecmp(p, "Starting", 8) == 0) ||
+        (len == 10 && strncasecmp(p, "Activating", 10) == 0))
+        *idle = 1;   /* 初始化/激活阶段不算语音会话, 避免热更新时误唤醒亮屏 */
+    else
+        *idle = 0;
     return 1;
 }
 
@@ -641,6 +650,20 @@ static int fb_open(void)
 static void fb_select_page(int idx)
 {
     g_page = (uint16_t *)((uint8_t *)g_fb + (size_t)(idx & 1) * PAGE_BYTES);
+}
+
+/* 显式把可见页切回 page0：原厂 launcher 会在空闲/休眠时把 pan 切到黑页(page1)，
+ * 只恢复帧缓冲或只开背光仍会看到黑屏。 */
+static void fb_show_page0(void)
+{
+    int fd = open(FB_PAN_PATH, O_WRONLY);
+    if (fd < 0) {
+        log_msg("open %s failed: %s", FB_PAN_PATH, strerror(errno));
+        return;
+    }
+    if (write(fd, "0,0", 3) != 3)
+        log_msg("write %s failed: %s", FB_PAN_PATH, strerror(errno));
+    close(fd);
 }
 
 /* 在 800x480 横屏坐标绘制 alpha 蒙版到可见页 (旋转 90° 原生布局) */
@@ -2149,6 +2172,7 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
     if (g_fb) {
         memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
     }
+    fb_show_page0();
     g_home_down = 0;
     g_home_long_release = 0;
     if (g_launcher_pid > 0) {
@@ -2172,6 +2196,7 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
 
 static void wake_from_screen_off(const char *reason)
 {
+    fb_show_page0();
     set_backlight_on();
     grab_inputs(0);
     int dummy;
@@ -2735,15 +2760,22 @@ int main(int argc, char **argv)
             g_prev_sair_poll_ms = now;
             int idle = 0;
             if (read_sair_state(&idle)) {
+                int active = !idle;
+                if (g_prev_sair_active && !active)
+                    g_voice_end_ms = now;      /* 语音会话结束, 稍后自动回时钟 */
+                else if (active)
+                    g_voice_end_ms = 0;
+                g_prev_sair_active = active;
                 g_sair_idle = idle;
             } else {
-                g_sair_idle = 0; /* 状态未知时视为活跃, 不进入时钟 */
+                /* 状态文件暂缺(启动前/热更新删除瞬间)保持上一次状态, 避免误唤醒/误回时钟 */
             }
         }
         int sair_active = !g_sair_idle;
 
         if (g_state == ST_NORMAL) {
             if (input_event || sair_active) g_last_activity_ms = now;
+            if (input_event) g_voice_end_ms = 0;
             if (g_sim_wake) g_sim_wake = 0;
 
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
@@ -2777,10 +2809,15 @@ int main(int argc, char **argv)
                     }
                     g_last_activity_ms = now;
                 }
-                /* 无操作达到 IDLE_SEC 自动进入; 背光即使被其它进程关闭也接管点亮 */
-                if (now - g_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
-                    int r = enter_clock("idle");
+                /* 语音结束优先回到时钟(默认 2s 后), 其余无操作达到 IDLE_SEC 自动进入;
+                 * 背光即使被其它进程关闭也接管点亮 */
+                int voice_end_due = (g_voice_end_ms != 0 &&
+                    now - g_voice_end_ms >= (uint64_t)VOICE_END_CLOCK_DELAY_MS);
+                if (voice_end_due ||
+                    now - g_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
+                    int r = enter_clock(voice_end_due ? "voice-end" : "idle");
                     if (r == 0) {
+                        g_voice_end_ms = 0;
                         continue;
                     }
                     if (r == -2) {
@@ -2789,6 +2826,7 @@ int main(int argc, char **argv)
                     }
                     log_msg("enter clock failed (%d), reset idle timer", r);
                     g_last_activity_ms = now;
+                    g_voice_end_ms = 0;
                 }
             } else {
                 /* sair 活跃或时钟功能关闭时, 丢弃长按/预览标记 */
@@ -2809,6 +2847,7 @@ int main(int argc, char **argv)
             if (input_event || sair_active || g_sim_wake) {
                 const char *why = input_event ? "input" : (sair_active ? "voice" : "signal");
                 g_sim_wake = 0;
+                g_voice_end_ms = 0;
                 leave_clock(0, 0, why);
                 load_config();
                 continue;
@@ -2853,6 +2892,7 @@ int main(int argc, char **argv)
             if (input_event || sair_active || g_sim_wake) {
                 const char *why = input_event ? "input" : (sair_active ? "voice" : "signal");
                 g_sim_wake = 0;
+                g_voice_end_ms = 0;
                 wake_from_screen_off(why);
                 load_config();
                 continue;

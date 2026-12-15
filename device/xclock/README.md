@@ -128,10 +128,11 @@ rm -rf /var/upgrade/clock
 ## 实现方式与安全设计
 
 - 只写 `/sys/class/backlight/owl_backlight/{bl_power,brightness}` 和 `/dev/fb0`，不改任何只读系统分区或原厂库
-- 进入时钟前保存完整的双缓冲帧缓冲（两页），时钟同时绘制到两页，退出或息屏前整体原样写回
+- 进入时钟前保存完整的双缓冲帧缓冲（两页），时钟同时绘制到两页，退出或息屏前整体原样写回；退出/唤醒时显式把 `fb0/pan` 切回 page0，避免原厂 launcher 停在黑页导致“背光已开但屏幕全黑”
 - 显示时钟期间短暂 `SIGSTOP` 原厂 `launcher`，进入息屏前立即 `SIGCONT` 恢复；进入前和显示中会检查 `app_running_list` 中 launcher 的软件看门狗余量，余量不足会提前退出，最长暂停 25 秒
 - 时钟/息屏期间用 `EVIOCGRAB` 独占触摸（goodix-ts）与电源键（atc260x_onoff），首次输入只用于退出
-- 通过轮询 `/tmp/sair_status.json` 的 `state` 判断语音唤醒与会话状态
+- 通过轮询 `/tmp/sair_status.json` 的 `state` 判断语音唤醒与会话状态；`Starting/Activating` 不算语音会话，避免热更新/重启误亮屏
+- 语音会话结束（状态回到 `Idle`）后约 2 秒自动回到时钟，不再等满 `IDLE_SEC` 导致原厂 launcher 切黑页期间出现黑屏低亮空档
 - 设备时间显示：默认直接使用系统时间（`UTC_OFFSET=0`），因为本设备 `date` 虽标 UTC 但实际保存的是本地墙钟，与原厂状态栏一致；如需按真 UTC 加偏移可通过 `UTC_OFFSET` 配置（没有修改系统时区）
 - 进程启动后主动关闭从父进程继承的多余 fd，运行期只保留 stdin/stdout/stderr、锁文件、event0/event2、fb0、Web 监听 socket
 - 主题背景由 C 代码程序化绘制（渐变/网格/极光/扫描线等），仅森林背景与字形/图标来自嵌入素材，避免多套背景占用闪存；渲染 page0 后整页复制到 page1
@@ -175,6 +176,7 @@ cd tools
 - 默认配置 `IDLE_SEC=30/CLOCK_SEC=20` 实机复测：30 秒进入时钟，20 秒后 `bl_power=1` 息屏，launcher 全程在息屏前恢复为运行态
 - 通过 `adb push` 覆盖更新二进制并 `md5sum` 校验一致，重启守护进程后 fd 列表干净
 - 修复“时钟不显示”：帧缓冲两页同时绘制（不再依赖 fb pan 判定），退出时两页整体恢复；即使背光被其它进程（如 sair 的会话息屏）关闭，空闲达到 `IDLE_SEC` 后也会接管点亮并进入时钟
+- 修复“息屏语音唤醒有声音但屏幕黑”：唤醒时除恢复背光外，显式写 `fb0/pan=0,0` 让 launcher 正常 UI 页可见；会话结束 2 秒后自动进入时钟，消除等待 `IDLE_SEC` 期间的黑屏低亮空档
 - 长按 HOME 键：注入 `KEY_HOME` 按住 2 秒验证通过，日志出现 `wake from SCREEN_OFF (input)` 后 `enter CLOCK (home-longpress)`；息屏和亮屏空闲状态下均生效
 - 长按 HOME 触发改为“松手时进入时钟”：避免抓取输入时丢失 Key Up，导致原厂 msg_server 误以为 HOME 一直按住而每 5 秒循环触发儿童锁（`MSG_KEYLOCK/MSG_KEYUNLOCK`）
 - 9 款风格（forest/aurora/gradient/neon/pixel/eink/flip/smart/led）各自独立排版，在实机逐一切换并抓取帧缓冲验证显示正常；`smart` 为顶部描边胶囊 + 青蓝紫水平渐变数字，`led` 为大号双排 LED 点阵 + 底部描边胶囊；Web `:8090` 风格中心与 Panel 代理接口测试通过（列表/切换/立即显示）；`gradient` 数字用逐像素绿→青渐变填充，`neon` 用粉→紫→青三段渐变 + 粉青辉光；`pixel` 仅时间用上下双排 5×7 点阵字模 + LED 灯珠绘制，日期为单排小号像素数字 + 英文星期；`eink` 为暖灰纸纹底 + 墨黑数字；`flip` 为翻页卡片 + 底部彩色日期胶囊

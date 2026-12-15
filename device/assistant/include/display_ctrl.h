@@ -32,6 +32,10 @@ void display_ctrl_reload_config(void);
  *  日常刷新源是触摸/按键，音频输出不刷新计时） */
 void display_ctrl_note_activity(void);
 
+/** 语音会话/播报唤醒显示：若为自动息屏则恢复背光并刷新 idle 计时；
+ *  手动息屏(manual_off)保持不动，避免覆盖用户显式息屏意图 */
+void display_ctrl_wake_display(const char *reason);
+
 /** 会话生命周期：进入对话会话=1，回到 Idle=0（Idle 时若黑屏则恢复亮屏） */
 void display_ctrl_set_session(int active);
 

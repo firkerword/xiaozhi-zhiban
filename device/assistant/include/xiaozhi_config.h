@@ -56,6 +56,7 @@
 #define SUBTITLE_TYPE_NONE       0
 #define SUBTITLE_TYPE_ASR        1
 #define SUBTITLE_TYPE_TTS        2
+#define SUBTITLE_TYPE_STATUS     3
 #define SUBTITLE_MAX_LEN         512
 
 #define MIC_SERVICE_SOCKET       "/tmp/service/mqtt_custom_server"

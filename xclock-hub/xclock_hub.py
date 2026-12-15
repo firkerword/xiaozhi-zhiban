@@ -991,7 +991,7 @@ MCP_TOOLS = [
     },
     {
         "name": "clock_set_style",
-        "description": "切换待机时钟显示风格。style 可以是英文ID(forest/aurora/gradient/neon/pixel/eink/flip/smart/led/dash)或中文名称(如 霓虹渐变/天气家居)。Set clock watch face style.",
+        "description": "切换待机时钟显示风格。style 可以是英文ID(forest/aurora/gradient/neon/pixel/eink/flip/smart/led)或中文名称(如 极光幻境/霓虹渐变/翻页时钟)。Set clock watch face style.",
         "inputSchema": {
             "type": "object",
             "properties": {"style": {"type": "string", "description": "风格ID或中文名"}},
@@ -1063,7 +1063,7 @@ STYLE_CN_ALIAS = {
     "森系绿植": "forest", "极光幻境": "aurora", "渐变圆体": "gradient",
     "霓虹渐变": "neon", "像素点阵": "pixel", "墨水屏": "eink",
     "翻页时钟": "flip", "渐变手表": "smart", "LED 表盘": "led",
-    "LED表盘": "led", "天气家居": "dash", "天气": "dash", "智能家居": "dash",
+    "LED表盘": "led",
 }
 
 

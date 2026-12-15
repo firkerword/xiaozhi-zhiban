@@ -211,6 +211,23 @@ static void sair_subtitle_clear(void)
     g_last_end_evt_ms = g_last_bcast_ms;
 }
 
+/** 状态提示字幕：小智正在聆听/正在回答等（不参与打字机与自动隐藏，下一条字幕或清屏覆盖） */
+static void subtitle_show_status(const char *text)
+{
+    if (!text || !text[0]) return;
+    pthread_mutex_lock(&g_subtitle_mutex);
+    g_subtitle.type = SUBTITLE_TYPE_STATUS;
+    strncpy(g_subtitle.content, text, SUBTITLE_MAX_LEN - 1);
+    g_subtitle.content[SUBTITLE_MAX_LEN - 1] = '\0';
+    g_type_done = 1;
+    g_type_chars = 0;
+    g_type_shown = 0;
+    g_subtitle_hide_ms = 0;
+    pthread_mutex_unlock(&g_subtitle_mutex);
+    sair_subtitle_push(text);
+    PLOG_I("SUB", "状态字幕: %s", text);
+}
+
 static void subtitle_set(int type, const char *text)
 {
     pthread_mutex_lock(&g_subtitle_mutex);
@@ -721,8 +738,8 @@ static void re_register_signals(void)
 {
     struct sigaction sa_cur;
     sigaction(SIGUSR1, NULL, &sa_cur);
-    PLOG_I("INIT", "applib_init 后 SIGUSR1: handler=%p flags=0x%x",
-           (void *)sa_cur.sa_handler, sa_cur.sa_flags);
+    PLOG_I("INIT", "applib_init 后 SIGUSR1: handler=%p flags=0x%lx",
+           (void *)sa_cur.sa_handler, (unsigned long)sa_cur.sa_flags);
 
     if (sa_cur.sa_flags & SA_RESTART)
     {
@@ -735,8 +752,8 @@ static void re_register_signals(void)
     sa.sa_handler = sigusr1_handler;
     sa.sa_flags = 0;
     sigaction(SIGUSR1, &sa, &g_old_sigusr1_sa);
-    PLOG_I("INIT", "SIGUSR1 已重新注册 (无SA_RESTART), 旧处理器=%p flags=0x%x",
-           (void *)g_old_sigusr1_sa.sa_handler, g_old_sigusr1_sa.sa_flags);
+    PLOG_I("INIT", "SIGUSR1 已重新注册 (无SA_RESTART), 旧处理器=%p flags=0x%lx",
+           (void *)g_old_sigusr1_sa.sa_handler, (unsigned long)g_old_sigusr1_sa.sa_flags);
 
     memset(&sa, 0, sizeof(sa));
     sigemptyset(&sa.sa_mask);
@@ -946,7 +963,7 @@ static void on_wakeup_event(int wakeup_type, void *user_data)
     /* 唤醒冷却期内忽略，防止连续误唤醒 */
     if (now - app->last_wakeup_ms < g_app.wakeup_cooldown_ms)
     {
-        PLOG_D("WAKEUP", "唤醒冷却中, 忽略 (已过=%llums)", (unsigned long)(now - app->last_wakeup_ms));
+        PLOG_D("WAKEUP", "唤醒冷却中, 忽略 (已过=%llums)", (unsigned long long)(now - app->last_wakeup_ms));
         return;
     }
 
@@ -2064,6 +2081,7 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
     case kStateConnecting:
         PLOG_I("STATE", "Connecting: 建立云端连接");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
+        display_ctrl_wake_display("voice-wake");
         /* 连接时暂停唤醒词检测 */
         if (app->wakeup.started)
         {
@@ -2094,6 +2112,7 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
                (unsigned long long)(get_time_ms() - app->session_start_ms));
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         display_ctrl_set_session(1);          /* 会话域息屏管理开始计时 */
+        subtitle_show_status("小智正在聆听");
         if (protocol_handler_is_connected(&app->proto))
         {
             if (app->listening_mode == LISTENING_MODE_REALTIME && from == kStateSpeaking)
@@ -2136,6 +2155,8 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         PLOG_I("STATE", "Speaking: 播放TTS语音 (模式=%s)",
                app->listening_mode == LISTENING_MODE_REALTIME ? "realtime" : "autostop");
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
+        display_ctrl_wake_display("speaking");
+        subtitle_show_status("小智正在回答");
         if (app->listening_mode == LISTENING_MODE_REALTIME)
         {
             if (app->recorder_initialized && !audio_recorder_module_is_sending(&app->recorder_mod))

@@ -78,23 +78,14 @@ if [ "$count" -ge "$MAX_CRASHES" ]; then
         rm -f "$SAIR_BACKUP"
     fi
 
-    if [ -f "$XWEBD_BIN" ]; then
-        log_msg "Removing $XWEBD_BIN"
-        rm -f "$XWEBD_BIN"
-    fi
-
     rm -f /var/upgrade/sair 2>/dev/null
     log_msg "Removed custom sair, Manager will fall back to /usr/bin/sair via PATH"
 
     rm -f /var/upgrade/xwebd_old /var/upgrade/xwebd_new 2>/dev/null
     rm -f /var/upgrade/sair_old /var/upgrade/sair_new 2>/dev/null
-    rm -f /var/upgrade/xwebd_persist.conf 2>/dev/null
-    rm -f /var/upgrade/sair_boot.log /var/upgrade/xiaozhi.log 2>/dev/null
-    rm -rf /dev/shm/sair* /dev/shm/xwebd* 2>/dev/null
-
-    printf '#!/bin/sh\nbusybox telnetd -p 23 -l /bin/sh\nif [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi\n/var/upgrade/boot_watchdog.sh\n' > /var/upgrade/test.sh
-    chmod 755 /var/upgrade/test.sh
-    log_msg "test.sh reset to safe minimal version"
+    rm -f /var/upgrade/sair_boot.log 2>/dev/null
+    rm -rf /dev/shm/sair* 2>/dev/null
+    log_msg "Kept xwebd/xwebd_persist.conf/test.sh/xclock autostart and diagnostics log"
 
     echo "triggered" > "$MARKER"
 

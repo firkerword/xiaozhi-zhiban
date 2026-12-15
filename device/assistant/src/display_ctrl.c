@@ -175,6 +175,13 @@ void display_ctrl_note_activity(void)
     g_dc.last_activity_ms = now_ms();
 }
 
+void display_ctrl_wake_display(const char *reason)
+{
+    g_dc.last_activity_ms = now_ms();
+    if (g_dc.screen_off && !g_dc.manual_off)
+        screen_on_restore(reason ? reason : "voice");
+}
+
 void display_ctrl_set_session(int active)
 {
     g_dc.session_active = active;
