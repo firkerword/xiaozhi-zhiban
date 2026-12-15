@@ -1520,7 +1520,23 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
         parsed = urlparse(self.path)
         path = parsed.path
         if path == "/" or path == "/index.html":
-            self._send_file(os.path.join(STATIC_DIR, "index.html"), "text/html; charset=utf-8")
+            try:
+                with open(os.path.join(STATIC_DIR, "index.html"), "r", encoding="utf-8") as f:
+                    html = f.read()
+                api = get_xwebd_api()
+                host = getattr(api, "host", "") if api else ""
+                html = html.replace("__DEVICE_HOST__", host or "")
+                body = html.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            except (ConnectionAbortedError, BrokenPipeError, OSError):
+                pass
+            except Exception as e:
+                logger.error("index.html 发送失败: %s", e)
+                self.send_error(500)
         elif path == "/style.css":
             self._send_file(os.path.join(STATIC_DIR, "style.css"), "text/css; charset=utf-8")
         elif path == "/app.js":

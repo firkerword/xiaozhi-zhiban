@@ -4,7 +4,31 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>小智 · 智伴</title>
-<link rel="stylesheet" href="/style.css?v=35">
+<script>
+(function(){
+  var p = location.pathname || '/';
+  if (p.slice(-11) === '/index.html') p = p.slice(0, -10);
+  if (p.charAt(p.length - 1) !== '/') p += '/';
+  window.__APP_BASE = p;
+  function rw(u){ return (typeof u === 'string' && u.charAt(0) === '/' && u.charAt(1) !== '/') ? p + u.slice(1) : u; }
+  var of = window.fetch;
+  if (of) {
+    window.fetch = function(input, init){
+      if (typeof input === 'string') input = rw(input);
+      return of.call(window, input, init);
+    };
+  }
+  var OES = window.EventSource;
+  if (OES) {
+    function ES(url, cfg){ return new OES(rw(url), cfg); }
+    ES.prototype = OES.prototype;
+    window.EventSource = ES;
+  }
+  var ow = window.open;
+  if (ow) window.open = function(u){ return ow.call(window, rw(u)); };
+})();
+</script>
+<link rel="stylesheet" href="style.css?v=35">
 </head>
 <body>
 <canvas id="particles"></canvas>
@@ -154,7 +178,7 @@
             <div class="card-header"><h2>设备状态</h2></div>
             <div class="connect-bar" style="margin-bottom:14px">
               <span id="connStatus" class="status-pill offline"><span class="status-dot offline"></span>离线</span>
-              <input type="text" id="deviceHost" class="input-host" value="" placeholder="设备IP / localhost">
+              <input type="text" id="deviceHost" class="input-host" value="__DEVICE_HOST__" placeholder="设备IP / localhost">
               <button id="btnConnect" class="btn btn-primary" onclick="connectDevice()">连接</button>
             </div>
             <div class="stat-grid">
@@ -685,6 +709,9 @@
   </div>
 </div>
 
-<script src="/app.js?v=53"></script>
+<script src="app.js?v=53"></script>
+<script>
+if (window.S) { S.mode = 'wireless'; }
+</script>
 </body>
 </html>

@@ -1,0 +1,25 @@
+name: "小智控制面板 Panel"
+version: "1.0.0"
+slug: "xiaozhi_panel"
+description: "小智智伴控制面板（无线模式，经设备 xwebd 管理：设备状态/配置/文件/日志/插件/待机时钟等）"
+url: "https://github.com/firkerword/xiaozhi-zhiban"
+arch:
+  - aarch64
+  - amd64
+  - armv7
+  - armhf
+  - i386
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 3000
+panel_icon: mdi:robot
+panel_title: "小智面板"
+options:
+  device_host: "192.168.1.143"
+  xwebd_port: 8080
+schema:
+  device_host: str
+  xwebd_port: port
+backup: cold

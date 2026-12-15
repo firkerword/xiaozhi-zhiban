@@ -1285,7 +1285,7 @@ async function refreshClockStyles() {
     CLOCK_STYLES.forEach(function(s) {
         var card = document.createElement('div');
         card.className = 'clock-style-card' + (s.id === d.current ? ' active' : '');
-        card.innerHTML = '<img src="/clock-previews/' + encodeURIComponent(s.id) + '.png" alt="' + escapeHtml(s.name) + '" loading="lazy">' +
+        card.innerHTML = '<img src="' + (window.__APP_BASE || '/') + 'clock-previews/' + encodeURIComponent(s.id) + '.png" alt="' + escapeHtml(s.name) + '" loading="lazy">' +
             '<div class="clock-style-name">' + escapeHtml(s.name) + '<span>' + (s.id === d.current ? '使用中' : '点击切换') + '</span></div>';
         card.onclick = function(){ applyClockStyle(s.id, s.name); };
         grid.appendChild(card);
