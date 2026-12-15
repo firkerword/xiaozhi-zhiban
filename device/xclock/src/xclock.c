@@ -228,11 +228,11 @@ static void load_config(void)
     g_cfg.enabled = 1;
     g_cfg.idle_sec = 30;
     g_cfg.clock_sec = 20;
-    g_cfg.utc_offset = 8;
+    g_cfg.utc_offset = 0; /* 设备系统时间本身是本地墙钟; 若系统时间为真 UTC 再配置偏移 */
     g_cfg.home_longpress_ms = 1500;
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {
-        log_msg("config %s not found, using defaults (enabled=1 idle=30 clock=20 tz=+8 home_long=1500)", g_cfg_path);
+        log_msg("config %s not found, using defaults (enabled=1 idle=30 clock=20 utc_offset=0 home_long=1500)", g_cfg_path);
         return;
     }
     char line[256];

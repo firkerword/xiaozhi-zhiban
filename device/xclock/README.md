@@ -12,7 +12,7 @@
 - 触摸、按键、语音唤醒后立即退出时钟/息屏，恢复到原厂界面
 - 首次唤醒输入由时钟独占，不会误触底层界面
 - 双缓冲两页帧缓冲同时绘制/整体恢复，不依赖 fb pan 可见页判定；背光被其它进程关闭时进入时钟也会接管点亮
-- 时间按 `UTC_OFFSET`（默认 `8`，即北京时间）换算；设备无电池 RTC，开机需联网对时
+- 时间按 `UTC_OFFSET` 偏移（默认 `0`，直接使用设备系统时间，与原厂状态栏一致；仅当设备系统时间为真 UTC 且需要北京时间时才设为 `8`）；设备无电池 RTC，开机需联网对时
 
 ## 目录结构
 
@@ -68,7 +68,7 @@ adb shell "(cd /var/upgrade/clock && ./xclock -d </dev/null >> clock.log 2>&1 &)
 ENABLE=1
 IDLE_SEC=30      # 无操作多少秒后进入时钟
 CLOCK_SEC=20     # 时钟显示多少秒后息屏（安全上限 25）
-UTC_OFFSET=8     # 北京时间 UTC+8
+UTC_OFFSET=0     # 设备系统时间已是本地时间填 0；系统时间为真 UTC 需北京时间填 8
 HOME_LONGPRESS_MS=1500  # 长按 HOME 唤出时钟（300-5000ms）
 ```
 
@@ -97,7 +97,7 @@ rm -rf /var/upgrade/clock
 - 显示时钟期间短暂 `SIGSTOP` 原厂 `launcher`，进入息屏前立即 `SIGCONT` 恢复；进入前和显示中会检查 `app_running_list` 中 launcher 的软件看门狗余量，余量不足会提前退出，最长暂停 25 秒
 - 时钟/息屏期间用 `EVIOCGRAB` 独占触摸（goodix-ts）与电源键（atc260x_onoff），首次输入只用于退出
 - 通过轮询 `/tmp/sair_status.json` 的 `state` 判断语音唤醒与会话状态
-- 设备时间显示：按 `UTC 时间 + UTC_OFFSET` 换算（没有修改系统时区）
+- 设备时间显示：默认直接使用系统时间（`UTC_OFFSET=0`），因为本设备 `date` 虽标 UTC 但实际保存的是本地墙钟，与原厂状态栏一致；如需按真 UTC 加偏移可通过 `UTC_OFFSET` 配置（没有修改系统时区）
 - 进程启动后主动关闭从父进程继承的多余 fd，运行期只保留 stdin/stdout/stderr、锁文件、event0/event2、fb0
 
 ## 重新编译
