@@ -886,9 +886,10 @@ static void draw_style_foreground(int style)
 {
     if (style == STYLE_MINIMAL) {
         uint16_t gold = RGB565(212, 175, 55);
-        draw_hline_blend(330, TIME_CX - 128, TIME_CX + 128, gold, 130);
-        blend_ls_px(TIME_CX - 134, 330, gold, 200);
-        blend_ls_px(TIME_CX + 134, 330, gold, 200);
+        int cx = 400;
+        draw_hline_blend(330, cx - 128, cx + 128, gold, 130);
+        blend_ls_px(cx - 134, 330, gold, 200);
+        blend_ls_px(cx + 134, 330, gold, 200);
         draw_hline_blend(30, 28, 58, gold, 90);
         draw_vline_blend(28, 30, 60, gold, 90);
         draw_hline_blend(30, LS_W - 59, LS_W - 29, gold, 90);
@@ -897,12 +898,22 @@ static void draw_style_foreground(int style)
         draw_vline_blend(28, LS_H - 61, LS_H - 31, gold, 70);
         draw_hline_blend(LS_H - 31, LS_W - 59, LS_W - 29, gold, 70);
         draw_vline_blend(LS_W - 29, LS_H - 61, LS_H - 31, gold, 70);
+    } else if (style == STYLE_NEON) {
+        /* 左对齐日期旁的霓虹装饰竖条 */
+        uint16_t magenta = RGB565(255, 90, 220);
+        uint16_t cyan = RGB565(0, 220, 240);
+        draw_vline_blend(48, 338, 380, magenta, 190);
+        draw_vline_blend(52, 346, 372, cyan, 120);
+        draw_hline_blend(336, 48, 66, magenta, 170);
+        draw_hline_blend(382, 48, 66, cyan, 140);
     } else if (style == STYLE_RETRO) {
         uint16_t amber = RGB565(255, 176, 0);
         draw_hline_blend(26, 26, 60, amber, 110);
         draw_vline_blend(26, 26, 60, amber, 110);
         draw_hline_blend(26, LS_W - 61, LS_W - 27, amber, 110);
         draw_vline_blend(LS_W - 27, 26, 60, amber, 110);
+        draw_hline_blend(326, 466, 758, amber, 90);
+        draw_hline_blend(392, 466, 758, amber, 70);
         /* CRT 扫描线: 每 3 行压暗 */
         for (int y = 0; y < LS_H; y += 3)
             for (int x = 0; x < LS_W; x++)
@@ -922,11 +933,111 @@ static void draw_glow_ring(const glyph_t *g, int x, int y, uint16_t col, int sca
     }
 }
 
+static void draw_status_wifi(const clock_theme_t *th, int cx, int top, int wifi)
+{
+    if (wifi)
+        blend_mask(g_assets + ASSET_WIFI_ON_OFF, WIFI_ON_W, WIFI_ON_H,
+                   cx - WIFI_ON_W / 2, top, th->col_icon, 242);
+    else
+        blend_mask(g_assets + ASSET_WIFI_OFF_OFF, WIFI_OFF_W, WIFI_OFF_H,
+                   cx - WIFI_OFF_W / 2, top, th->col_icon, 216);
+}
+
+static void draw_status_battery(const clock_theme_t *th, int cx, int top, int pct, int charging)
+{
+    int battX = cx - (BATT_W - 10) / 2;
+    blend_mask(g_assets + ASSET_BATT_OUT_OFF, BATT_W, BATT_H, battX, top, th->col_icon, 242);
+
+    int fminx = batt_fill_minx();
+    int fmaxx = batt_fill_maxx();
+    if (fmaxx >= fminx) {
+        int fillW = fmaxx - fminx + 1;
+        int clipW = (fillW * pct + 50) / 100;
+        int maxCol = fminx + clipW;
+        const uint8_t *fm = g_assets + ASSET_BATT_FILL_OFF;
+        uint8_t clipped[BATT_W * BATT_H];
+        memset(clipped, 0, sizeof(clipped));
+        for (int y = 0; y < BATT_H; y++)
+            for (int x = fminx; x < maxCol && x < BATT_W; x++)
+                clipped[y * BATT_W + x] = fm[y * BATT_W + x];
+        blend_mask(clipped, BATT_W, BATT_H, battX, top,
+                   charging ? th->col_charge : th->col_fill, 242);
+    }
+    if (charging) {
+        int bx = battX + (BATT_W - 8 - BOLT_W) / 2;
+        int by = top + (BATT_H - BOLT_H) / 2;
+        blend_mask(g_assets + ASSET_BOLT_OFF, BOLT_W, BOLT_H, bx, by, th->col_bolt, 230);
+    }
+}
+
+static void draw_status_pct(const clock_theme_t *th, int cx, int cy, int pct)
+{
+    char pctStr[16];
+    snprintf(pctStr, sizeof(pctStr), "%d%%", pct);
+    int pfont = th->pct_font;
+    int pw = 0, pcnt = 0;
+    for (int i = 0; pctStr[i]; i++) {
+        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
+        if (g) { pw += g->adv + 1; pcnt++; }
+    }
+    if (pcnt > 0) pw -= 1;
+    int pyMin = 9999, pyMax = -9999;
+    for (int i = 0; pctStr[i]; i++) {
+        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
+        if (g && g->h > 0) {
+            if (g->yoff < pyMin) pyMin = g->yoff;
+            if (g->yoff + g->h > pyMax) pyMax = g->yoff + g->h;
+        }
+    }
+    int pctTop = cy - (pyMin + pyMax) / 2;
+    int px = cx - pw / 2;
+    for (int i = 0; pctStr[i]; i++) {
+        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
+        if (g) {
+            draw_glyph_char(g, px + g->xoff, pctTop + g->yoff, th->col_pct, 242);
+            px += g->adv + 1;
+        }
+    }
+}
+
 static void render_clock_page(void)
 {
     if (!g_page) return;
     const clock_theme_t *th = &g_themes[g_cfg.style];
-    draw_style_background(g_cfg.style);
+    int style = (int)g_cfg.style;
+    draw_style_background(style);
+
+    /* 每个风格独立的布局参数 */
+    int time_align = 0, time_anchor = TIME_CX, time_cy = TIME_CENTER_Y; /* 0=center 1=left 2=right */
+    int date_align = 0, date_anchor = TIME_CX, date_cy = DATE_CENTER_Y;
+    int date_gap = DATE_GAP;
+    switch (style) {
+    case STYLE_NEON:
+        /* 左对齐 HUD 布局：大字靠左, 状态模块收进右上角 */
+        time_align = 1; time_anchor = 58; time_cy = 228;
+        date_align = 1; date_anchor = 64; date_cy = 360; date_gap = 2;
+        break;
+    case STYLE_AURORA:
+        /* 居中宽阔布局：日期置于上方, 状态图标分居顶部两角 */
+        time_align = 0; time_anchor = 400; time_cy = 282;
+        date_align = 0; date_anchor = 400; date_cy = 152; date_gap = 2;
+        break;
+    case STYLE_MINIMAL:
+        /* 极简居中：大留白 + 顶部两角状态 + 宽字距日期 */
+        time_align = 0; time_anchor = 400; time_cy = 212;
+        date_align = 0; date_anchor = 400; date_cy = 380; date_gap = 4;
+        break;
+    case STYLE_RETRO:
+        /* 复古终端：状态列在左, 大字与日期右对齐 */
+        time_align = 2; time_anchor = 756; time_cy = 228;
+        date_align = 2; date_anchor = 756; date_cy = 360; date_gap = 2;
+        break;
+    case STYLE_FOREST:
+    default:
+        time_align = 0; time_anchor = TIME_CX; time_cy = TIME_CENTER_Y;
+        date_align = 0; date_anchor = TIME_CX; date_cy = DATE_CENTER_Y; date_gap = DATE_GAP;
+        break;
+    }
 
     /* 当前时间 (按配置时区偏移换算) */
     time_t now = time(NULL);
@@ -949,7 +1060,10 @@ static void render_clock_page(void)
     int cell = digitW + TIME_DIGIT_GAP;
     int colonCell = colonW + TIME_COLON_GAP * 2;
     int totalW = 4 * cell + colonCell - TIME_DIGIT_GAP;
-    int xStart = TIME_CX - totalW / 2;
+    int xStart;
+    if (time_align == 1) xStart = time_anchor;
+    else if (time_align == 2) xStart = time_anchor - totalW;
+    else xStart = time_anchor - totalW / 2;
 
     int tyMin = 9999, tyMax = -9999;
     for (int c = '0'; c <= '9'; c++) {
@@ -959,7 +1073,7 @@ static void render_clock_page(void)
             if (g->yoff + g->h > tyMax) tyMax = g->yoff + g->h;
         }
     }
-    int lineTop = TIME_CENTER_Y - (tyMin + tyMax) / 2;
+    int lineTop = time_cy - (tyMin + tyMax) / 2;
 
     char hm[8];
     snprintf(hm, sizeof(hm), "%02d:%02d", hour, minute);
@@ -1004,11 +1118,14 @@ static void render_clock_page(void)
             }
         }
         const glyph_t *g = find_glyph(dfont, cp);
-        if (g) { dateW += g->adv + DATE_GAP; count++; }
+        if (g) { dateW += g->adv + date_gap; count++; }
         i += step;
     }
-    if (count > 0) dateW -= DATE_GAP;
-    int dx = TIME_CX - dateW / 2;
+    if (count > 0) dateW -= date_gap;
+    int dx;
+    if (date_align == 1) dx = date_anchor;
+    else if (date_align == 2) dx = date_anchor - dateW;
+    else dx = date_anchor - dateW / 2;
     int dyMin = 9999, dyMax = -9999;
     for (int i = 0; dateStr[i]; ) {
         int cp = (unsigned char)dateStr[i];
@@ -1028,7 +1145,7 @@ static void render_clock_page(void)
         }
         i += step;
     }
-    int dateTop = DATE_CENTER_Y - (dyMin + dyMax) / 2;
+    int dateTop = date_cy - (dyMin + dyMax) / 2;
     for (int i = 0; dateStr[i]; ) {
         int cp = (unsigned char)dateStr[i];
         int step = 1;
@@ -1043,77 +1160,45 @@ static void render_clock_page(void)
         const glyph_t *g = find_glyph(dfont, cp);
         if (g) {
             draw_glyph_char(g, dx + g->xoff, dateTop + g->yoff, th->col_date, 242);
-            dx += g->adv + DATE_GAP;
+            dx += g->adv + date_gap;
         }
         i += step;
     }
 
-    /* --- 右侧状态: WiFi / 电池 / 百分比 --- */
+    /* --- 状态图标：按风格独立排版 --- */
     int charging = 0;
     int pct = read_battery_pct(&charging);
     int wifi = read_wifi_connected();
-
-    if (wifi)
-        blend_mask(g_assets + ASSET_WIFI_ON_OFF, WIFI_ON_W, WIFI_ON_H,
-                   STATUS_RX - WIFI_ON_W / 2, WIFI_Y, th->col_icon, 242);
-    else
-        blend_mask(g_assets + ASSET_WIFI_OFF_OFF, WIFI_OFF_W, WIFI_OFF_H,
-                   STATUS_RX - WIFI_OFF_W / 2, WIFI_Y, th->col_icon, 216);
-
-    int battX = STATUS_RX - (BATT_W - 10) / 2;
-    blend_mask(g_assets + ASSET_BATT_OUT_OFF, BATT_W, BATT_H, battX, BATT_Y, th->col_icon, 242);
-
-    /* 电量填充: 仅绘制到百分比列 */
-    int fminx = batt_fill_minx();
-    int fmaxx = batt_fill_maxx();
-    if (fmaxx >= fminx) {
-        int fillW = fmaxx - fminx + 1;
-        int clipW = (fillW * pct + 50) / 100;
-        int maxCol = fminx + clipW;
-        const uint8_t *fm = g_assets + ASSET_BATT_FILL_OFF;
-        /* 逐列裁切蒙版到临时缓冲 (BATT_W*BATT_H 很小) */
-        uint8_t clipped[BATT_W * BATT_H];
-        memset(clipped, 0, sizeof(clipped));
-        for (int y = 0; y < BATT_H; y++)
-            for (int x = fminx; x < maxCol && x < BATT_W; x++)
-                clipped[y * BATT_W + x] = fm[y * BATT_W + x];
-        blend_mask(clipped, BATT_W, BATT_H, battX, BATT_Y,
-                   charging ? th->col_charge : th->col_fill, 242);
-    }
-    if (charging) {
-        int bx = battX + (BATT_W - 8 - BOLT_W) / 2;
-        int by = BATT_Y + (BATT_H - BOLT_H) / 2;
-        blend_mask(g_assets + ASSET_BOLT_OFF, BOLT_W, BOLT_H, bx, by, th->col_bolt, 230);
+    switch (style) {
+    case STYLE_NEON:   /* 右上角 HUD 竖排 */
+        draw_status_wifi(th, 716, 38, wifi);
+        draw_status_battery(th, 716, 104, pct, charging);
+        draw_status_pct(th, 716, 170, pct);
+        break;
+    case STYLE_AURORA: /* 顶部两角分置 */
+        draw_status_wifi(th, 66, 40, wifi);
+        draw_status_battery(th, 724, 46, pct, charging);
+        draw_status_pct(th, 724, 108, pct);
+        break;
+    case STYLE_MINIMAL: /* 顶部两角分置, 细体 */
+        draw_status_wifi(th, 74, 46, wifi);
+        draw_status_battery(th, 712, 46, pct, charging);
+        draw_status_pct(th, 712, 108, pct);
+        break;
+    case STYLE_RETRO:  /* 左侧竖列 */
+        draw_status_wifi(th, 78, 150, wifi);
+        draw_status_battery(th, 78, 224, pct, charging);
+        draw_status_pct(th, 78, 296, pct);
+        break;
+    case STYLE_FOREST:
+    default:           /* 右侧竖列（原布局） */
+        draw_status_wifi(th, 710, 130, wifi);
+        draw_status_battery(th, 710, 194, pct, charging);
+        draw_status_pct(th, 710, 272, pct);
+        break;
     }
 
-    char pctStr[16];
-    snprintf(pctStr, sizeof(pctStr), "%d%%", pct);
-    int pfont = th->pct_font;
-    int pw = 0, pcnt = 0;
-    for (int i = 0; pctStr[i]; i++) {
-        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
-        if (g) { pw += g->adv + 1; pcnt++; }
-    }
-    if (pcnt > 0) pw -= 1;
-    int pyMin = 9999, pyMax = -9999;
-    for (int i = 0; pctStr[i]; i++) {
-        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
-        if (g && g->h > 0) {
-            if (g->yoff < pyMin) pyMin = g->yoff;
-            if (g->yoff + g->h > pyMax) pyMax = g->yoff + g->h;
-        }
-    }
-    int pctTop = PCT_CENTER_Y - (pyMin + pyMax) / 2;
-    int px = STATUS_RX - pw / 2;
-    for (int i = 0; pctStr[i]; i++) {
-        const glyph_t *g = find_glyph(pfont, (unsigned char)pctStr[i]);
-        if (g) {
-            draw_glyph_char(g, px + g->xoff, pctTop + g->yoff, th->col_pct, 242);
-            px += g->adv + 1;
-        }
-    }
-
-    draw_style_foreground(g_cfg.style);
+    draw_style_foreground(style);
 
     g_render_minute = hour * 60 + minute;
     g_render_date = (month * 100 + mday) * 10 + wday;
