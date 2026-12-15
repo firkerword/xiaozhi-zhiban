@@ -1580,7 +1580,7 @@ static void draw_flip_pills(const clock_theme_t *th, int year, int month, int md
 
 static int style_shows_seconds(int style)
 {
-    return style == STYLE_NEON || style == STYLE_LED || style == STYLE_FLIP;
+    return style == STYLE_NEON || style == STYLE_FLIP;
 }
 
 static void render_clock_page(void)
@@ -1662,17 +1662,6 @@ static void render_clock_page(void)
         int pw = (5 * 5 + 4) * pcell; /* "HH:MM" = 29 列 */
         int top = time_cy - (7 * pcell + band_gap) / 2;
         draw_pixel_string_dual(hm, time_anchor - pw / 2, top, pcell, band_gap, th->col_time, 1);
-        if (style == STYLE_LED) {
-            /* 小号单排像素秒：放在主时间右侧空白处 */
-            char secStr[4];
-            snprintf(secStr, sizeof(secStr), "%02d", second);
-            const int scell = 6;
-            int sw = pixel_string_width(secStr, scell);
-            int sx = time_anchor + pw / 2 + 12;
-            if (sx + sw > 792) sx = 792 - sw;
-            draw_pixel_string(secStr, sx, time_cy - (7 * scell) / 2,
-                              scell, th->col_accent, 0);
-        }
     } else if (style == STYLE_FLIP) {
         draw_flip_clock(hour, minute, second, th);
     } else {
