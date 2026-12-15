@@ -1,7 +1,8 @@
 name: build-and-sync
 
-# push develop 即自动编译固件(assistant+xwebd+插件), 并把 panel 与预编译产物
+# push develop 即自动编译固件(assistant+xwebd+插件), 并把预编译产物
 # 同步到 main —— main 分支完全由 CI 维护, 免除本地双分支管理。
+# 注: 小智控制台 HA 加载项已拆分至独立仓库 firkerword/xiaozhi-console。
 # main 上的 release 提交均为本工作流产出; 版本号自增提交以 [skip ci] 兜底
 # (GITHUB_TOKEN 触发的 push 本就不会触发新 run, 双保险)。
 on:
@@ -87,9 +88,8 @@ jobs:
           path: main-sync
           fetch-depth: 0
 
-      - name: 同步 panel 与编译产物到 main
+      - name: 同步编译产物到 main
         run: |
-          rsync -a --delete panel/ main-sync/panel/
           cp -f device/assistant/build/sair main-sync/device/assistant/prebuilt/sair
           cp -f device/assistant/.version main-sync/device/assistant/.version
           cp -f device/xwebd/build/xwebd main-sync/device/xwebd/prebuilt/xwebd
@@ -105,7 +105,7 @@ jobs:
           cd main-sync
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -A panel device/assistant/.version device/assistant/prebuilt device/xwebd/.version device/xwebd/prebuilt device/xwebd/build/plugins .github
+          git add -A device/assistant/.version device/assistant/prebuilt device/xwebd/.version device/xwebd/prebuilt device/xwebd/build/plugins .github
           if git diff --cached --quiet; then
             echo "main 无变化, 跳过提交"
           else
