@@ -47,6 +47,7 @@ int display_ctrl_is_off(void);
 
 /** MCP 主动亮屏: 息屏态恢复并清手动标志; 已亮返回1 */
 int display_ctrl_manual_on(void);
+int display_ctrl_wake_screen(void);
 
 #ifdef __cplusplus
 }

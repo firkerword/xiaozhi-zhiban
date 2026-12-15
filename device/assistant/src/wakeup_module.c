@@ -143,6 +143,17 @@ static int load_config(void)
     get_config("LOCAL_COMMAND_WORD", g_local_command_word, sizeof(g_local_command_word));
     get_config("LOCAL_COMMAND_THRESH", g_local_command_thresh, sizeof(g_local_command_thresh));
 
+    /* 新增唤醒词：小智 / 小智小智（保留原厂 智伴智伴） */
+    if (strstr(g_main_wake_word, "xiao zhi") == NULL)
+    {
+        size_t used = strlen(g_main_wake_word);
+        if (used + 27 < sizeof(g_main_wake_word))
+            strcat(g_main_wake_word, ",xiao zhi,xiao zhi xiao zhi");
+        used = strlen(g_main_wake_thresh);
+        if (used + 12 < sizeof(g_main_wake_thresh))
+            strcat(g_main_wake_thresh, ",0.32,0.34");
+    }
+
     /* 读取并解析唤醒模型资源路径 */
     ret = get_config("DUILITE_WAKEUP_RES", g_wakeup_res_path, sizeof(g_wakeup_res_path));
     if (ret < 0 || g_wakeup_res_path[0] == '\0')
