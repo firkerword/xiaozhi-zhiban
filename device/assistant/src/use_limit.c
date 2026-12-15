@@ -206,7 +206,7 @@ void use_limit_init(void)
     g_ul.locked = (g_ul.enable && g_ul.limit_sec > 0 && g_ul.spent_sec >= g_ul.limit_sec);
 
     PLOG_I("UL", "init: enable=%d minutes=%ld spent=%ld delay_until=%ld delay_tool=%d "
-           "sched=%d days=0x%x span1='%s' span2='%s'%s",
+           "sched=%d days=0x%x spans='%s'%s",
            g_ul.enable, minutes, g_ul.spent_sec, g_ul.delay_until, g_ul.delay_tool,
            g_ul.sched_enable, g_ul.sched_days, use_limit_get_spans_csv(),
            g_ul.locked ? " [LOCKED]" : "");

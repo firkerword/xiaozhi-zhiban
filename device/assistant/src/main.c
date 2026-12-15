@@ -1734,6 +1734,30 @@ static void proc_sys_msg(void *msg_ptr)
         }
         break;
     }
+    case MSG_SAIR_AWAKE_CMD:
+    {
+        /* libsair_asr 对自定义/命令式唤醒词(major=0)通过广播 0x239 通知，
+         * 不会走 ASR_EVENT_WAKEUP 回调。这里按普通语音唤醒处理，
+         * 让“小智小智/你好小智”等自定义词也能进入正常对话流程。 */
+        uint64_t now = get_time_ms();
+        if (now - g_app.last_wakeup_ms < g_app.wakeup_cooldown_ms)
+        {
+            PLOG_D("IPC", "自定义唤醒 0x239: 冷却中, 忽略");
+        }
+        else
+        {
+            PLOG_I("IPC", "自定义唤醒 0x239: 触发唤醒");
+            g_app.pending_wakeup = 1;
+            g_app.pending_wakeup_type = 0;
+            if (g_app.self_pipe[1] >= 0)
+            {
+                char c = 'W';
+                write(g_app.self_pipe[1], &c, 1);
+            }
+            kill(getpid(), SIGUSR1);
+        }
+        break;
+    }
     case 0x174: /* MSG_POWER_ON_PUSH: WiFi连上后每日动画推送广播(olmedia触发) */
         if (boot_push_disable_enabled())
         {
@@ -1857,10 +1881,12 @@ static void proc_srv_msg(void *req_header_ptr, int *resp_result)
          * 广播后 ~42ms 到达, 正好砸在刚同步建立的 Listening 上, 杀死打断后
          * 的新会话("唤醒打断变退出"). 正常唤醒不受影响(0x3EC 到达时还在
          * Connecting, 收敛块不管 Connecting, 后续 AI_START 清挂起).
-         * 窗口 800ms: 真正的 smart_player 抢占在此窗内到达会被误忽略一次,
-         * 但 smart_player 的仲裁抢占是持续的(每次 status 查询都会发), 下一条
-         * (窗外)即生效; 且音乐被唤醒打断本就是预期行为. */
-        if (g_last_awake_bcast_ms && _now - g_last_awake_bcast_ms < 800)
+         * 窗口 2000ms: 实测系统繁忙时该回环可延迟到 821ms 才到达(AI_STOP+
+         * AI_START 之间夹着主循环轮询时会误杀刚建立的会话), 故放宽到 2s.
+         * 真正的 smart_player 抢占在此窗内到达会被误忽略一次, 但 smart_player
+         * 的仲裁抢占是持续的(每次 status 查询都会发), 下一条(窗外)即生效;
+         * 且音乐被唤醒打断本就是预期行为. */
+        if (g_last_awake_bcast_ms && _now - g_last_awake_bcast_ms < 2000)
         {
             PLOG_I("IPC", "MSG_SAIR_AI_STOP: 唤醒广播回环(%llums), 忽略",
                    (unsigned long long)(_now - g_last_awake_bcast_ms));
