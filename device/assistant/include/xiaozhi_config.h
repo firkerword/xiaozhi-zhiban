@@ -16,7 +16,7 @@
 #define TCP_CONNECT_TIMEOUT_MS        10000
 #define TLS_HANDSHAKE_TIMEOUT_MS      15000
 #define HELLO_TIMEOUT_MS              10000
-#define LISTEN_TIMEOUT_MS             120000
+#define LISTEN_TIMEOUT_MS             15000
 #define SPEAK_TIMEOUT_MS              120000
 #define SESSION_TIMEOUT_MS            300000
 #define CLEANUP_TIMEOUT_MS            5000

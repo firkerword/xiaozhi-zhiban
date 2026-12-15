@@ -22,9 +22,10 @@
 
 #define POLL_INTERVAL_MS 500
 
-/* 平台库：退出/重置原厂系统屏保（launcher 屏保态会停止刷新画面/字幕） */
+/* 平台库：退出/重置/禁止原厂系统屏保（launcher 屏保态会停止刷新画面/字幕） */
 extern int systime_exit_screensaver(void);
 extern int systime_reset_screensaver_timer(void);
+extern int systime_forbid_screensaver(int forbid);
 
 typedef struct {
     pthread_t thread;
@@ -117,6 +118,22 @@ static void screen_on_restore(const char *reason)
     PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
 }
 
+/* 外部进程(原厂屏保等)关了背光时，本模块状态仍为亮屏: 强制恢复 */
+static void screen_force_on_external(const char *reason)
+{
+    if (read_bl_power() != 1)
+        return;
+    int br = g_dc.saved_brightness > 0 ? g_dc.saved_brightness : read_brightness(400);
+    if (br <= 0) br = 400;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", br);
+    write_sysfs(BL_POWER, "0");
+    write_sysfs(BL_BRIGHTNESS, buf);
+    g_dc.saved_brightness = br;
+    g_dc.screen_off = 0;
+    PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
+}
+
 static void *dc_thread_func(void *arg)
 {
     (void)arg;
@@ -155,6 +172,9 @@ void display_ctrl_start(void)
         PLOG_I("DISP", "启动同步: 硬件为息屏态(热更新残留), screen_off=1");
     }
 
+    /* 清理热更新前可能残留的系统屏保禁止标志 */
+    systime_forbid_screensaver(0);
+
     g_dc.running = 1;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -189,6 +209,7 @@ void display_ctrl_wake_display(const char *reason)
         int sr = systime_exit_screensaver();
         if (sr != 0)
             PLOG_D("DISP", "exit_screensaver(%s) ret=%d", reason ? reason : "voice", sr);
+        systime_forbid_screensaver(1);
     }
 }
 
@@ -196,18 +217,30 @@ void display_ctrl_keep_awake(void)
 {
     if (g_dc.manual_off)
         return;
-    int sr = systime_reset_screensaver_timer();
-    if (sr != 0)
-        PLOG_D("DISP", "reset_screensaver ret=%d", sr);
+    if (read_bl_power() == 1)
+    {
+        int sr = systime_exit_screensaver();
+        PLOG_I("DISP", "会话中检测到外部息屏, 退出屏保 ret=%d", sr);
+        screen_force_on_external("session-keep");
+    }
+    systime_forbid_screensaver(1);
+    systime_reset_screensaver_timer();
 }
 
 void display_ctrl_set_session(int active)
 {
     g_dc.session_active = active;
     if (active)
+    {
         g_dc.last_activity_ms = now_ms();
-    else if (g_dc.screen_off && !g_dc.manual_off)
-        screen_on_restore("session-end");
+        systime_forbid_screensaver(1);
+    }
+    else
+    {
+        systime_forbid_screensaver(0);
+        if (g_dc.screen_off && !g_dc.manual_off)
+            screen_on_restore("session-end");
+    }
 }
 
 int display_ctrl_manual_off(void)

@@ -22,6 +22,7 @@
 - 触摸、按键、语音唤醒后立即退出时钟/息屏，恢复到原厂界面
 - 首次唤醒输入由时钟独占，不会误触底层界面
 - 双缓冲两页帧缓冲同时绘制/整体恢复；退出/唤醒时显式把可见页切回 page0；sair 语音唤醒/播报时调用 `systime_exit_screensaver()` 退出原厂 launcher 屏保态，避免“背光亮但画面停在旧帧/无字幕”；背光被其它进程关闭时进入时钟也会接管点亮
+- **语音字幕叠加**：原厂 launcher 桌面场景不处理 0x233 字幕消息，因此对话期间由 sair 把 ASR/TTS 字幕写入 `/tmp/sair_subtitle.txt`，xclock 使用设备自带 `/usr/local/resource/gb2312.ttf`（`src/stb_truetype.h` 软件渲染）在 framebuffer 底部绘制暗色字幕栏；绘制前短暂 `SIGSTOP` launcher 防止覆盖（仅在其看门狗余量充足时，持续不超过 10 秒），字幕消失或会话结束立即 `SIGCONT` 并恢复背景；文本变化时才重绘，字幕宽度自适应字号/截断
 - 时间按 `UTC_OFFSET` 偏移（默认 `0`，直接使用设备系统时间，与原厂状态栏一致；仅当设备系统时间为真 UTC 且需要北京时间时才设为 `8`）；设备无电池 RTC，开机需联网对时
 
 ## 目录结构
@@ -29,7 +30,8 @@
 ```text
 device/xclock/
 ├── src/
-│   ├── xclock.c            # 守护进程源码
+│   ├── xclock.c            # 守护进程源码（含语音字幕叠加）
+│   ├── stb_truetype.h      # 单头文件 TrueType 渲染（字幕用）
 │   └── assets.S            # 嵌入只读素材的汇编桩 (.incbin)
 ├── assets/
 │   ├── assets.h            # 生成的字形表/偏移量头文件（6 套字体）
@@ -182,4 +184,5 @@ cd tools
 - 长按 HOME 键：注入 `KEY_HOME` 按住 2 秒验证通过，日志出现 `wake from SCREEN_OFF (input)` 后 `enter CLOCK (home-longpress)`；息屏和亮屏空闲状态下均生效
 - 长按 HOME 触发改为“松手时进入时钟”：避免抓取输入时丢失 Key Up，导致原厂 msg_server 误以为 HOME 一直按住而每 5 秒循环触发儿童锁（`MSG_KEYLOCK/MSG_KEYUNLOCK`）
 - 9 款风格（forest/aurora/gradient/neon/pixel/eink/flip/smart/led）各自独立排版，在实机逐一切换并抓取帧缓冲验证显示正常；`smart` 为顶部描边胶囊 + 青蓝紫水平渐变数字，`led` 为大号双排 LED 点阵 + 底部描边胶囊；Web `:8090` 风格中心与 Panel 代理接口测试通过（列表/切换/立即显示）；`gradient` 数字用逐像素绿→青渐变填充，`neon` 用粉→紫→青三段渐变 + 粉青辉光；`pixel` 仅时间用上下双排 5×7 点阵字模 + LED 灯珠绘制，日期为单排小号像素数字 + 英文星期；`eink` 为暖灰纸纹底 + 墨黑数字；`flip` 为翻页卡片 + 底部彩色日期胶囊
+- 语音字幕叠加实测：sair 4.2.2 写入“我在呢！/有什么事吗”等文本时，帧缓冲底部出现暗色字幕栏与居中的白色中文（字体加载自 `/usr/local/resource/gb2312.ttf`），两页同步绘制；字幕清空/会话结束自动恢复背景并 `SIGCONT` launcher，对话期间屏幕背光保持点亮
 - 注意：触摸/按键唤醒退出使用信号模拟验证；长按 HOME 入口已通过输入注入验证，最终手感建议实机再确认

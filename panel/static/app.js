@@ -2240,7 +2240,7 @@ async function restoreAssistantDefaults() {
             log_level: 'INFO',
             listening_mode: 'autostop',
             aec_mode: 'local',
-            listen_timeout: 120000,
+            listen_timeout: 15000,
             session_timeout: 300000,
             wakeup_cooldown: 3000,
             ws_ping_interval: 25000,

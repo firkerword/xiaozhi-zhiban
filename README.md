@@ -36,7 +36,7 @@
 - ⚡ **低功耗优化** — 动态 poll 超时（空闲200ms/活跃50ms）、发送线程低频唤醒、WebSocket 帧掩码零文件I/O、MQTT 栈缓冲区、线程栈精简，最大化 CPU 深睡眠时间
 - 🔗 **MCP 接入点** — 支持配置 xiaozhi.me 智能体专属 MCP 端点，实现工具调用能力扩展
 - 🔇 **本地回声消除** — 定点 NLMS AEC（纯整数运算），mic0+mic1 混合消参考后单通道上行，Realtime 模式不再依赖云端 AEC
-- 💬 **屏幕字幕** — TTS 回复文本经原生 0x23A 消息推送，屏幕底部显示回复内容
+- 💬 **屏幕字幕** — 对话期间由 sair 将识别/TTS 文本写入 `/tmp/sair_subtitle.txt`，xclock 用设备自带 `gb2312.ttf` 在 framebuffer 底部叠加中文字幕（原厂 launcher 桌面场景不渲染 0x233 字幕消息），字幕消失或会话结束自动恢复画面
 - ⏱️ **每日使用时长** — 按 TTS 播放时长累计，触限后唤醒仅播提醒音、不连服务器（默认关闭）
 - 🌙 **会话息屏** — 唤醒期间可配置 N 秒后息屏省电，触摸/按键点亮，语音对话不受影响（默认关闭）
 - 🕒 **待机时钟 `xclock`** — 无操作 N 秒后显示横屏时钟（时:分、日期/星期、电量/WiFi），9 款风格可在 Web 风格中心（设备 `:8090`）或 Panel 面板点击切换；长按 HOME 键（约 1.5 秒后松手）可立即唤出，超时自动息屏，触摸/按键/语音唤醒退出（扩展组件，见 `device/xclock/`）
@@ -859,6 +859,16 @@ python control_panel.py --device-host 192.168.1.96
 ---
 
 ## 📝 变更记录
+
+### sair 4.2.2 / xclock 字幕叠加（2026-12-16 · 语音体验修复）
+
+- **唤醒回应** — `Listening` 首次进入时发送 `listen detect`，云端返回 STT/TTS 唤醒回应（“哎！我在呢！”）
+- **监听等待收敛** — `LISTEN_TIMEOUT_MS` 默认 120000 → 15000（15 秒无语音自动结束监听）
+- **会话防息屏** — `SCREEN_OFF_IDLE_SEC` 默认 0；会话期间 `systime_forbid_screensaver(1)` + 重置屏保计时，检测到外部进程关闭背光时自动调用 `systime_exit_screensaver()` 并恢复亮度
+- **音频预缓存默认开启** — 唤醒后到云端连接建立期间缓存约 3.8 秒音频，进入 Listening 后自动排空发送
+- **本地字幕叠加** — 新增 `/tmp/sair_subtitle.txt` 字幕通道，xclock 读取 `gb2312.ttf` 在 framebuffer 底部绘制中文字幕（短暂暂停/恢复 launcher 避免覆盖），实机帧缓冲验证可见
+- **时间设置页面** — 设备 Web `:8090` 与 HA 加载项 1.0.7「待机时钟」页支持修改 `IDLE_SEC/CLOCK_SEC/VOICE_END_SEC/HOME_LONGPRESS_MS`，`/api/config` 即时生效
+- **看门狗保护** — 紧急回退只删除 `sair`，保留 `xwebd`、配置、xclock 自启与 `xiaozhi.log`
 
 ### v2.4.7 / xwebd v1.2.5（2026-08-27 · 第一批深度重构 + 实机联调修复）
 

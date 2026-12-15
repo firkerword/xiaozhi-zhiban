@@ -503,6 +503,27 @@ int protocol_handler_send_audio(protocol_handler_t *proto, const uint8_t *opus_d
     return 0;
 }
 
+int protocol_handler_send_wake_detected(protocol_handler_t *proto, const char *text)
+{
+    if (!proto || !proto->connected)
+        return -1;
+    char json[256];
+    char safe[96];
+    int si = 0;
+    for (const char *p = text ? text : ""; *p && si < (int)sizeof(safe) - 1; p++)
+    {
+        if (*p == '"' || *p == '\\') continue;
+        if ((unsigned char)*p < 0x20) continue;
+        safe[si++] = *p;
+    }
+    safe[si] = '\0';
+    snprintf(json, sizeof(json),
+             "{\"session_id\":\"%s\",\"type\":\"listen\",\"state\":\"detect\",\"text\":\"%s\"}",
+             proto->session_id, safe);
+    PLOG_I("PROTO", "发送唤醒词检测: %s", json);
+    return websocket_send_text(&proto->ws, json) ? 0 : -1;
+}
+
 int protocol_handler_send_start_listening(protocol_handler_t *proto, const char *mode)
 {
     if (!proto || !proto->connected)
