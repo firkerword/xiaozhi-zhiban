@@ -16,15 +16,31 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
 
-XCLOCK_URL = os.environ.get("XCLOCK_URL", "http://192.168.1.143:8090").rstrip("/")
+def _load_addon_options():
+    """Home Assistant Supervisor 会把 add-on 配置写到 /data/options.json"""
+    path = os.environ.get("XCLOCK_OPTIONS_PATH", "/data/options.json")
+    try:
+        if os.path.exists(path):
+            with open(path, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return {}
+
+
+OPTS = _load_addon_options()
+
+XCLOCK_URL = str(OPTS.get("xclock_url") or os.environ.get("XCLOCK_URL") or "http://192.168.1.143:8090").rstrip("/")
 HUB_PORT = int(os.environ.get("HUB_PORT", "8091"))
-POLL_SEC = float(os.environ.get("POLL_SEC", "3"))
+POLL_SEC = float(OPTS.get("poll_sec") or os.environ.get("POLL_SEC", "3"))
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
-MQTT_HOST = os.environ.get("MQTT_HOST", "").strip()
-MQTT_PORT = int(os.environ.get("MQTT_PORT", "1883"))
-MQTT_USER = os.environ.get("MQTT_USER", "")
-MQTT_PASS = os.environ.get("MQTT_PASS", "")
+MQTT_HOST = str(OPTS.get("mqtt_host") or os.environ.get("MQTT_HOST", "")).strip()
+MQTT_PORT = int(OPTS.get("mqtt_port") or os.environ.get("MQTT_PORT", "1883"))
+MQTT_USER = str(OPTS.get("mqtt_user") or os.environ.get("MQTT_USER", ""))
+MQTT_PASS = str(OPTS.get("mqtt_pass") or os.environ.get("MQTT_PASS", ""))
 MQTT_PREFIX = os.environ.get("MQTT_PREFIX", "xclock").strip("/") or "xclock"
 HA_DISCOVERY_PREFIX = os.environ.get("HA_DISCOVERY_PREFIX", "homeassistant").strip("/") or "homeassistant"
 

@@ -135,6 +135,14 @@ body{min-height:100vh;background:
 let hub = null;
 let busy = false;
 
+function appBase(){
+  let p = location.pathname || '/';
+  if(p.endsWith('/index.html')) p = p.slice(0, -10);
+  if(!p.endsWith('/')) p += '/';
+  return p;
+}
+const BASE = appBase();
+
 function $(id){ return document.getElementById(id); }
 function toast(msg){
   const t = $('toast'); t.textContent = msg; t.classList.add('show');
@@ -171,7 +179,7 @@ function render(){
   else { $('stMqtt').innerHTML = pill('连接中','bad'); }
 
   if(cur){
-    $('curImg').src = `/previews/${cur.id}.png?t=${Math.floor(Date.now()/30000)}`;
+    $('curImg').src = `${BASE}previews/${cur.id}.png?t=${Math.floor(Date.now()/30000)}`;
     $('curName').textContent = cur.name;
     $('curDesc').textContent = cur.desc;
   }else{
@@ -195,7 +203,7 @@ function render(){
     div.type = 'button';
     div.className = 'card' + (s.id === currentId ? ' active' : '');
     div.innerHTML = `${s.id === currentId ? '<span class="badge">当前</span>' : ''}
-      <img loading="lazy" src="/previews/${s.id}.png" alt="${s.name}">
+      <img loading="lazy" src="${BASE}previews/${s.id}.png" alt="${s.name}">
       <div class="name">${s.name}</div>
       <div class="desc">${s.desc || ''}</div>`;
     div.onclick = () => switchStyle(s.id, s.name);
@@ -205,7 +213,7 @@ function render(){
 
 async function fetchHub(){
   try{
-    const r = await fetch('/api/hub', {cache:'no-store'});
+    const r = await fetch(BASE + 'api/hub', {cache:'no-store'});
     hub = await r.json();
     render();
   }catch(e){
@@ -219,7 +227,7 @@ async function switchStyle(id, name){
   busy = true;
   document.querySelectorAll('.card').forEach(c=>c.style.pointerEvents='none');
   try{
-    const r = await fetch('/api/style', {
+    const r = await fetch(BASE + 'api/style', {
       method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({style:id})
     });
@@ -239,7 +247,7 @@ async function showNow(){
   if(busy) return;
   busy = true; $('btnShow').disabled = true;
   try{
-    const r = await fetch('/api/show', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+    const r = await fetch(BASE + 'api/show', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
     const d = await r.json();
     if(!r.ok || d.ok === false) throw new Error(d.error || '请求失败');
     toast('已发送显示时钟指令');

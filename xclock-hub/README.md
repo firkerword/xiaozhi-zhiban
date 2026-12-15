@@ -20,7 +20,30 @@
 - 建议在路由器给设备固定 IP（设备当前 `192.168.1.143`，如变化请改 `XCLOCK_URL`）
 - 如启用 HA MQTT：NAS 需能访问 HAOS 的 Mosquitto（默认 `1883` 端口）
 
-## 飞牛 fnOS 部署（推荐）
+## 直接用 HAOS（推荐，无需飞牛/电脑）
+
+本仓库已做成 **Home Assistant Add-on 仓库**（根目录 `repository.yaml` + `xclock-hub/config.yaml`）：
+
+1. 打开 HAOS → **设置 → 加载项 → 加载项商店**
+2. 右上角 **⋮ → 仓库 → 添加**，填入：
+   ```
+   https://github.com/firkerword/xiaozhi-zhiban
+   ```
+3. 刷新加载项商店，找到 **「待机时钟控制台 xclock-hub」**（如果没看到可重启 Home Assistant 后再刷新）
+4. 点击安装，**配置** 标签页里填写：
+   - `xclock_url`: `http://192.168.1.143:8090`（设备 IP 变了就改这里）
+   - `mqtt_host`: `192.168.1.77`（你的 HAOS Mosquitto 地址）
+   - `mqtt_port`: `1883`（不要勾 TLS）
+   - `mqtt_user`: 你的 MQTT 账号（如 `firker`）
+   - `mqtt_pass`: 你的 MQTT 密码（只保存在 HA 的加载项配置里，不会进仓库/压缩包）
+5. 启动加载项后：
+   - HA 左侧边栏会出现 **「待机时钟」** 面板（内置 ingress，无需额外端口/iframe）
+   - MQTT 集成会自动发现设备「智伴1X 待机时钟」，出现风格选择、立即显示、电量、充电、WiFi、在线状态等实体
+6. 如果 HA 没自动发现，进入 **设置 → 设备与服务 → MQTT** 检查连接；加载项日志里应出现 `MQTT connected` 和 `MQTT discovery published`
+
+> 也可以直接手机浏览器访问 `http://<HAOS_IP>:8123` 使用侧边栏面板，不需要开电脑或飞牛。
+
+## 飞牛 fnOS 部署（可选）
 
 1. 在飞牛文件管理里新建目录，例如 `/vol1/1000/docker/xclock-hub/`
 2. 把本目录（`xclock-hub/`）下的文件全部复制进去：
