@@ -107,6 +107,7 @@ typedef enum {
     STYLE_FOREST = 0,
     STYLE_AURORA,
     STYLE_GRADIENT,
+    STYLE_NEON,
     STYLE_PIXEL,
     STYLE_EINK,
     STYLE_FLIP,
@@ -146,6 +147,14 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(240, 247, 255), RGB565(235, 245, 255), RGB565(124, 255, 203),
         RGB565(156, 255, 216), RGB565(6, 20, 22),
         RGB565(90, 255, 165), RGB565(60, 220, 255), 82, 58, 6, 3
+    },
+    [STYLE_NEON] = {
+        "neon", "霓虹渐变", "渐变圆体 · 粉紫青霓虹渐变",
+        0, 1, 2,
+        RGB565(255, 105, 214), RGB565(105, 232, 255), RGB565(255, 214, 246),
+        RGB565(240, 240, 255), RGB565(245, 235, 255), RGB565(255, 140, 220),
+        RGB565(150, 255, 220), RGB565(12, 4, 26),
+        RGB565(255, 60, 195), RGB565(50, 215, 255), 92, 66, 7, 3
     },
     [STYLE_PIXEL] = {
         "pixel", "像素点阵", "双排 LED 点阵时间 · 小号像素日期",
@@ -840,6 +849,30 @@ static void draw_bg_gradient(void)
     }
 }
 
+static void draw_bg_neon(void)
+{
+    /* 霓虹夜色：深紫黑底 + 洋红/青蓝双色霓虹光晕 */
+    fill_vertical(RGB565(15, 5, 34), RGB565(4, 2, 12));
+    for (int y = 0; y < LS_H; y++) {
+        int dy = (y - 238) * 3;
+        int ady = dy < 0 ? -dy : dy;
+        for (int x = 0; x < LS_W; x++) {
+            int dx = (x - 400) * 2;
+            int adx = dx < 0 ? -dx : dx;
+            int d = adx + ady;
+            if (d < 540) {
+                int a = (540 - d) * 118 / 540;
+                blend_ls_px(x, y, RGB565(128, 20, 156), a);
+            }
+            int d2 = adx / 2 + (y - 470 < 0 ? 470 - y : y - 470) * 3;
+            if (d2 < 380) {
+                int a = (380 - d2) * 62 / 380;
+                blend_ls_px(x, y, RGB565(18, 120, 180), a);
+            }
+        }
+    }
+}
+
 static void draw_bg_pixel(void)
 {
     memset(g_page, 0, PAGE_BYTES);
@@ -885,6 +918,7 @@ static void draw_style_background(int style)
     switch (style) {
     case STYLE_AURORA:   draw_bg_aurora(); break;
     case STYLE_GRADIENT: draw_bg_gradient(); break;
+    case STYLE_NEON:     draw_bg_neon(); break;
     case STYLE_PIXEL:    draw_bg_pixel(); break;
     case STYLE_EINK:     draw_bg_eink(); break;
     case STYLE_FLIP:     draw_bg_flip(); break;
@@ -1015,6 +1049,31 @@ static void draw_glyph_gradient_char(const glyph_t *g, int x, int y,
         if (t < 0) t = 0;
         if (t > 255) t = 255;
         uint16_t col = rgb_mix565(top, bottom, t);
+        const uint8_t *mrow = mask + (size_t)j * g->w;
+        for (int i = 0; i < g->w; i++) {
+            int a = mrow[i];
+            if (!a) continue;
+            if (scale != 255) a = a * scale / 255;
+            blend_ls_px(x + i, gy, col, a);
+        }
+    }
+}
+
+/* ---- 三段式垂直渐变字形（霓虹风格：粉 -> 紫 -> 青） ---- */
+static void draw_glyph_gradient_tri_char(const glyph_t *g, int x, int y,
+                                         uint16_t top, uint16_t mid, uint16_t bottom,
+                                         int gy0, int gy1, int scale)
+{
+    if (!g || g->w <= 0 || g->h <= 0) return;
+    const uint8_t *mask = g_assets + ASSET_GLYPH_OFF + g->off;
+    for (int j = 0; j < g->h; j++) {
+        int gy = y + j;
+        if ((unsigned)gy >= (unsigned)LS_H) continue;
+        int t = (gy - gy0) * 255 / (gy1 - gy0);
+        if (t < 0) t = 0;
+        if (t > 255) t = 255;
+        uint16_t col = (t < 128) ? rgb_mix565(top, mid, t * 2)
+                                 : rgb_mix565(mid, bottom, (t - 128) * 2);
         const uint8_t *mrow = mask + (size_t)j * g->w;
         for (int i = 0; i < g->w; i++) {
             int a = mrow[i];
@@ -1361,6 +1420,7 @@ static void render_clock_page(void)
         date_align = 0; date_anchor = 400; date_cy = 152; date_gap = 2;
         break;
     case STYLE_GRADIENT:
+    case STYLE_NEON:
         /* 参考图1上：居中渐变大字 + 顶部两角状态 */
         time_align = 0; time_anchor = 400; time_cy = 234;
         date_align = 0; date_anchor = 400; date_cy = 356; date_gap = 2;
@@ -1455,6 +1515,10 @@ static void render_clock_page(void)
                         draw_glyph_gradient_char(g, gx, gy,
                             RGB565(140, 255, 125), RGB565(55, 222, 255),
                             lineTop + tyMin, lineTop + tyMax, 255);
+                    } else if (style == STYLE_NEON) {
+                        draw_glyph_gradient_tri_char(g, gx, gy,
+                            RGB565(255, 72, 205), RGB565(154, 96, 255), RGB565(48, 228, 255),
+                            lineTop + tyMin, lineTop + tyMax, 255);
                     } else {
                         uint16_t c = (hm[i] == ':') ? th->col_accent : th->col_time;
                         draw_glyph_char(g, gx, gy, c, 255);
@@ -1486,7 +1550,7 @@ static void render_clock_page(void)
         draw_flip_pills(th, year, month, mday, wd_cn[wday % 7]);
     } else {
     char dateStr[64];
-    if (style == STYLE_GRADIENT)
+    if (style == STYLE_GRADIENT || style == STYLE_NEON)
         snprintf(dateStr, sizeof(dateStr), "%04d-%02d-%02d 星期%s", year, month, mday, wd_cn[wday % 7]);
     else
         snprintf(dateStr, sizeof(dateStr), "%d月%d日 星期%s", month, mday, wd_cn[wday % 7]);
@@ -1560,6 +1624,7 @@ static void render_clock_page(void)
     int wifi = read_wifi_connected();
     switch (style) {
     case STYLE_GRADIENT: /* 参考图1：WiFi 左上, 电量+电池右上 */
+    case STYLE_NEON:     /* 同渐变圆体布局，霓虹配色 */
         draw_status_wifi(th, 68, 38, wifi);
         draw_status_pct_right(th, 666, 64, pct);
         draw_status_battery(th, 733, 42, pct, charging);
