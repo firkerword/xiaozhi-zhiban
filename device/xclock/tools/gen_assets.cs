@@ -38,6 +38,12 @@ class Gen
         RenderSet(1, dateFamily, FontStyle.Bold, 34f, "0123456789 月日星期一二三四五六天年");
         // font 2: percentage number
         RenderSet(2, "Segoe UI", FontStyle.Bold, 31f, "0123456789%");
+        // font 3: thin time font (minimal theme)
+        RenderSet(3, "Segoe UI Light", FontStyle.Regular, 226f, "0123456789:");
+        // font 4: thin date / weekday font (minimal theme)
+        RenderSet(4, "Microsoft YaHei Light", FontStyle.Regular, 34f, "0123456789 月日星期一二三四五六天年");
+        // font 5: thin percentage font (minimal theme)
+        RenderSet(5, "Segoe UI Light", FontStyle.Regular, 31f, "0123456789%");
 
         // ---------- icons ----------
         int wOffW, wOffH;

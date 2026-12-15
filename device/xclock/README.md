@@ -6,8 +6,14 @@
 
 - 无操作 `IDLE_SEC` 秒（默认 30 秒）且小智助手处于 `Idle` 时，自动显示待机时钟
 - 横屏 800×480：大号 `HH:MM`（24 小时制，不显示秒）、`M月D日 星期X`、WiFi 图标、电池图标与百分比（充电时显示闪电）
-- 深色绿植风格背景，无天气
+- **5 款主题风格**，可在内置 Web 风格中心或 Panel 面板中点击切换、实时生效：
+  - `forest` 森系绿植（深色绿植背景 · 柔和白字）
+  - `neon` 赛博霓虹（霓虹网格 · 青粉辉光）
+  - `aurora` 极光幻境（极光飘带 · 星空柔光）
+  - `minimal` 极简黑金（纯黑 OLED · 细体金字）
+  - `retro` 复古电子（琥珀荧光 · CRT 扫描线）
 - 时钟显示 `CLOCK_SEC` 秒（默认 20 秒，安全上限 25 秒）后自动熄灭背光
+- 内置 Web 风格中心（设备 `:8090` 端口）：`http://<设备IP>:8090/`，支持风格预览图、点击切换、立即显示；配置修改后自动热重载（无需重启进程）
 - **长按 HOME 键**（默认 1.5 秒，`HOME_LONGPRESS_MS` 可调）**松手后**唤出时钟（息屏状态下按住松手同样有效；等待松手是为了让原厂进程收到完整按键事件，避免误触发原厂儿童锁循环播报）
 - 触摸、按键、语音唤醒后立即退出时钟/息屏，恢复到原厂界面
 - 首次唤醒输入由时钟独占，不会误触底层界面
@@ -22,13 +28,17 @@ device/xclock/
 │   ├── xclock.c            # 守护进程源码
 │   └── assets.S            # 嵌入只读素材的汇编桩 (.incbin)
 ├── assets/
-│   ├── assets.h            # 生成的字形表/偏移量头文件
+│   ├── assets.h            # 生成的字形表/偏移量头文件（6 套字体）
 │   ├── assets.bin          # 预旋转背景 + 字形蒙版 + WiFi/电池/闪电图标
-│   └── preview.png         # 界面预览图
+│   ├── preview.png         # 森林风格旧预览图
+│   └── previews/           # 5 款风格 800×480 实机预览图
+├── web/
+│   ├── index.html          # 内置 Web 风格中心页面（单文件，无外部依赖）
+│   └── previews/           # 400×240 风格缩略图
 ├── tools/
 │   └── gen_assets.cs       # C# / GDI+ 素材生成器
 ├── prebuilt/
-│   └── xclock              # 已编译好的 ARM 静态可执行文件（约 1MB）
+│   └── xclock              # 已编译好的 ARM 静态可执行文件（约 1.2MB）
 ├── xclock.conf             # 默认配置
 ├── build.sh                # 使用 Zig 重新编译
 └── README.md
@@ -39,7 +49,9 @@ device/xclock/
 | 路径 | 说明 |
 |---|---|
 | `/var/upgrade/clock/xclock` | 静态 ARM (musl) 可执行文件，约 1MB |
-| `/var/upgrade/clock/xclock.conf` | 配置文件 |
+| `/var/upgrade/clock/xclock.conf` | 配置文件（含 `STYLE=`） |
+| `/var/upgrade/clock/web/index.html` | 内置 Web 风格中心页面 |
+| `/var/upgrade/clock/previews/*.png` | 5 款风格缩略图 |
 | `/var/upgrade/clock/clock.log` | 运行日志 |
 | `/var/upgrade/clock/README.txt` | 设备端说明 |
 | `/var/upgrade/test.sh` | 追加开机自启（仅在存在 xclock 时启动） |
@@ -52,6 +64,14 @@ adb shell "mkdir -p /var/upgrade/clock"
 adb push prebuilt/xclock /var/upgrade/clock/xclock
 adb push xclock.conf /var/upgrade/clock/xclock.conf
 adb shell "chmod 755 /var/upgrade/clock/xclock"
+# Web 风格中心页面与预览图
+adb shell "mkdir -p /var/upgrade/clock/web /var/upgrade/clock/previews"
+adb push web/index.html /var/upgrade/clock/web/index.html
+adb push web/previews/forest.png  /var/upgrade/clock/previews/forest.png
+adb push web/previews/neon.png    /var/upgrade/clock/previews/neon.png
+adb push web/previews/aurora.png  /var/upgrade/clock/previews/aurora.png
+adb push web/previews/minimal.png /var/upgrade/clock/previews/minimal.png
+adb push web/previews/retro.png   /var/upgrade/clock/previews/retro.png
 
 # 在 /var/upgrade/test.sh 末尾追加自启（先备份）
 adb shell "cp -f /var/upgrade/test.sh /var/upgrade/test.sh.clock_backup"
@@ -70,9 +90,21 @@ IDLE_SEC=30      # 无操作多少秒后进入时钟
 CLOCK_SEC=20     # 时钟显示多少秒后息屏（安全上限 25）
 UTC_OFFSET=0     # 设备系统时间已是本地时间填 0；系统时间为真 UTC 需北京时间填 8
 HOME_LONGPRESS_MS=1500  # 长按 HOME 唤出时钟（300-5000ms）
+STYLE=aurora     # 风格：forest / neon / aurora / minimal / retro
 ```
 
-修改配置后执行 `kill $(pidof xclock)` 再重新启动，或等下次唤醒后自动重新读取。
+修改配置后会自动热重载（约 1 秒内检测文件变化），无需重启进程。
+
+## Web 风格中心
+
+`xclock` 内置一个轻量 HTTP 服务（TCP `8090`，局域网访问），启动后自动运行：
+
+- 浏览器打开 `http://<设备IP>:8090/`（例如 `http://192.168.1.143:8090/`）
+- 页面展示 5 款风格缩略图与当前配置，点击任意风格立即切换并刷新设备上的时钟画面
+- “立即显示时钟”按钮会立刻唤出时钟（空闲状态；息屏时会先唤醒再进入）
+- API：`GET /api/styles`、`POST /api/style`（`{"style":"neon"}`）、`POST /api/show`，均带 CORS 头
+
+Panel 面板也已集成：无线连接设备后，「待机时钟风格」卡片会通过后端代理访问设备 `:8090`，点击风格即可切换、并可“立即显示时钟”。
 
 ### 常用命令与回退
 
@@ -98,7 +130,9 @@ rm -rf /var/upgrade/clock
 - 时钟/息屏期间用 `EVIOCGRAB` 独占触摸（goodix-ts）与电源键（atc260x_onoff），首次输入只用于退出
 - 通过轮询 `/tmp/sair_status.json` 的 `state` 判断语音唤醒与会话状态
 - 设备时间显示：默认直接使用系统时间（`UTC_OFFSET=0`），因为本设备 `date` 虽标 UTC 但实际保存的是本地墙钟，与原厂状态栏一致；如需按真 UTC 加偏移可通过 `UTC_OFFSET` 配置（没有修改系统时区）
-- 进程启动后主动关闭从父进程继承的多余 fd，运行期只保留 stdin/stdout/stderr、锁文件、event0/event2、fb0
+- 进程启动后主动关闭从父进程继承的多余 fd，运行期只保留 stdin/stdout/stderr、锁文件、event0/event2、fb0、Web 监听 socket
+- 主题背景由 C 代码程序化绘制（渐变/网格/极光/扫描线等），仅森林背景与字形/图标来自嵌入素材，避免多套背景占用闪存；渲染 page0 后整页复制到 page1
+- Web 服务单线程在主循环 poll 中处理（无额外线程/堆分配），仅允许切换白名单风格和触发预览，不提供文件或系统控制能力
 
 ## 重新编译
 
@@ -127,7 +161,9 @@ cd tools
 .\gen_assets.exe ..\assets
 ```
 
-> 字体素材说明：当前 `assets.bin` 中的字形蒙版由 Windows 自带字体（Segoe UI Bold、Microsoft YaHei Bold）渲染生成。若公开分发，建议按字体许可要求确认，或修改 `tools/gen_assets.cs` 中的字体名称为 OFL 字体（如 Noto Sans SC）后重新生成素材。
+> 字体素材说明：当前 `assets.bin` 中的字形蒙版由 Windows 自带字体（Segoe UI Bold/Light、Microsoft YaHei Bold/Light）渲染生成。若公开分发，建议按字体许可要求确认，或修改 `tools/gen_assets.cs` 中的字体名称为 OFL 字体（如 Noto Sans SC）后重新生成素材。
+>
+> 注意：Zig 对汇编 `.incbin` 的外部素材文件变化可能命中旧缓存；重新生成 `assets.bin` 后请修改 `src/assets.S` 注释（或清理 Zig 缓存）再重新编译。
 
 ## 实机测试记录
 
@@ -138,4 +174,5 @@ cd tools
 - 修复“时钟不显示”：帧缓冲两页同时绘制（不再依赖 fb pan 判定），退出时两页整体恢复；即使背光被其它进程（如 sair 的会话息屏）关闭，空闲达到 `IDLE_SEC` 后也会接管点亮并进入时钟
 - 长按 HOME 键：注入 `KEY_HOME` 按住 2 秒验证通过，日志出现 `wake from SCREEN_OFF (input)` 后 `enter CLOCK (home-longpress)`；息屏和亮屏空闲状态下均生效
 - 长按 HOME 触发改为“松手时进入时钟”：避免抓取输入时丢失 Key Up，导致原厂 msg_server 误以为 HOME 一直按住而每 5 秒循环触发儿童锁（`MSG_KEYLOCK/MSG_KEYUNLOCK`）
+- 5 款风格（forest/neon/aurora/minimal/retro）在实机逐一切换并抓取帧缓冲验证显示正常；Web `:8090` 风格中心与 Panel 代理接口测试通过（列表/切换/立即显示）
 - 注意：触摸/按键唤醒退出使用信号模拟验证；长按 HOME 入口已通过输入注入验证，最终手感建议实机再确认

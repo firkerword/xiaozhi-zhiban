@@ -1668,3 +1668,14 @@ body {
 }
 .batt-kv-label { font-size: var(--fs-label); color: var(--text-muted); white-space: nowrap; }
 .batt-kv-value { font-size: var(--fs-sub); color: var(--text-primary); font-weight: 500; text-align: right; }
+
+/* ===== 待机时钟风格选择 ===== */
+.clock-tip { color:#8fa3bd; font-size:12px; margin:0 0 12px; line-height:1.6; }
+.clock-style-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(180px,1fr)); gap:12px; }
+.clock-style-card { position:relative; border:1px solid rgba(120,200,255,.16); border-radius:12px; overflow:hidden; cursor:pointer; background:#0b1220; transition:transform .18s, border-color .18s, box-shadow .18s; }
+.clock-style-card:hover { transform:translateY(-2px); border-color:rgba(75,227,255,.55); }
+.clock-style-card.active { border-color:#4be3ff; box-shadow:0 0 0 1px rgba(75,227,255,.4), 0 8px 24px rgba(75,227,255,.18); }
+.clock-style-card img { width:100%; aspect-ratio:5/3; object-fit:cover; display:block; }
+.clock-style-name { padding:8px 10px; font-size:13px; color:#eaf4ff; display:flex; justify-content:space-between; align-items:center; gap:6px; }
+.clock-style-name span { color:#8fa3bd; font-size:11px; }
+.clock-style-card.active .clock-style-name span { color:#4be3ff; }

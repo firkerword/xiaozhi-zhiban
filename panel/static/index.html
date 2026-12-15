@@ -247,6 +247,14 @@
           </section>
         </div>
 
+        <section class="card" id="clockSection" style="margin-bottom:16px">
+          <div class="card-header"><h2>待机时钟风格</h2><div class="card-actions"><button class="btn btn-ghost btn-sm" onclick="refreshClockStyles()">刷新</button><button class="btn btn-primary btn-sm" onclick="showClockNow()">立即显示时钟</button></div></div>
+          <div class="clock-tip" id="clockStatus">连接设备后选择喜欢的时钟风格，点击即生效</div>
+          <div class="clock-style-grid" id="clockStyleGrid">
+            <div class="empty-state">连接设备后加载时钟风格…</div>
+          </div>
+        </section>
+
         <section class="card" id="assistantSection" style="margin-bottom:16px">
           <div class="card-header"><h2>语音助手管理</h2><div class="card-actions"><span class="conn-status" id="assistantConnStatus"><span class="conn-dot disconnected"></span>未连接</span></div></div>
           <div class="assistant-layout">

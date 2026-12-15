@@ -48,6 +48,7 @@ from adb_manager import (is_adb_available, get_adb_status, detect_devices, is_xw
 STATIC_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static")
 
 XWEBD_PORT = 8080
+CLOCK_PORT = 8090
 
 _xwebd_api = None
 _xwebd_lock = threading.Lock()
@@ -149,6 +150,12 @@ def adb_forward_setup(serial=None):
             return {"ok": False, "error": "Multiple ADB devices found", "devices": devices}
         subprocess.run([adb_cmd, "-s", target, "forward", f"tcp:{XWEBD_PORT}", f"tcp:{XWEBD_PORT}"],
                        capture_output=True, text=True, timeout=5, check=True)
+        # 待机时钟内置 Web 风格中心端口转发（失败不影响主连接）
+        try:
+            subprocess.run([adb_cmd, "-s", target, "forward", f"tcp:{CLOCK_PORT}", f"tcp:{CLOCK_PORT}"],
+                           capture_output=True, text=True, timeout=5)
+        except Exception:
+            pass
         logger.info("ADB端口转发设置成功: serial=%s", target)
         return {"ok": True, "serial": target}
     except subprocess.TimeoutExpired:
@@ -315,6 +322,52 @@ def _api_backlight_get(handler, xwebd, body, query):
 @_requires_xwebd
 def _api_backlight_put(handler, xwebd, body, query):
     return xwebd._request("PUT", "/api/backlight", data=body)
+
+
+def _clock_device_request(method, path, data=None, timeout=5):
+    """代理到设备端 xclock 内置 Web 风格中心（设备 8090 端口）"""
+    with _xwebd_lock:
+        api = _xwebd_api
+    host = getattr(api, "host", None) if api else None
+    if not host:
+        return {"ok": False, "error": "Not connected"}, 503
+    url = f"http://{host}:{CLOCK_PORT}{path}"
+    headers = {"Content-Type": "application/json"} if data else {}
+    req = Request(url, data=data, headers=headers, method=method)
+    try:
+        with urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except HTTPError as e:
+        try:
+            err = json.loads(e.read().decode("utf-8", errors="replace"))
+            if not isinstance(err, dict):
+                err = {}
+        except Exception:
+            err = {}
+        err.setdefault("ok", False)
+        err.setdefault("error", f"HTTP {e.code}")
+        return err, e.code
+    except Exception as e:
+        return {"ok": False, "error": f"待机时钟 Web 服务不可达（请确认 xclock 已运行）: {e}"}, 502
+
+
+@_api_route("GET", "/api/clock/styles")
+def _api_clock_styles(handler, xwebd, body, query):
+    return _clock_device_request("GET", "/api/styles")
+
+
+@_api_route("POST", "/api/clock/style")
+def _api_clock_style(handler, xwebd, body, query):
+    style = ""
+    if isinstance(body, dict):
+        style = str(body.get("style", ""))
+    payload = json.dumps({"style": style}).encode("utf-8")
+    return _clock_device_request("POST", "/api/style", payload)
+
+
+@_api_route("POST", "/api/clock/show")
+def _api_clock_show(handler, xwebd, body, query):
+    return _clock_device_request("POST", "/api/show", b"{}")
 
 
 @_api_route("GET", "/api/usb/mode")
@@ -1472,6 +1525,17 @@ class ControlPanelHandler(BaseHTTPRequestHandler):
             self._send_file(os.path.join(STATIC_DIR, "style.css"), "text/css; charset=utf-8")
         elif path == "/app.js":
             self._send_file(os.path.join(STATIC_DIR, "app.js"), "application/javascript; charset=utf-8")
+        elif path.startswith("/clock-previews/"):
+            name = path[len("/clock-previews/"):]
+            if (not name.endswith(".png") or "/" in name or "\\" in name or ".." in name
+                    or not all(c.isalnum() or c in "_-." for c in name)):
+                self.send_error(404)
+            else:
+                fp = os.path.join(STATIC_DIR, "clock_previews", name)
+                if os.path.exists(fp):
+                    self._send_file(fp, "image/png")
+                else:
+                    self.send_error(404)
         elif path.startswith("/api/"):
             self._handle_api("GET", path, None, parse_qs(parsed.query))
         else:

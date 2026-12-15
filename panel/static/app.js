@@ -918,6 +918,7 @@ async function connectDevice() {
         toast('连接设备成功', 'success');
         startPolling();
         refreshAll();
+        refreshClockStyles();
         updateConnStatus('xwebdConnStatus', true);
 
         var ar = await api('/api/assistant/status');
@@ -1254,6 +1255,66 @@ async function blSavePersist() {
         var bp = $('blPersist');
         if (bp) bp.checked = !en;
     }
+}
+
+/* ===== 待机时钟风格切换（代理设备 xclock:8090） ===== */
+var CLOCK_STYLES = [];
+async function refreshClockStyles() {
+    var grid = $('clockStyleGrid');
+    var status = $('clockStatus');
+    if (!grid) return;
+    if (!S.wl.connected) {
+        grid.innerHTML = '<div class="empty-state">连接设备后加载时钟风格…</div>';
+        if (status) status.textContent = '连接设备后选择喜欢的时钟风格，点击即生效';
+        return;
+    }
+    var r = await api('/api/clock/styles');
+    var d = r.data || r;
+    if (!d || !d.ok) {
+        CLOCK_STYLES = [];
+        grid.innerHTML = '<div class="empty-state">' + escapeHtml((d && d.error) || '待机时钟服务未运行') + '</div>';
+        if (status) status.textContent = '未检测到待机时钟 Web 服务（请确认设备上 xclock 正在运行）';
+        return;
+    }
+    CLOCK_STYLES = d.styles || [];
+    var cur = CLOCK_STYLES.find(function(s){ return s.id === d.current; });
+    if (status) {
+        status.innerHTML = '当前风格：<b>' + escapeHtml(cur ? cur.name : d.current) + '</b> · 无操作 ' + (d.idle_sec != null ? d.idle_sec : '-') + ' 秒进入 · 显示 ' + (d.clock_sec != null ? d.clock_sec : '-') + ' 秒后息屏';
+    }
+    grid.innerHTML = '';
+    CLOCK_STYLES.forEach(function(s) {
+        var card = document.createElement('div');
+        card.className = 'clock-style-card' + (s.id === d.current ? ' active' : '');
+        card.innerHTML = '<img src="/clock-previews/' + encodeURIComponent(s.id) + '.png" alt="' + escapeHtml(s.name) + '" loading="lazy">' +
+            '<div class="clock-style-name">' + escapeHtml(s.name) + '<span>' + (s.id === d.current ? '使用中' : '点击切换') + '</span></div>';
+        card.onclick = function(){ applyClockStyle(s.id, s.name); };
+        grid.appendChild(card);
+    });
+}
+
+async function applyClockStyle(id, name) {
+    var r = await api('/api/clock/style', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ style: id })
+    });
+    var d = r.data || r;
+    if (!d || !d.ok) {
+        toast('切换失败：' + ((d && d.error) || '未知错误'), 'error');
+        return;
+    }
+    toast('已切换到「' + (d.name || name || id) + '」', 'success');
+    refreshClockStyles();
+}
+
+async function showClockNow() {
+    var r = await api('/api/clock/show', { method: 'POST' });
+    var d = r.data || r;
+    if (!d || !d.ok) {
+        toast('显示失败：' + ((d && d.error) || '未知错误'), 'error');
+        return;
+    }
+    toast('已发送显示请求（空闲时立即显示）', 'success');
 }
 
 async function refreshStatus() {

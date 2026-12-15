@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智伴待机时钟 · 风格中心</title>
+<style>
+  :root{
+    --bg:#05070d; --panel:rgba(18,24,38,.72); --line:rgba(120,200,255,.16);
+    --text:#eaf4ff; --muted:#8fa3bd; --cyan:#4be3ff; --magenta:#ff5ad9; --gold:#d9b14a;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; min-height:100vh; color:var(--text);
+    font-family:"PingFang SC","Microsoft YaHei",system-ui,-apple-system,sans-serif;
+    background:
+      radial-gradient(900px 500px at 12% -10%, rgba(40,190,220,.20), transparent 60%),
+      radial-gradient(900px 560px at 100% 0%, rgba(255,70,200,.16), transparent 55%),
+      radial-gradient(800px 600px at 50% 120%, rgba(40,230,160,.12), transparent 60%),
+      var(--bg);
+  }
+  .wrap{max-width:1080px;margin:0 auto;padding:32px 20px 56px}
+  header{display:flex;align-items:flex-end;justify-content:space-between;gap:16px;flex-wrap:wrap;margin-bottom:22px}
+  .brand h1{margin:0;font-size:28px;letter-spacing:.04em}
+  .brand h1 span{color:var(--cyan);text-shadow:0 0 18px rgba(75,227,255,.55)}
+  .brand p{margin:6px 0 0;color:var(--muted);font-size:13px;letter-spacing:.14em}
+  .pill{display:inline-flex;align-items:center;gap:8px;padding:8px 14px;border-radius:999px;
+    border:1px solid var(--line);background:var(--panel);backdrop-filter:blur(10px);font-size:13px;color:#cfe7ff}
+  .dot{width:8px;height:8px;border-radius:50%;background:#46f0a0;box-shadow:0 0 10px #46f0a0}
+  .dot.busy{background:#ffd166;box-shadow:0 0 10px #ffd166}
+  .toolbar{display:flex;gap:12px;align-items:center;flex-wrap:wrap;margin-bottom:22px}
+  .btn{border:1px solid var(--line);background:var(--panel);color:var(--text);padding:11px 18px;
+    border-radius:12px;cursor:pointer;font-size:14px;transition:.2s;backdrop-filter:blur(10px)}
+  .btn:hover{border-color:rgba(75,227,255,.55);transform:translateY(-1px)}
+  .btn.primary{border:none;color:#03121a;font-weight:700;letter-spacing:.04em;
+    background:linear-gradient(135deg,#55f0ff,#7d8dff 55%,#ff6bdc);
+    box-shadow:0 8px 30px rgba(75,227,255,.28)}
+  .btn.primary:hover{filter:brightness(1.08)}
+  .meta{color:var(--muted);font-size:12px;line-height:1.7}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:18px}
+  .card{position:relative;border:1px solid var(--line);border-radius:18px;overflow:hidden;
+    background:linear-gradient(180deg,rgba(22,30,48,.86),rgba(11,16,27,.9));
+    cursor:pointer;transition:transform .22s,border-color .22s,box-shadow .22s}
+  .card:hover{transform:translateY(-4px);border-color:rgba(120,220,255,.55);
+    box-shadow:0 18px 40px rgba(0,0,0,.35)}
+  .card.active{border-color:var(--cyan);box-shadow:0 0 0 1px rgba(75,227,255,.45),0 16px 44px rgba(75,227,255,.18)}
+  .thumb{aspect-ratio:5/3;background:#08111d;overflow:hidden;position:relative}
+  .thumb img{width:100%;height:100%;object-fit:cover;display:block}
+  .thumb::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 55%,rgba(5,8,14,.55))}
+  .info{padding:14px 16px 16px;display:flex;align-items:flex-start;justify-content:space-between;gap:10px}
+  .info h3{margin:0 0 5px;font-size:16px;letter-spacing:.03em}
+  .info p{margin:0;color:var(--muted);font-size:12px}
+  .badge{font-size:11px;padding:4px 9px;border-radius:999px;border:1px solid var(--line);color:var(--muted);white-space:nowrap}
+  .card.active .badge{color:#03121a;background:var(--cyan);border-color:transparent;font-weight:700}
+  .card .check{position:absolute;top:12px;right:12px;width:26px;height:26px;border-radius:50%;
+    background:rgba(4,12,20,.72);border:1px solid rgba(255,255,255,.18);display:flex;align-items:center;justify-content:center;
+    color:var(--cyan);font-size:14px;opacity:0;transition:.2s}
+  .card.active .check{opacity:1}
+  .toast{position:fixed;left:50%;bottom:28px;transform:translate(-50%,20px);padding:11px 18px;border-radius:12px;
+    background:rgba(8,14,24,.92);border:1px solid var(--line);color:var(--text);font-size:13px;
+    opacity:0;pointer-events:none;transition:.25s;z-index:9}
+  .toast.show{opacity:1;transform:translate(-50%,0)}
+  .toast.err{border-color:rgba(255,90,120,.6);color:#ffb3c0}
+  footer{margin-top:26px;color:var(--muted);font-size:12px;line-height:1.8}
+  code{color:#bfe9ff;background:rgba(75,227,255,.08);padding:1px 6px;border-radius:6px}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>智伴待机时钟 <span>STYLE CENTER</span></h1>
+      <p>选择风格 · 即时生效 · 设备屏幕同步切换</p>
+    </div>
+    <div class="pill"><span class="dot" id="dot"></span><span id="curLabel">读取中…</span></div>
+  </header>
+
+  <div class="toolbar">
+    <button class="btn primary" id="btnShow">立即显示时钟</button>
+    <button class="btn" id="btnRefresh">刷新状态</button>
+    <div class="meta" id="meta">—</div>
+  </div>
+
+  <div class="grid" id="grid"></div>
+
+  <footer>
+    切换风格会写入设备 <code>/var/upgrade/clock/xclock.conf</code> 并在下一次刷新/立即显示时生效。<br>
+    提示：按 HOME 约 1.5 秒后松手可随时唤出时钟；短按亮屏，触摸/按键/语音唤醒退出。
+  </footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+let state = { styles: [], current: '' };
+let busy = false;
+
+function $(id){ return document.getElementById(id); }
+
+function toast(msg, err){
+  const t = $('toast');
+  t.textContent = msg;
+  t.className = 'toast show' + (err ? ' err' : '');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => { t.className = 'toast'; }, 2200);
+}
+
+async function fetchStyles(){
+  try{
+    const r = await fetch('/api/styles', { cache: 'no-store' });
+    const data = await r.json();
+    if(!data.ok) throw new Error(data.error || '读取失败');
+    state = data;
+    render();
+  }catch(e){
+    $('curLabel').textContent = '连接失败';
+    $('dot').classList.add('busy');
+    toast('读取风格列表失败: ' + e.message, true);
+  }
+}
+
+function render(){
+  const cur = state.current;
+  const curStyle = (state.styles || []).find(s => s.id === cur);
+  $('curLabel').textContent = '当前风格：' + (curStyle ? curStyle.name : cur);
+  $('dot').classList.remove('busy');
+  $('meta').innerHTML = `无操作 <b>${state.idle_sec ?? '-'}</b>s 进入 · 显示 <b>${state.clock_sec ?? '-'}</b>s 息屏 · 长按 HOME <b>${((state.home_longpress_ms ?? 0)/1000).toFixed(1)}</b>s`;
+  const grid = $('grid');
+  grid.innerHTML = '';
+  (state.styles || []).forEach(s => {
+    const card = document.createElement('div');
+    card.className = 'card' + (s.id === cur ? ' active' : '');
+    card.dataset.id = s.id;
+    card.innerHTML = `
+      <div class="thumb"><img src="${s.preview}" alt="${s.name}" loading="lazy" onerror="this.style.display='none'"></div>
+      <div class="check">✓</div>
+      <div class="info">
+        <div><h3>${s.name}</h3><p>${s.desc}</p></div>
+        <span class="badge">${s.id === cur ? '使用中' : '点击切换'}</span>
+      </div>`;
+    card.addEventListener('click', () => applyStyle(s));
+    grid.appendChild(card);
+  });
+}
+
+async function applyStyle(s){
+  if(busy) return;
+  if(s.id === state.current){ toast('当前已是「' + s.name + '」'); return; }
+  busy = true;
+  $('dot').classList.add('busy');
+  try{
+    const r = await fetch('/api/style', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ style: s.id })
+    });
+    const data = await r.json();
+    if(!data.ok) throw new Error(data.error || '切换失败');
+    state.current = data.style;
+    render();
+    toast('已切换到「' + s.name + '」');
+  }catch(e){
+    toast('切换失败: ' + e.message, true);
+    $('dot').classList.remove('busy');
+  }finally{
+    busy = false;
+  }
+}
+
+async function showNow(){
+  try{
+    const r = await fetch('/api/show', { method: 'POST' });
+    const data = await r.json();
+    if(!data.ok) throw new Error(data.error || '请求失败');
+    toast('已发送显示请求（空闲时立即显示）');
+  }catch(e){
+    toast('显示失败: ' + e.message, true);
+  }
+}
+
+$('btnShow').addEventListener('click', showNow);
+$('btnRefresh').addEventListener('click', fetchStyles);
+fetchStyles();
+</script>
+</body>
+</html>
