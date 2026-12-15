@@ -111,6 +111,8 @@ typedef enum {
     STYLE_PIXEL,
     STYLE_EINK,
     STYLE_FLIP,
+    STYLE_SMART,
+    STYLE_LED,
     STYLE_COUNT
 } style_id_t;
 
@@ -178,6 +180,22 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(16, 28, 48), RGB565(150, 225, 250), RGB565(244, 250, 255),
         RGB565(240, 248, 255), RGB565(240, 248, 255), RGB565(240, 248, 255),
         RGB565(110, 232, 150), RGB565(10, 18, 32),
+        0, 0, 0, 0, 0, 0
+    },
+    [STYLE_SMART] = {
+        "smart", "渐变手表", "青蓝紫渐变数字 · 顶部胶囊栏",
+        0, 1, 2,
+        RGB565(70, 228, 255), RGB565(170, 128, 255), RGB565(230, 244, 255),
+        RGB565(240, 248, 255), RGB565(240, 248, 255), RGB565(240, 248, 255),
+        RGB565(150, 255, 220), RGB565(8, 14, 30),
+        RGB565(0, 205, 255), RGB565(180, 80, 255), 74, 58, 6, 4
+    },
+    [STYLE_LED] = {
+        "led", "LED 表盘", "双排 LED 点阵时间 · 底部胶囊栏",
+        0, 1, 2,
+        RGB565(230, 245, 255), RGB565(150, 225, 255), RGB565(205, 225, 240),
+        RGB565(235, 245, 255), RGB565(235, 245, 255), RGB565(235, 245, 255),
+        RGB565(150, 240, 200), RGB565(4, 10, 12),
         0, 0, 0, 0, 0, 0
     },
 };
@@ -873,6 +891,31 @@ static void draw_bg_neon(void)
     }
 }
 
+static void draw_bg_smart(void)
+{
+    /* 智能手表渐变表盘：深蓝黑科技底板 + 细网格 + 中央蓝紫柔光 */
+    fill_vertical(RGB565(5, 10, 24), RGB565(2, 4, 12));
+    for (int y = 20; y < LS_H; y += 40)
+        for (int x = 0; x < LS_W; x++)
+            blend_ls_px(x, y, RGB565(42, 92, 152), 24);
+    for (int x = 20; x < LS_W; x += 40)
+        for (int y = 0; y < LS_H; y++)
+            blend_ls_px(x, y, RGB565(42, 92, 152), 20);
+    for (int y = 90; y < 400; y++) {
+        int dy = (y - 258) * 2;
+        int ady = dy < 0 ? -dy : dy;
+        for (int x = 40; x < 760; x++) {
+            int dx = x - 400;
+            int adx = dx < 0 ? -dx : dx;
+            int d = adx + ady;
+            if (d < 360) {
+                int a = (360 - d) * 86 / 360;
+                blend_ls_px(x, y, RGB565(36, 52, 150), a);
+            }
+        }
+    }
+}
+
 static void draw_bg_pixel(void)
 {
     memset(g_page, 0, PAGE_BYTES);
@@ -922,6 +965,8 @@ static void draw_style_background(int style)
     case STYLE_PIXEL:    draw_bg_pixel(); break;
     case STYLE_EINK:     draw_bg_eink(); break;
     case STYLE_FLIP:     draw_bg_flip(); break;
+    case STYLE_SMART:    draw_bg_smart(); break;
+    case STYLE_LED:      draw_bg_pixel(); break;
     case STYLE_FOREST:
     default:             draw_bg_forest(); break;
     }
@@ -1080,6 +1125,32 @@ static void draw_glyph_gradient_tri_char(const glyph_t *g, int x, int y,
             if (!a) continue;
             if (scale != 255) a = a * scale / 255;
             blend_ls_px(x + i, gy, col, a);
+        }
+    }
+}
+
+/* ---- 水平三段渐变字形（智能手表风格：青 -> 蓝 -> 紫） ---- */
+static void draw_glyph_gradient_h_char(const glyph_t *g, int x, int y,
+                                       uint16_t left, uint16_t mid, uint16_t right,
+                                       int gx0, int gx1, int scale)
+{
+    if (!g || g->w <= 0 || g->h <= 0) return;
+    const uint8_t *mask = g_assets + ASSET_GLYPH_OFF + g->off;
+    for (int j = 0; j < g->h; j++) {
+        int gy = y + j;
+        if ((unsigned)gy >= (unsigned)LS_H) continue;
+        const uint8_t *mrow = mask + (size_t)j * g->w;
+        for (int i = 0; i < g->w; i++) {
+            int a = mrow[i];
+            if (!a) continue;
+            int px = x + i;
+            int t = (px - gx0) * 255 / (gx1 - gx0);
+            if (t < 0) t = 0;
+            if (t > 255) t = 255;
+            uint16_t col = (t < 128) ? rgb_mix565(left, mid, t * 2)
+                                     : rgb_mix565(mid, right, (t - 128) * 2);
+            if (scale != 255) a = a * scale / 255;
+            blend_ls_px(px, gy, col, a);
         }
     }
 }
@@ -1286,6 +1357,80 @@ static void draw_text_utf8_centered(int font, const char *s, int left_x, int cen
     }
 }
 
+/* 描边胶囊：深色底 + 彩色描边 + 居中文字 */
+static void draw_outline_pill(int font, const char *text, int x, int y, int w, int h,
+                              uint16_t border, uint16_t textCol, int gap)
+{
+    fill_round_rect(x, y, w, h, h / 2, RGB565(5, 10, 20));
+    for (int py = y; py < y + h; py++) {
+        for (int px = x; px < x + w; px++) {
+            if (!in_round_rect(px, py, x, y, w, h, h / 2)) continue;
+            if (in_round_rect(px, py, x + 2, y + 2, w - 4, h - 4, h / 2 - 2)) continue;
+            blend_ls_px(px, py, border, 240);
+        }
+    }
+    int tw = measure_text_utf8(font, text, gap, NULL, NULL);
+    draw_text_utf8_centered(font, text, x + (w - tw) / 2, y + h / 2, gap, textCol, 255);
+}
+
+static void draw_smart_pills(const clock_theme_t *th, int year, int month, int mday,
+                             const char *wd, int pct)
+{
+    char ds[16], wds[32], ps[16];
+    snprintf(ds, sizeof(ds), "%04d-%02d-%02d", year, month, mday);
+    snprintf(wds, sizeof(wds), "星期%s", wd);
+    snprintf(ps, sizeof(ps), "%d%%", pct);
+    int f1 = th->date_font, f2 = th->pct_font, gap = 1;
+    int pad = 18, h = 46, y = 30, pgap = 14;
+    int w1 = measure_text_utf8(f1, ds, gap, NULL, NULL) + pad * 2;
+    int w2 = measure_text_utf8(f1, wds, gap, NULL, NULL) + pad * 2;
+    int w3 = measure_text_utf8(f2, ps, gap, NULL, NULL) + pad * 2;
+    if (w3 < 80) w3 = 80;
+    int total = w1 + w2 + w3 + pgap * 2;
+    int x = 400 - total / 2;
+    draw_outline_pill(f1, ds, x, y, w1, h, RGB565(60, 222, 255), RGB565(178, 246, 255), gap);
+    x += w1 + pgap;
+    draw_outline_pill(f1, wds, x, y, w2, h, RGB565(160, 130, 255), RGB565(222, 212, 255), gap);
+    x += w2 + pgap;
+    draw_outline_pill(f2, ps, x, y, w3, h, RGB565(226, 112, 255), RGB565(255, 228, 250), gap);
+}
+
+static void draw_led_pills(const clock_theme_t *th, int year, int month, int mday,
+                           const char *wd, int pct)
+{
+    char ys[8], ms[4], ds[4], wds[32], ps[8];
+    snprintf(ys, sizeof(ys), "%04d", year);
+    snprintf(ms, sizeof(ms), "%02d", month);
+    snprintf(ds, sizeof(ds), "%02d", mday);
+    snprintf(wds, sizeof(wds), "星期%s", wd);
+    snprintf(ps, sizeof(ps), "%d%%", pct);
+    const char *texts[5] = { ys, ms, ds, wds, ps };
+    const int fonts[5] = { th->date_font, th->date_font, th->date_font,
+                           th->date_font, th->pct_font };
+    const uint16_t borders[5] = {
+        RGB565(80, 222, 255), RGB565(90, 148, 255), RGB565(120, 212, 255),
+        RGB565(100, 235, 150), RGB565(255, 132, 222)
+    };
+    const uint16_t texts_c[5] = {
+        RGB565(190, 245, 255), RGB565(190, 215, 255), RGB565(200, 235, 255),
+        RGB565(200, 255, 216), RGB565(255, 220, 248)
+    };
+    const int gap = 1, pad = 17, h = 42, y = 398, pgap = 12;
+    int widths[5], total = 0;
+    for (int i = 0; i < 5; i++) {
+        widths[i] = measure_text_utf8(fonts[i], texts[i], gap, NULL, NULL) + pad * 2;
+        if (widths[i] < 62) widths[i] = 62;
+        total += widths[i];
+    }
+    total += pgap * 4;
+    int x = 400 - total / 2;
+    for (int i = 0; i < 5; i++) {
+        draw_outline_pill(fonts[i], texts[i], x, y, widths[i], h,
+                          borders[i], texts_c[i], gap);
+        x += widths[i] + pgap;
+    }
+}
+
 static void draw_hline_ink(int x0, int x1, int y, int thick, uint16_t col, int alpha)
 {
     if (x1 < x0) { int t = x0; x0 = x1; x1 = t; }
@@ -1440,6 +1585,16 @@ static void render_clock_page(void)
         time_align = 0; time_anchor = 400; time_cy = 208;
         date_align = 0; date_anchor = 400; date_cy = 412; date_gap = 2;
         break;
+    case STYLE_SMART:
+        /* 渐变手表：顶部胶囊状态栏 + 青蓝紫渐变大字 */
+        time_align = 0; time_anchor = 400; time_cy = 262;
+        date_align = 0; date_anchor = 400; date_cy = 54; date_gap = 2;
+        break;
+    case STYLE_LED:
+        /* LED 表盘：双排 LED 大时间 + 底部彩色描边胶囊 */
+        time_align = 0; time_anchor = 400; time_cy = 236;
+        date_align = 0; date_anchor = 400; date_cy = 419; date_gap = 2;
+        break;
     case STYLE_FOREST:
     default:
         time_align = 0; time_anchor = TIME_CX; time_cy = TIME_CENTER_Y;
@@ -1457,13 +1612,17 @@ static void render_clock_page(void)
     int month = tmv.tm_mon + 1, mday = tmv.tm_mday, wday = tmv.tm_wday;
     static const char *wd_cn[] = { "日", "一", "二", "三", "四", "五", "六" };
 
+    int charging = 0;
+    int pct = read_battery_pct(&charging);
+    int wifi = read_wifi_connected();
+
     /* --- 时间 HH:MM --- */
     char hm[8];
     snprintf(hm, sizeof(hm), "%02d:%02d", hour, minute);
 
-    if (style == STYLE_PIXEL) {
-        const int pcell = 20;
-        const int band_gap = 8; /* 上下两排 LED 屏之间的黑缝 */
+    if (style == STYLE_PIXEL || style == STYLE_LED) {
+        const int pcell = (style == STYLE_LED) ? 22 : 20;
+        const int band_gap = (style == STYLE_LED) ? 10 : 8;
         int pw = (5 * 5 + 4) * pcell; /* "HH:MM" = 29 列 */
         int top = time_cy - (7 * pcell + band_gap) / 2;
         draw_pixel_string_dual(hm, time_anchor - pw / 2, top, pcell, band_gap, th->col_time, 1);
@@ -1519,6 +1678,10 @@ static void render_clock_page(void)
                         draw_glyph_gradient_tri_char(g, gx, gy,
                             RGB565(255, 72, 205), RGB565(154, 96, 255), RGB565(48, 228, 255),
                             lineTop + tyMin, lineTop + tyMax, 255);
+                    } else if (style == STYLE_SMART) {
+                        draw_glyph_gradient_h_char(g, gx, gy,
+                            RGB565(0, 228, 255), RGB565(48, 120, 255), RGB565(192, 78, 255),
+                            xStart, xStart + totalW, 255);
                     } else {
                         uint16_t c = (hm[i] == ':') ? th->col_accent : th->col_time;
                         draw_glyph_char(g, gx, gy, c, 255);
@@ -1544,6 +1707,10 @@ static void render_clock_page(void)
         int top = date_cy - (7 * dcell) / 2;
         draw_pixel_string(ds, left, top, dcell, th->col_date, 0);
         draw_pixel_string(we, left + dw + dgap, top, dcell, th->col_accent, 0);
+    } else if (style == STYLE_SMART) {
+        draw_smart_pills(th, year, month, mday, wd_cn[wday % 7], pct);
+    } else if (style == STYLE_LED) {
+        draw_led_pills(th, year, month, mday, wd_cn[wday % 7], pct);
     } else if (style == STYLE_EINK) {
         draw_eink_date(th, year, month, mday, wd_cn[wday % 7]);
     } else if (style == STYLE_FLIP) {
@@ -1619,9 +1786,6 @@ static void render_clock_page(void)
     }
 
     /* --- 状态图标：按风格独立排版 --- */
-    int charging = 0;
-    int pct = read_battery_pct(&charging);
-    int wifi = read_wifi_connected();
     switch (style) {
     case STYLE_GRADIENT: /* 参考图1：WiFi 左上, 电量+电池右上 */
     case STYLE_NEON:     /* 同渐变圆体布局，霓虹配色 */
@@ -1643,6 +1807,14 @@ static void render_clock_page(void)
         draw_status_wifi(th, 68, 38, wifi);
         draw_status_pct_right(th, 666, 64, pct);
         draw_status_battery(th, 733, 42, pct, charging);
+        break;
+    case STYLE_SMART:    /* 顶部胶囊栏两侧：WiFi 图标 + 电池图标（百分比在胶囊内） */
+        draw_status_wifi(th, 54, 42, wifi);
+        draw_status_battery(th, 728, 42, pct, charging);
+        break;
+    case STYLE_LED:      /* 顶部两角小图标（百分比在底部胶囊内） */
+        draw_status_wifi(th, 64, 34, wifi);
+        draw_status_battery(th, 728, 36, pct, charging);
         break;
     case STYLE_AURORA: /* 顶部两角分置 */
         draw_status_wifi(th, 66, 40, wifi);
