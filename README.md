@@ -863,6 +863,7 @@ python control_panel.py --device-host 192.168.1.96
 ### sair 4.2.2 / xclock 字幕叠加（2026-12-16 · 语音体验修复）
 
 - **唤醒回应** — `Listening` 首次进入时发送 `listen detect`，云端返回 STT/TTS 唤醒回应（“哎！我在呢！”）
+- **修复回声自对话（4.2.3）** — AutoStop 模式播放 TTS 期间暂停上行录音发送，TTS 结束后再恢复监听录音；避免扬声器播报被麦克风采集上传、云端把回声识别成用户说话导致 Speaking → Listening 循环“跟虚空对话”
 - **监听等待收敛** — `LISTEN_TIMEOUT_MS` 默认 120000 → 15000（15 秒无语音自动结束监听）
 - **会话防息屏** — `SCREEN_OFF_IDLE_SEC` 默认 0；会话期间 `systime_forbid_screensaver(1)` + 重置屏保计时，检测到外部进程关闭背光时自动调用 `systime_exit_screensaver()` 并恢复亮度
 - **音频预缓存默认开启** — 唤醒后到云端连接建立期间缓存约 3.8 秒音频，进入 Listening 后自动排空发送

@@ -2199,6 +2199,13 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         }
         else
         {
+            /* AutoStop 模式播放 TTS 期间停止上行录音发送，避免扬声器回声被云端识别成用户说话
+             * 导致 Speaking → Listening 后立即自我对话死循环 */
+            if (app->recorder_initialized && audio_recorder_module_is_sending(&app->recorder_mod))
+            {
+                audio_recorder_module_stop_sending(&app->recorder_mod);
+                PLOG_I("REC", "TTS 播放期间暂停上行录音发送(防回声自对话)");
+            }
             if (app->wakeup.started && !wakeup_is_feed_active(&app->wakeup))
             {
                 wakeup_resume_feed(&app->wakeup);
