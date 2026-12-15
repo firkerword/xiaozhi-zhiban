@@ -1,0 +1,632 @@
+﻿#include "protocol_handler.h"
+#include "plog.h"
+#include "json_util.h"
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <stdint.h>
+#include <unistd.h>
+#include <time.h>
+#include <errno.h>
+#include <arpa/inet.h>
+#include <sys/prctl.h>
+#include <sys/time.h>
+#include <sched.h>
+
+const char *proto_find_json_str(const char *json, size_t json_len, const char *key, char *out, int out_size)
+{
+    if (!out || out_size <= 0 || !json || !key)
+        return NULL;
+    out[0] = '\0';
+    /* 长度受限解析: 只匹配顶层直接成员, 不要求输入以 '\0' 结尾 */
+    if (json_object_get_str(json, json_len, key, out, out_size) == 1)
+        return out;
+    return NULL;
+}
+
+int proto_find_json_int(const char *json, size_t json_len, const char *key)
+{
+    int64_t v = 0;
+    if (!json || !key)
+        return -1;
+    if (json_object_get_int64(json, json_len, key, &v) != 1)
+        return -1;
+    if (v < INT32_MIN || v > INT32_MAX)
+        return -1;
+    return (int)v;
+}
+
+static void handle_hello_message(protocol_handler_t *proto, const char *data, size_t len)
+{
+    pthread_mutex_lock(&proto->mutex);
+
+    proto_find_json_str(data, len, "session_id", proto->session_id, sizeof(proto->session_id));
+
+    proto->server_sample_rate = 24000;
+    proto->server_frame_duration = 60;
+
+    json_val_t audio_params;
+    if (json_object_get(data, len, "audio_params", &audio_params) == 1 &&
+        audio_params.type == JSON_OBJECT)
+    {
+        int64_t rate = 0, frame = 0;
+        if (json_object_get_int64(audio_params.start, audio_params.len, "sample_rate", &rate) == 1 &&
+            rate > 0 && rate <= 192000)
+            proto->server_sample_rate = (int)rate;
+        if (json_object_get_int64(audio_params.start, audio_params.len, "frame_duration", &frame) == 1 &&
+            frame > 0 && frame <= 1000)
+            proto->server_frame_duration = (int)frame;
+    }
+
+    proto->hello_received = true;
+    PLOG_I("PROTO", "收到hello: 会话=%s 采样率=%d 帧时长=%d",
+           proto->session_id, proto->server_sample_rate, proto->server_frame_duration);
+
+    pthread_cond_signal(&proto->hello_cond);
+    pthread_mutex_unlock(&proto->mutex);
+}
+
+static void on_ws_data(void *user_data, const char *data, size_t len, bool binary)
+{
+    protocol_handler_t *proto = (protocol_handler_t *)user_data;
+    if (!proto)
+        return;
+
+    if (binary)
+    {
+        if (len < sizeof(binary_header_v2_t))
+        {
+            PLOG_W("PROTO", "帧过短: len=%d < %zu, 丢弃",
+                   (int)len, sizeof(binary_header_v2_t));
+            return;
+        }
+
+        binary_header_v2_t header;
+        memcpy(&header, data, sizeof(header));
+
+        uint16_t version = ntohs(header.version);
+        uint16_t type = ntohs(header.type);
+        uint32_t ts = ntohl(header.timestamp);
+        uint32_t psize = ntohl(header.payload_size);
+
+        if (psize == 0 || sizeof(binary_header_v2_t) + psize != len)
+        {
+            PLOG_W("PROTO", "帧解析失败: ver=%u type=%u psize=%u len=%d, 丢弃",
+                   version, type, psize, (int)len);
+            return;
+        }
+
+        if (type == 1)
+        {
+            if (proto->on_json)
+                proto->on_json((const char *)(data + sizeof(binary_header_v2_t)), psize, proto->user_data);
+            return;
+        }
+
+        audio_packet_t packet;
+        memset(&packet, 0, sizeof(packet));
+        packet.sample_rate = proto->server_sample_rate;
+        packet.frame_duration = proto->server_frame_duration;
+        packet.timestamp = ts;
+
+        size_t copy_len = psize;
+        if (copy_len > PROTO_MAX_AUDIO_PAYLOAD)
+            copy_len = PROTO_MAX_AUDIO_PAYLOAD;
+        memcpy(packet.payload, data + sizeof(binary_header_v2_t), copy_len);
+        packet.payload_size = copy_len;
+
+        if (proto->on_audio)
+            proto->on_audio(&packet, proto->user_data);
+    }
+    else
+    {
+        char type_str[64] = {0};
+        proto_find_json_str(data, len, "type", type_str, sizeof(type_str));
+
+        if (strcmp(type_str, "hello") == 0)
+            handle_hello_message(proto, data, len);
+
+        if (proto->on_json)
+            proto->on_json(data, len, proto->user_data);
+    }
+}
+
+static void on_ws_connected(void *user_data)
+{
+    protocol_handler_t *proto = (protocol_handler_t *)user_data;
+    if (!proto) return;
+    PLOG_I("PROTO", "WebSocket已连接");
+}
+
+static void on_ws_disconnected(void *user_data)
+{
+    protocol_handler_t *proto = (protocol_handler_t *)user_data;
+    if (!proto) return;
+    PLOG_I("PROTO", "WebSocket已断开");
+    proto->connected = false;
+    pthread_mutex_lock(&proto->mutex);
+    pthread_cond_signal(&proto->hello_cond);
+    pthread_mutex_unlock(&proto->mutex);
+    if (proto->on_disconnected)
+        proto->on_disconnected(proto->user_data);
+}
+
+static void on_ws_error(void *user_data, const char *error)
+{
+    protocol_handler_t *proto = (protocol_handler_t *)user_data;
+    if (!proto) return;
+    PLOG_E("PROTO", "WebSocket错误: %s", error);
+    if (proto->on_error)
+        proto->on_error(error, proto->user_data);
+}
+
+static void *send_thread_func(void *arg)
+{
+    protocol_handler_t *proto = (protocol_handler_t *)arg;
+    prctl(PR_SET_NAME, "audio_send");
+
+    PLOG_I("PROTO", "发送线程已启动");
+
+    while (proto->send_thread_running)
+    {
+        pthread_mutex_lock(&proto->send_queue_mutex);
+
+        while (proto->send_queue_count == 0 && proto->send_thread_running)
+        {
+            /* 无限期等待(2026-08-31: 原100ms超时=会话期每秒10次空唤醒;
+             * 入队547行/destroy 344行/disconnect 477行均有 signal, 唤醒不缺) */
+            pthread_cond_wait(&proto->send_queue_cond, &proto->send_queue_mutex);
+        }
+
+        if (!proto->send_thread_running)
+        {
+            pthread_mutex_unlock(&proto->send_queue_mutex);
+            break;
+        }
+
+        if (proto->send_queue_count == 0)
+        {
+            pthread_mutex_unlock(&proto->send_queue_mutex);
+            continue;
+        }
+
+        uint8_t frame_data[PROTO_MAX_AUDIO_PAYLOAD];
+        size_t frame_len = proto->send_queue_len[proto->send_queue_head];
+        memcpy(frame_data, proto->send_queue[proto->send_queue_head], frame_len);
+
+        proto->send_queue_head = (proto->send_queue_head + 1) % PROTO_SEND_QUEUE_SIZE;
+        proto->send_queue_count--;
+
+        pthread_mutex_unlock(&proto->send_queue_mutex);
+
+        if (!websocket_is_connected(&proto->ws))
+        {
+            pthread_mutex_lock(&proto->send_queue_mutex);
+            proto->send_queue_head = 0;
+            proto->send_queue_tail = 0;
+            proto->send_queue_count = 0;
+            proto->send_thread_running = 0;
+            pthread_mutex_unlock(&proto->send_queue_mutex);
+            break;
+        }
+
+        if (!websocket_send_binary(&proto->ws, frame_data, frame_len))
+        {
+            PLOG_D("PROTO", "发送音频帧失败，停止发送线程");
+            pthread_mutex_lock(&proto->send_queue_mutex);
+            proto->send_queue_head = 0;
+            proto->send_queue_tail = 0;
+            proto->send_queue_count = 0;
+            proto->send_thread_running = 0;
+            pthread_mutex_unlock(&proto->send_queue_mutex);
+            break;
+        }
+    }
+
+    PLOG_I("PROTO", "发送线程已停止");
+    return NULL;
+}
+
+int protocol_handler_init(protocol_handler_t *proto, protocol_config_t *config)
+{
+    if (!proto || !config)
+        return -1;
+
+    memset(proto, 0, sizeof(protocol_handler_t));
+    memcpy(&proto->config, config, sizeof(protocol_config_t));
+
+    pthread_mutex_init(&proto->mutex, NULL);
+    pthread_cond_init(&proto->hello_cond, NULL);
+    pthread_mutex_init(&proto->send_queue_mutex, NULL);
+    pthread_cond_init(&proto->send_queue_cond, NULL);
+    timestamp_queue_init(&proto->ts_queue);
+
+    websocket_init(&proto->ws);
+    if (config->ping_interval_ms > 0)
+        proto->ws.ping_interval_ms = config->ping_interval_ms;
+    websocket_set_callbacks(&proto->ws, on_ws_data, on_ws_connected, on_ws_disconnected, on_ws_error, proto);
+
+    /* 2026-08-27 定论(交叉矩阵实验): hello 不响应的真凶是 features."aec":true,
+     * 与 version 无关(v1/v2 均通). 此处取 1 = xiaozhi-esp32 官方客户端主流形态. */
+    proto->protocol_version = 2; /* v2: 带时间戳二进制协议, 云端AEC 依赖(官方同款) */
+
+    proto->server_sample_rate = 24000;
+    proto->server_frame_duration = 60;
+
+    proto->send_thread_running = 1;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    pthread_create(&proto->send_thread, &attr, send_thread_func, proto);
+    pthread_attr_destroy(&attr);
+
+    {
+        struct sched_param sp;
+        sp.sched_priority = 10;
+        if (pthread_setschedparam(proto->send_thread, SCHED_RR, &sp) == 0)
+            PLOG_I("PROTO", "发送线程已设置 SCHED_RR 优先级 10");
+    }
+
+    PLOG_I("PROTO", "初始化完成 (protocol_version=%d, 采样率=%d, 帧时长=%d)",
+           proto->protocol_version, config->sample_rate, config->frame_duration);
+
+    return 0;
+}
+
+void protocol_handler_destroy(protocol_handler_t *proto)
+{
+    if (!proto)
+        return;
+
+    protocol_handler_disconnect(proto);
+
+    if (proto->send_thread)
+    {
+        proto->send_thread_running = 0;
+        pthread_cond_signal(&proto->send_queue_cond);
+        pthread_join(proto->send_thread, NULL);
+        proto->send_thread = 0;
+    }
+
+    websocket_destroy(&proto->ws);
+
+    timestamp_queue_destroy(&proto->ts_queue);
+
+    pthread_mutex_destroy(&proto->mutex);
+    pthread_cond_destroy(&proto->hello_cond);
+    pthread_mutex_destroy(&proto->send_queue_mutex);
+    pthread_cond_destroy(&proto->send_queue_cond);
+}
+
+void protocol_handler_set_callbacks(protocol_handler_t *proto,
+                                    proto_connected_cb_t on_connected,
+                                    proto_disconnected_cb_t on_disconnected,
+                                    proto_audio_cb_t on_audio,
+                                    proto_json_cb_t on_json,
+                                    proto_error_cb_t on_error,
+                                    void *user_data)
+{
+    if (!proto) return;
+    proto->on_connected = on_connected;
+    proto->on_disconnected = on_disconnected;
+    proto->on_audio = on_audio;
+    proto->on_json = on_json;
+    proto->on_error = on_error;
+    proto->user_data = user_data;
+}
+
+static int connect_websocket(protocol_handler_t *proto)
+{
+    websocket_set_url(&proto->ws, proto->config.url);
+    websocket_set_header(&proto->ws, "Authorization", proto->config.token[0] ? proto->config.token : "Bearer ");
+    char ver_str[8];
+    snprintf(ver_str, sizeof(ver_str), "%d", proto->protocol_version);
+    websocket_set_header(&proto->ws, "Protocol-Version", ver_str);
+    websocket_set_header(&proto->ws, "Device-Id", proto->config.device_id);
+    websocket_set_header(&proto->ws, "Client-Id", proto->config.client_id);
+
+    PLOG_I("PROTO", "正在连接到 %s (Protocol-Version: %d)", proto->config.url, proto->protocol_version);
+
+    if (!proto->send_thread_running)
+    {
+        if (proto->send_thread)
+        {
+            pthread_join(proto->send_thread, NULL);
+            proto->send_thread = 0;
+        }
+        proto->send_thread_running = 1;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 64 * 1024);
+        pthread_create(&proto->send_thread, &attr, send_thread_func, proto);
+        pthread_attr_destroy(&attr);
+        {
+            struct sched_param sp;
+            sp.sched_priority = 10;
+            pthread_setschedparam(proto->send_thread, SCHED_RR, &sp);
+        }
+        PLOG_I("PROTO", "发送线程已重启");
+    }
+
+    if (!websocket_connect(&proto->ws))
+    {
+        PLOG_E("PROTO", "WebSocket连接失败: %s", websocket_get_error(&proto->ws));
+        return -1;
+    }
+
+    char hello_json[1024];
+    /* 2026-08-27 深夜实测终论: 设备侧(真实客户端指纹)发 features.aec:true + v2
+     * 同样被服务器 10s 无响应拒绝(23:34 实录, 连接超时进 Cleaning). 云端 AEC
+     * 在官方代码为编译期选项(CONFIG_USE_SERVER_AEC), 说明服务端具备该能力但
+     * 当前网关不开放. features 不声明 aec 即为本服务器唯一可行形态;
+     * 上行仍保留 BinaryProtocol2 + timestamp_queue 配对链路(官方云端 AEC 同款
+     * 机制, 若未来服务器开放只需在 features 加回 "aec":true 即可启用). */
+    /* 云端AEC(aec_mode=cloud): 官方 CONFIG_USE_SERVER_AEC 同款声明, 服务器以
+     * BinaryProtocol2 上行时间戳配对做源信号对消(设备端 timestamp_queue 已就位).
+     * 2026-08-27 实测当前网关拒绝 aec:true(10s 无响应), 故默认 local 不声明;
+     * 面板可切 cloud, 待服务器开放即用. */
+    const char *feat = proto->cloud_aec ? "\"mcp\":true,\"aec\":true" : "\"mcp\":true";
+    snprintf(hello_json, sizeof(hello_json),
+             "{\"type\":\"hello\",\"version\":%d,\"transport\":\"websocket\","
+             "\"features\":{%s},"
+             "\"audio_params\":{\"format\":\"opus\",\"sample_rate\":%d,\"channels\":%d,\"frame_duration\":%d}}",
+             proto->protocol_version, feat,
+             proto->config.sample_rate,
+             proto->config.channels,
+             proto->config.frame_duration);
+
+    PLOG_I("PROTO", "发送hello: %s", hello_json);
+
+    if (!websocket_send_text(&proto->ws, hello_json))
+    {
+        PLOG_E("PROTO", "发送hello失败");
+        websocket_disconnect(&proto->ws);
+        return -1;
+    }
+
+    proto->connected = true;
+    return 0;
+}
+
+int protocol_handler_connect(protocol_handler_t *proto)
+{
+    if (!proto)
+        return -1;
+
+    proto->hello_received = false;
+    proto->mcp_initialized = false;
+    proto->session_id[0] = '\0';
+
+    return connect_websocket(proto);
+}
+
+/* 请求中止进行中的连接流程 (由非连接线程调用)。
+ * 连接线程的 tls_transport_connect 会在 DNS/TCP/握手的检查点
+ * 看到 aborted 并尽快走失败路径返回。DNS 阻塞段无法中断,
+ * 只能等 getaddrinfo 自身超时返回。 */
+void protocol_handler_abort_connect(protocol_handler_t *proto)
+{
+    if (!proto)
+        return;
+    proto->ws.tls.aborted = 1;
+}
+
+void protocol_handler_disconnect(protocol_handler_t *proto)
+{
+    if (!proto)
+        return;
+
+    if (proto->connected || websocket_is_connected(&proto->ws))
+        websocket_disconnect(&proto->ws);
+
+    proto->connected = false;
+    proto->hello_received = false;
+    proto->mcp_initialized = false;
+    proto->session_id[0] = '\0';
+
+    if (proto->send_thread_running)
+    {
+        proto->send_thread_running = 0;
+        pthread_cond_signal(&proto->send_queue_cond);
+        pthread_join(proto->send_thread, NULL);
+        proto->send_thread = 0;
+        PLOG_I("PROTO", "断开连接时发送线程已合并");
+    }
+
+    pthread_mutex_lock(&proto->send_queue_mutex);
+    proto->send_queue_head = 0;
+    proto->send_queue_tail = 0;
+    proto->send_queue_count = 0;
+    pthread_mutex_unlock(&proto->send_queue_mutex);
+}
+
+bool protocol_handler_is_connected(protocol_handler_t *proto)
+{
+    if (!proto) return false;
+    return proto->connected && proto->hello_received;
+}
+
+int protocol_handler_poll(protocol_handler_t *proto, int timeout_ms)
+{
+    if (!proto || !proto->connected)
+        return -1;
+
+    return websocket_poll(&proto->ws, timeout_ms);
+}
+
+int protocol_handler_send_audio(protocol_handler_t *proto, const uint8_t *opus_data, size_t opus_len)
+{
+    if (!proto || !opus_data || opus_len == 0)
+        return -1;
+    if (!proto->connected || !proto->hello_received)
+        return -1;
+
+    uint8_t frame_buf[PROTO_MAX_AUDIO_PAYLOAD];
+    size_t frame_len = 0;
+
+    if (sizeof(binary_header_v2_t) + opus_len > sizeof(frame_buf))
+        return -1;
+    binary_header_v2_t hdr;
+    hdr.version = htons(2);
+    hdr.type = htons(0);
+    hdr.reserved = 0;
+    hdr.timestamp = htonl(timestamp_queue_pop(&proto->ts_queue));
+    hdr.payload_size = htonl((uint32_t)opus_len);
+    memcpy(frame_buf, &hdr, sizeof(hdr));
+    memcpy(frame_buf + sizeof(hdr), opus_data, opus_len);
+    frame_len = sizeof(hdr) + opus_len;
+
+    if (frame_len > sizeof(proto->send_queue[0]))
+        return -1;
+
+    pthread_mutex_lock(&proto->send_queue_mutex);
+
+    proto->send_total_frames++;
+
+    if (proto->send_queue_count >= PROTO_SEND_QUEUE_SIZE)
+    {
+        proto->send_queue_head = (proto->send_queue_head + 1) % PROTO_SEND_QUEUE_SIZE;
+        proto->send_queue_count--;
+        proto->send_dropped_frames++;
+    }
+
+    int idx = proto->send_queue_tail;
+    memcpy(proto->send_queue[idx], frame_buf, frame_len);
+    proto->send_queue_len[idx] = frame_len;
+
+    proto->send_queue_tail = (proto->send_queue_tail + 1) % PROTO_SEND_QUEUE_SIZE;
+    proto->send_queue_count++;
+
+    pthread_cond_signal(&proto->send_queue_cond);
+    pthread_mutex_unlock(&proto->send_queue_mutex);
+
+    return 0;
+}
+
+int protocol_handler_send_start_listening(protocol_handler_t *proto, const char *mode)
+{
+    if (!proto || !proto->connected)
+        return -1;
+
+    char json[512];
+    snprintf(json, sizeof(json),
+             "{\"session_id\":\"%s\",\"type\":\"listen\",\"state\":\"start\",\"mode\":\"%s\"}",
+             proto->session_id, mode ? mode : "auto");
+
+    PLOG_I("PROTO", "发送开始监听: 模式=%s json=%s", mode ? mode : "auto", json);
+
+    return websocket_send_text(&proto->ws, json) ? 0 : -1;
+}
+
+int protocol_handler_send_stop_listening(protocol_handler_t *proto)
+{
+    if (!proto || !proto->connected)
+        return -1;
+
+    char json[512];
+    snprintf(json, sizeof(json),
+             "{\"session_id\":\"%s\",\"type\":\"listen\",\"state\":\"stop\"}",
+             proto->session_id);
+
+    PLOG_I("PROTO", "发送停止监听");
+
+    return websocket_send_text(&proto->ws, json) ? 0 : -1;
+}
+
+int protocol_handler_send_abort(protocol_handler_t *proto, const char *reason)
+{
+    if (!proto || !proto->connected)
+        return -1;
+
+    char json[512];
+    if (reason)
+        snprintf(json, sizeof(json),
+                 "{\"session_id\":\"%s\",\"type\":\"abort\",\"reason\":\"%s\"}",
+                 proto->session_id, reason);
+    else
+        snprintf(json, sizeof(json),
+                 "{\"session_id\":\"%s\",\"type\":\"abort\"}",
+                 proto->session_id);
+
+    PLOG_I("PROTO", "发送中止: 原因=%s", reason ? reason : "无");
+
+    return websocket_send_text(&proto->ws, json) ? 0 : -1;
+}
+
+int protocol_handler_send_json(protocol_handler_t *proto, const char *json, size_t len)
+{
+    if (!proto || !json || len == 0)
+        return -1;
+    if (!proto->connected || !proto->hello_received)
+        return -1;
+
+    PLOG_D("PROTO", "发送JSON: %.*s", (int)(len > 200 ? 200 : len), json);
+
+    return websocket_send_text(&proto->ws, json) ? 0 : -1;
+}
+
+void protocol_handler_clear_send_queue(protocol_handler_t *proto)
+{
+    if (!proto) return;
+    pthread_mutex_lock(&proto->send_queue_mutex);
+    proto->send_queue_head = 0;
+    proto->send_queue_tail = 0;
+    proto->send_queue_count = 0;
+    pthread_mutex_unlock(&proto->send_queue_mutex);
+    PLOG_I("PROTO", "发送队列已清空 (总计=%llu 丢弃=%llu 丢弃率=%.1f%%)",
+           (unsigned long long)proto->send_total_frames,
+           (unsigned long long)proto->send_dropped_frames,
+           proto->send_total_frames > 0 ? (float)proto->send_dropped_frames * 100 / proto->send_total_frames : 0);
+}
+
+void timestamp_queue_init(timestamp_queue_t *q)
+{
+    if (!q) return;
+    memset(q, 0, sizeof(*q));
+    pthread_mutex_init(&q->mutex, NULL);
+}
+
+void timestamp_queue_destroy(timestamp_queue_t *q)
+{
+    if (!q) return;
+    pthread_mutex_destroy(&q->mutex);
+}
+
+void timestamp_queue_push(timestamp_queue_t *q, uint32_t ts)
+{
+    if (!q) return;
+    pthread_mutex_lock(&q->mutex);
+    if (q->count >= PROTO_MAX_TIMESTAMPS)
+    {
+        q->head = (q->head + 1) % PROTO_MAX_TIMESTAMPS;
+        q->count--;
+    }
+    int idx = (q->head + q->count) % PROTO_MAX_TIMESTAMPS;
+    q->timestamps[idx] = ts;
+    q->count++;
+    pthread_mutex_unlock(&q->mutex);
+}
+
+uint32_t timestamp_queue_pop(timestamp_queue_t *q)
+{
+    if (!q) return 0;
+    pthread_mutex_lock(&q->mutex);
+    uint32_t ts = 0;
+    if (q->count > 0)
+    {
+        ts = q->timestamps[q->head];
+        q->head = (q->head + 1) % PROTO_MAX_TIMESTAMPS;
+        q->count--;
+    }
+    pthread_mutex_unlock(&q->mutex);
+    return ts;
+}
+
+void timestamp_queue_clear(timestamp_queue_t *q)
+{
+    if (!q) return;
+    pthread_mutex_lock(&q->mutex);
+    q->head = 0;
+    q->count = 0;
+    pthread_mutex_unlock(&q->mutex);
+}
