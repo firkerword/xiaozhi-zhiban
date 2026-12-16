@@ -315,6 +315,8 @@ static int g_wake_to_clock = 0;
 static int g_wake_to_clock_retry = 0;
 static uint64_t g_last_settings_tap_ms = 0;
 static char g_touch_path[64] = {0};
+static uint64_t g_last_wd_refresh_ms = 0;
+static uint64_t g_last_screen_timer_reset_ms = 0;
 static uint64_t g_clock_input_guard_ms = 0;
 static int g_abs_active = 0;
 static int g_abs_fired = 0;
@@ -590,6 +592,38 @@ static int64_t launcher_watchdog_remaining_ms(int pid, const char *name)
         return (wd > now) ? (int64_t)(wd - now) : -(int64_t)(now - wd);
     }
     return -1;
+}
+
+/* ??/??/???? launcher ??????? launcher ???????
+ * ???????????????????????????????????? */
+static int launcher_watchdog_extend(int pid, const char *name, uint64_t extend_ms)
+{
+    int fd = open(APPLIST_PATH, O_RDWR);
+    if (fd < 0) return -1;
+    unsigned char buf[5136];
+    int n = (int)read(fd, buf, sizeof(buf));
+    if (n < 0x28 + 0x188) { close(fd); return -1; }
+    int rc = -1;
+    for (int base = 0x28; base + 0x188 <= n; base += 0x188) {
+        int epid;
+        memcpy(&epid, buf + base, 4);
+        char ename[33];
+        memcpy(ename, buf + base + 4, 32);
+        ename[32] = '\0';
+        if (epid == 0 && ename[0] == '\0') continue;
+        if (epid != pid && strcmp(ename, name) != 0) continue;
+        uint64_t wd;
+        memcpy(&wd, buf + base + 0x70, 8);
+        uint64_t target = mono_ms() + extend_ms;
+        if (wd == 0 || target > wd) {
+            if (pwrite(fd, &target, 8, base + 0x70) == 8) rc = 0;
+        } else {
+            rc = 0;
+        }
+        break;
+    }
+    close(fd);
+    return rc;
 }
 
 /* ---------------- 输入设备 ---------------- */
@@ -3865,6 +3899,16 @@ int main(int argc, char **argv)
             }
         }
         config_watch_tick(now);
+        if (g_launcher_pid > 0) {
+            if (now - g_last_wd_refresh_ms >= 1000) {
+                g_last_wd_refresh_ms = now;
+                launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+            }
+            if (now - g_last_screen_timer_reset_ms >= 10000) {
+                g_last_screen_timer_reset_ms = now;
+                msg_server_send_cmd(0x2c2e);
+            }
+        }
 
         /* 每 200ms 读一次 sair 状态 */
         if (now - g_prev_sair_poll_ms >= 200) {

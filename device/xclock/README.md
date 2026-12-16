@@ -142,7 +142,7 @@ rm -rf /var/upgrade/clock
 
 - 只写 `/sys/class/backlight/owl_backlight/{bl_power,brightness}` 和 `/dev/fb0`，不改任何只读系统分区或原厂库
 - 进入时钟前保存完整的双缓冲帧缓冲（两页），时钟同时绘制到两页，退出或息屏前整体原样写回；退出/唤醒时显式把 `fb0/pan` 切回 page0；配合 sair 调用 `systime_exit_screensaver()` 退出原厂 launcher 屏保态，避免原厂屏保停在旧帧导致黑屏/画面卡住/无字幕
-- 显示时钟期间短暂 `SIGSTOP` 原厂 `launcher`，进入息屏前立即 `SIGCONT` 恢复；进入前和显示中会检查 `app_running_list` 中 launcher 的软件看门狗余量，余量不足会提前退出，最长暂停 25 秒
+- 显示时钟/设置/留言期间暂停原厂 `launcher`（`SIGSTOP`），退出或息屏前立即 `SIGCONT` 恢复；暂停期间每 1 秒续期 `app_running_list` 中 launcher 的软件看门狗到期时间，并每 10 秒发送 `msg_server 0x2c2e` 重置系统屏保计时，避免用户停留在时钟设置页时被看门狗自动保存退出或系统屏保突然息屏；仍保留看门狗余量不足时的兜底提前退出逻辑
 - 时钟/息屏期间用 `EVIOCGRAB` 独占触摸（goodix-ts）与电源键（atc260x_onoff），首次输入只用于退出
 - 通过轮询 `/tmp/sair_status.json` 的 `state` 判断语音唤醒与会话状态；`Starting/Activating` 不算语音会话，避免热更新/重启误亮屏
 - 语音会话结束（状态回到 `Idle`）后默认 10 秒自动回到时钟（`VOICE_END_SEC` 可调 1-120 秒），不再等满 `IDLE_SEC` 导致原厂 launcher 切黑页期间出现黑屏低亮空档
