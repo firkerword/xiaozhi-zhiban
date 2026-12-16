@@ -81,7 +81,19 @@
 
 ## 安装方法
 
+> 部署顺序参考上游源码的刷机/部署流程：电脑安装 ADB → USB 连接设备 → 先部署 `xwebd` → 再部署 `sair` → 重启生效 → 小智平台绑定设备并配置 MCP。一键脚本会按此顺序自动完成，并额外部署 `xclock`、`wakecfg` 和 launcher 菜单插件。原厂/刷机设备默认已开启 USB ADB，首次安装前请先用 `adb devices` 确认。
+
 ### 一键安装（推荐）
+
+**前置条件**
+
+- **Python 3.8+**（仅使用标准库，无需安装额外依赖）。
+- **ADB（Android platform-tools）**：[Windows 下载](https://dl.google.com/android/repository/platform-tools-latest-windows.zip) / [官方下载页](https://developer.android.com/tools/releases/platform-tools)。
+  - 可加入 PATH，也可将 `platform-tools` 目录放到仓库根目录；脚本会自动搜索常见目录和正在运行的 `adb.exe`。
+  - Windows 7 请使用 platform-tools **34.0.4 及以下版本**并优先 USB 2.0 端口；固件低于 **2.0.01.200907** 的旧设备建议先通过官方途径升级固件。
+- **USB 数据线**（支持数据传输，非纯充电线）用于首次安装；安装后日常更新可用同一局域网无线方式。
+
+**运行**
 
 仓库根目录提供一键安装脚本 `install.py`：
 
@@ -89,17 +101,21 @@
 - **Linux / macOS / WSL**：运行 `python3 install.py` 或 `./install.sh`
 - **无线安装**：设备已运行 `xwebd` 时运行 `python install.py --host <设备IP>`
 - 常用参数：`--no-reboot`（不自动重启）、`--no-menu`（不装菜单插件）、`--no-backup`（不备份）、`--dry-run`（只检查不修改）、`--adb <路径>`（指定 adb）
-- 即使 `adb` 未加入 PATH，脚本也会自动搜索常见目录，并通过正在运行的 adb 进程路径自动定位 `adb.exe`
 
 脚本会自动：
-1. 检测 ADB（USB）或通过 `--host` 使用无线 Telnet + `xwebd` 上传；
+1. 检测 ADB（USB）设备，或通过 `--host` 使用无线 Telnet + `xwebd` 上传；
 2. 备份 `test.sh`、`xclock.conf` 和已有二进制（空间不足时仅备份配置）；
-3. 安装 `xwebd`、`sair`、`xclock`、`wakecfg`、待机预览图和启动看门狗脚本；
+3. 按先 `xwebd`/看门狗、后 `sair`/`xclock`/`wakecfg` 的顺序部署组件与资源；
 4. 安装 launcher 菜单插件和标签资源（可用 `--no-menu` 跳过）；
-5. 自动补齐 `/var/upgrade/test.sh` 启动项（不会重复追加，保留现有配置）；
+5. 自动补齐 `/var/upgrade/test.sh` 启动项：`telnetd`、`/usr/bin/usb.sh ADD_FUNCTIONS adb`、`xwebd`、`boot_watchdog.sh`、`xclock`、`menu_plugin_apply.sh`；存在 `saveprofile.txt` 时自动加入 DUI profile 开机复制；
 6. 默认重启设备使配置生效并给出访问地址。
 
-> 首次安装（设备还没有 `xwebd`）需要先安装 ADB 并连接 USB。原厂系统自带 `adbd` 和 `/usr/bin/usb.sh`，但不同固件默认 USB 功能可能不同：若 `adb devices` 看不到设备，可在设备 shell 执行 `/usr/bin/usb.sh ADD_FUNCTIONS adb`（或 `mass_adb`），或把该行加入 `/var/upgrade/test.sh` 后重启，再确认 `ps | grep adbd` 和 `/sys/class/android_usb/android0/functions` 包含 `adb`。首次使用菜单插件时，重启后请依次点击 **留言、时钟、AI助手、待机、风格** 生成确认标记，否则下次启动会自动回滚。
+**首次安装与 ADB 排查**
+
+- 设备默认已开启 ADB；若 `adb devices` 看不到设备，先执行 `adb kill-server && adb start-server && adb devices`，并检查数据线和 USB 口（Win7 用 platform-tools 34.0.4 及以下，旧固件先升级）。
+- 仍无法识别时，可在设备 shell（串口 / 已有 Telnet / 启动脚本）执行 `/usr/bin/usb.sh ADD_FUNCTIONS adb`（或 `mass_adb`），或把该行加入 `/var/upgrade/test.sh` 后重启；用 `ps | grep adbd` 和 `cat /sys/class/android_usb/android0/functions` 确认包含 `adb`。
+- 安装完成后浏览器访问 `http://<设备IP>:8080/`（设备管理）和 `http://<设备IP>:8090/`（待机时钟）。
+- 首次使用菜单插件时，重启后请依次点击 **留言、时钟、AI助手、待机、风格** 生成确认标记，否则下次启动会自动回滚。
 
 ### 手动安装步骤（可选）
 
@@ -107,10 +123,10 @@
 
 ### 1. 准备工具
 
-- 电脑安装 ADB（Android platform-tools）并确认 `adb devices` 能识别设备；或直接用浏览器访问设备 `xwebd` 的 `:8080` 接口。
+- 电脑安装 ADB（Android platform-tools）并确认 `adb devices` 能识别设备；或直接用浏览器访问设备 `xwebd` 的 `:8080` 接口。识别不到设备时按上方「首次安装与 ADB 排查」处理。
 - 确保电脑和设备在同一局域网，设备已连接 WiFi。
 - 准备好待机时钟 Web 文件：`device/xclock/web/`、`device/xclock/assets/previews/`。
-- 如从源码编译，需要 Linux/WSL 和对应的 uClibc 交叉工具链（见第 5 节）。
+- 如从源码编译，需要 Linux/WSL 和对应的 uClibc 交叉工具链（见第 8 节）。
 
 ### 2. 部署设备管理服务 `xwebd`（建议先装）
 
@@ -119,10 +135,14 @@ adb push device/xwebd/prebuilt/xwebd /var/upgrade/xwebd
 adb shell "chmod 755 /var/upgrade/xwebd"
 ```
 
-确认 `/var/upgrade/test.sh` 中包含启动项（若已有则不要重复添加）：
+确认 `/var/upgrade/test.sh` 中包含以下启动项（若已有则不要重复添加；一键脚本会自动补齐）：
 
 ```sh
+/usr/bin/usb.sh ADD_FUNCTIONS adb
+busybox telnetd -p 23 -l /bin/sh
+[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt
 if [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi
+/var/upgrade/boot_watchdog.sh
 ```
 
 重启设备后，浏览器访问 `http://<设备IP>:8080/` 应能看到状态页。后续文件上传可直接使用无线接口：
@@ -264,6 +284,10 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 - 改为独立 `.so` 插件 + 开机 bind mount，不修改原厂 `.desktop`/只读分区，带首次点击确认和自动回滚保护。
 - 已改造入口：微聊→留言、推荐→时钟、AI课件→AI助手、售后→待机、收藏→风格；取消息屏入口。
 - 新增一键安装/更新脚本 `install.py`（配套 `install.bat` / `install.sh`）及 `device/menu_plugin/` 部署文件，支持 ADB 或无线 Telnet+`xwebd`，自动备份、补齐启动项并重启。
+
+**安装脚本与文档**
+
+- 参考上游源码的刷机/部署流程完善首次安装：一键脚本按先 `xwebd`、后 `sair` 等组件的顺序部署，并自动补齐 `telnetd`、`/usr/bin/usb.sh ADD_FUNCTIONS adb`、DUI `saveprofile.txt` 开机复制启动项；补充前置条件、部署顺序与 ADB 排查说明。
 
 **小智控制台（`firkerword/xiaozhi-console`）**
 

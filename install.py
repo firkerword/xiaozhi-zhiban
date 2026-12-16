@@ -9,8 +9,10 @@
   可选参数: --no-reboot --no-menu --no-backup --dry-run --adb <adb路径>
 
 说明：
+  - 参考原版部署流程：首次安装通过 USB ADB 先部署 xwebd，再部署 sair 等组件；原厂/刷机设备默认已开启 ADB。
   - 自动优先使用 ADB（USB）；没有 ADB 时提示输入设备 IP，通过 Telnet(23) + xwebd(8080) 安装。
   - 首次安装（设备还没有 xwebd）必须先通过 USB ADB 连接电脑。
+  - 自动补齐 test.sh 的 telnetd、USB ADB 保持、看门狗、xclock、菜单插件启动项。
   - 安装前会备份 test.sh / xclock.conf 等文件；不会覆盖设备已有的 xclock.conf 和菜单插件确认标记。
 """
 
@@ -248,6 +250,15 @@ TSH=/var/upgrade/test.sh
 if [ ! -f "$TSH" ]; then
   printf '#!/bin/sh\n' > "$TSH"
 fi
+if ! grep -qF 'telnetd -p 23' "$TSH" 2>/dev/null; then
+  printf '\n# Telnet 服务（远程调试 / 无线安装）\nif [ -x /bin/busybox ]; then busybox telnetd -p 23 -l /bin/sh; fi\n' >> "$TSH"
+fi
+if [ -x /usr/bin/usb.sh ] && ! grep -qF '/usr/bin/usb.sh ADD_FUNCTIONS' "$TSH" 2>/dev/null; then
+  printf '\n# 保持 USB ADB 调试可用\n/usr/bin/usb.sh ADD_FUNCTIONS adb\n' >> "$TSH"
+fi
+if [ -f /var/upgrade/saveprofile.txt ] && ! grep -qF 'saveprofile.txt /tmp/saveprofile.txt' "$TSH" 2>/dev/null; then
+  printf '\n# DUI 授权 profile 复制\n[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt\n' >> "$TSH"
+fi
 if ! grep -qF '/var/upgrade/xwebd' "$TSH" 2>/dev/null; then
   printf '\nif [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi\n' >> "$TSH"
 fi
@@ -346,6 +357,11 @@ def adb_first_device(adb):
     return None
 
 
+def log_adb_help():
+    log("ADB 排查：换支持数据传输的 USB 线并优先 USB 2.0 口；执行 adb kill-server && adb start-server && adb devices；Win7 请用 platform-tools 34.0.4 及以下；旧固件先通过官方途径升级固件。")
+    log("若设备固件未默认开启 ADB，可在设备 shell 执行 /usr/bin/usb.sh ADD_FUNCTIONS adb（或 mass_adb），或写入 /var/upgrade/test.sh 后重启，再确认 adbd 与 /sys/class/android_usb/android0/functions 包含 adb。")
+
+
 def upload_file(tr, local, remote, mode=755, dry=False):
     if not local.exists():
         log("跳过（文件不存在）: %s" % local.relative_to(ROOT))
@@ -408,17 +424,24 @@ def main():
             serial = adb_first_device(adb)
         if adb and serial:
             transport = AdbTransport(adb, serial)
-            log("使用 ADB 模式: %s (设备 %s)" % (adb, serial))
+            log("使用 ADB 模式: %s" % adb)
         else:
             if adb:
                 try:
                     r = subprocess.run([adb, "devices"], capture_output=True, timeout=10)
-                    devout = r.stdout.decode("utf-8", "replace").strip().replace("\n", " | ")
+                    lines = r.stdout.decode("utf-8", "replace").strip().splitlines()
+                    states = []
+                    for line in lines[1:]:
+                        parts = line.strip().split()
+                        if len(parts) >= 2:
+                            states.append(parts[1])
+                    devout = "online=%d states=%s" % (sum(1 for s in states if s == "device"), ",".join(states) or "none")
                 except Exception as e:
-                    devout = str(e)
-                log("已找到 adb: %s，但未检测到在线设备（adb devices: %s）" % (adb, devout[:200]))
+                    devout = type(e).__name__
+                log("已找到 adb: %s，但未检测到在线设备（%s）" % (adb, devout[:120]))
             else:
                 log("未找到 adb（请确认 platform-tools 在 PATH 中，或使用 --adb 指定 adb.exe 路径）")
+            log_adb_help()
             if not sys.stdin.isatty():
                 log("未找到 ADB 设备；请连接 USB 或使用 --host <设备IP>")
                 return 1
@@ -531,7 +554,7 @@ def main():
     try:
         tmp_post.write_text(POST_SCRIPT, encoding="utf-8", newline="\n")
         if args.dry_run:
-            log("将修补 /var/upgrade/test.sh 启动项（xwebd / boot_watchdog / xclock / menu_plugin_apply）")
+            log("将修补 /var/upgrade/test.sh 启动项（telnetd / USB ADB / xwebd / boot_watchdog / xclock / menu_plugin_apply）")
         else:
             transport.upload(tmp_post, UPGRADE + "/.install_post.sh", 755)
             rc, out = transport.run("sh /var/upgrade/.install_post.sh")
