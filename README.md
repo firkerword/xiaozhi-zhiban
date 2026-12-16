@@ -114,8 +114,15 @@
 
 - 设备默认已开启 ADB；若 `adb devices` 看不到设备，先执行 `adb kill-server && adb start-server && adb devices`（Windows 可用 `platform-tools\adb.exe`），并检查数据线和 USB 口（Win7 用 platform-tools 34.0.4 及以下，旧固件先升级）。
 - 仍无法识别时，可在设备 shell（串口 / 已有 Telnet / 启动脚本）执行 `/usr/bin/usb.sh ADD_FUNCTIONS adb`（或 `mass_adb`），或把该行加入 `/var/upgrade/test.sh` 后重启；用 `ps | grep adbd` 和 `cat /sys/class/android_usb/android0/functions` 确认包含 `adb`。
-- 安装完成后浏览器访问 `http://<设备IP>:8080/`（设备管理）和 `http://<设备IP>:8090/`（待机时钟）。
 - 首次使用菜单插件时，重启后请依次点击 **留言、时钟、AI助手、待机、风格** 生成确认标记，否则下次启动会自动回滚。
+
+**访问 `:8080` / `:8090` 的前提**
+
+- 设备已开机并已连接 WiFi，且电脑与设备在同一局域网（路由器未开启 AP 隔离/客户端隔离）。
+- 设备已部署并启动 `xwebd`（设备管理 `:8080`）和 `xclock`（待机时钟 `:8090`）；首次安装需重启设备后才会启动。
+- 已获取设备当前局域网 IP：可在路由器后台查看，或在设备上执行 `ip -4 addr show wlan0`，Windows 可用 `platform-tools\adb.exe shell "ip -4 addr show wlan0"` 查看 `inet` 地址。
+- 仅用 USB 连接、设备暂未联网时无法通过局域网 IP 访问；可临时使用 ADB 端口转发：`platform-tools\adb.exe forward tcp:8080 tcp:8080`，然后浏览器打开 `http://127.0.0.1:8080/`（待机时钟同理转发 `tcp:8090` 后打开 `http://127.0.0.1:8090/`）。
+- 一键脚本在 ADB 模式下会自动读取设备 WiFi IP 并打印访问地址；读取不到时会提示检查联网状态和 USB 转发方式。
 
 ### 手动安装步骤（可选）
 
@@ -145,7 +152,7 @@ if [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi
 /var/upgrade/boot_watchdog.sh
 ```
 
-重启设备后，浏览器访问 `http://<设备IP>:8080/` 应能看到状态页。后续文件上传可直接使用无线接口：
+重启设备后，在满足上方「访问 `:8080` / `:8090` 的前提」时浏览器访问 `http://<设备IP>:8080/` 应能看到状态页（或先用 `adb forward tcp:8080 tcp:8080` 访问 `http://127.0.0.1:8080/`）。后续文件上传可直接使用无线接口：
 
 ```sh
 curl -X POST -H "X-Filename: clock/xclock" --data-binary @device/xclock/prebuilt/xclock \
@@ -290,6 +297,7 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 
 - 仓库内置官方 Windows `platform-tools/`（ADB 31.0.3，兼容 Win7），一键脚本优先使用，实现下载后双击即装，无需另装 ADB。
 - 参考上游源码的刷机/部署流程完善首次安装：一键脚本按先 `xwebd`、后 `sair` 等组件的顺序部署，并自动补齐 `telnetd`、`/usr/bin/usb.sh ADD_FUNCTIONS adb`、DUI `saveprofile.txt` 开机复制启动项；补充前置条件、部署顺序与 ADB 排查说明。
+- 补充访问 `:8080` / `:8090` 的前提说明（设备联网、同一局域网、服务已启动）；ADB 模式自动读取设备 WiFi IP，读取不到时提示 USB 端口转发访问方式。
 
 **小智控制台（`firkerword/xiaozhi-console`）**
 

@@ -358,6 +358,21 @@ def adb_first_device(adb):
     return None
 
 
+def adb_wlan_ip(adb, serial=None):
+    """通过 ADB 读取设备 wlan0 的局域网 IPv4；未联网时返回 None。"""
+    base = [adb] + (["-s", serial] if serial else [])
+    for cmd in ("ip -4 addr show wlan0 2>/dev/null", "ifconfig wlan0 2>/dev/null"):
+        try:
+            r = subprocess.run(base + ["shell", cmd], capture_output=True, timeout=10)
+        except Exception:
+            continue
+        out = (r.stdout + r.stderr).decode("utf-8", "replace")
+        m = re.search(r"inet (?:addr:)?(\d{1,3}(?:\.\d{1,3}){3})", out)
+        if m and not m.group(1).startswith("127."):
+            return m.group(1)
+    return None
+
+
 def log_adb_help():
     log("ADB 排查：Windows 已内置 platform-tools 31.0.3（兼容 Win7），请确认 platform-tools 目录完整；换支持数据传输的 USB 线并优先 USB 2.0 口；执行 adb kill-server && adb start-server && adb devices；旧固件先通过官方途径升级固件。")
     log("若设备固件未默认开启 ADB，可在设备 shell 执行 /usr/bin/usb.sh ADD_FUNCTIONS adb（或 mass_adb），或写入 /var/upgrade/test.sh 后重启，再确认 adbd 与 /sys/class/android_usb/android0/functions 包含 adb。")
@@ -412,6 +427,7 @@ def main():
     host = args.host
     transport = None
     serial = None
+    device_ip = None
     if host:
         try:
             transport = NetworkTransport(host, args.telnet_port, args.http_port)
@@ -426,6 +442,7 @@ def main():
         if adb and serial:
             transport = AdbTransport(adb, serial)
             log("使用 ADB 模式: %s" % adb)
+            device_ip = adb_wlan_ip(adb, serial)
         else:
             if adb:
                 try:
@@ -574,8 +591,15 @@ def main():
         log("dry-run 完成，未修改设备。")
         return 0
 
-    log("安装完成。设备: http://%s:%d/  待机时钟: http://%s:%d/" % (
-        host or "<设备IP>", args.http_port, host or "<设备IP>", 8090))
+    web_host = host or device_ip
+    if web_host:
+        log("安装完成。设备管理: http://%s:%d/  待机时钟: http://%s:8090/" % (
+            web_host, args.http_port, web_host))
+    else:
+        log("安装完成，但暂未读取到设备 WiFi IP。请确认设备已连接 WiFi 且与电脑同一局域网，再用设备当前 IP 访问 http://<设备IP>:%d/ 与 http://<设备IP>:8090/。" % args.http_port)
+    if isinstance(transport, AdbTransport):
+        log("USB 直连访问：%s forward tcp:%d tcp:%d 后打开 http://127.0.0.1:%d/（待机时钟同理转发 tcp:8090）。" % (
+            os.path.basename(adb), args.http_port, args.http_port, args.http_port))
     if menu_enabled:
         log("提示：首次安装菜单插件后，请依次点击 留言、时钟、AI助手、待机、风格 确认一次，否则下次启动会自动回滚。")
     if args.no_reboot:
