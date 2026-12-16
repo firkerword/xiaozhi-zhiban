@@ -51,6 +51,7 @@
 #define BL_POWER           BL_BASE "bl_power"
 #define BL_BRIGHTNESS      BL_BASE "brightness"
 #define GOODIX_KEY_HOME    102
+#define GOODIX_KEY_BACK    30
 
 #define BATT_CAP_PATH      "/sys/class/power_supply/battery/capacity"
 #define BATT_STATUS_PATH   "/sys/class/power_supply/battery/status"
@@ -304,6 +305,9 @@ static int g_tap_pending = 0;
 static int g_tap_x = 0;
 static int g_tap_y = 0;
 static int g_key_input = 0;
+static int g_last_key_code = 0;
+static uint64_t g_touch_abs_ms = 0;
+static int g_settings_sel = 0;
 
 /* 机器端设置界面编辑态 */
 static clock_cfg_t g_set_cfg;
@@ -661,10 +665,12 @@ static int drain_inputs(int *wake)
             if (n != (ssize_t)sizeof(ev)) break;
             if (ev.type == EV_ABS) {
                 if (ev.code == ABS_MT_POSITION_X) {
+                    g_touch_abs_ms = mono_ms();
                     g_touch_x = ev.value;
                     if (g_touch_x < 0) g_touch_x = 0;
                     if (g_touch_x > LS_W - 1) g_touch_x = LS_W - 1;
                 } else if (ev.code == ABS_MT_POSITION_Y) {
+                    g_touch_abs_ms = mono_ms();
                     g_touch_y = ev.value;
                     if (g_touch_y < 0) g_touch_y = 0;
                     if (g_touch_y > LS_H - 1) g_touch_y = LS_H - 1;
@@ -703,6 +709,7 @@ static int drain_inputs(int *wake)
                     if (ev.value == 1) {
                         got = 1;
                         g_key_input = 1;
+                        g_last_key_code = ev.code;
                         g_home_down = 1;
                         g_home_down_ms = mono_ms();
                         g_home_long_release = 0;
@@ -717,6 +724,7 @@ static int drain_inputs(int *wake)
                 } else if (ev.value == 1) {
                     got = 1;
                     g_key_input = 1;
+                    g_last_key_code = ev.code;
                 }
             }
         }
@@ -2694,7 +2702,7 @@ static void render_settings_page(void)
     ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
     ui_fill_rect(0, 0, LS_W, 4, c_accent);
     ui_draw_text(28, 12, "时钟设置", 30, c_accent);
-    ui_draw_text(226, 22, "点按 < > 或 - + 调整，保存后立即生效", 16, c_dim);
+    ui_draw_text(226, 22, "触摸点按，或 HOME 切换 / 音量± 调整 / BACK 取消", 16, c_dim);
 
     static const char *labels[7] = {
         "时钟风格", "无操作进入时钟", "时钟显示时长", "语音结束回时钟", "长按 HOME 唤出", "待机时钟功能", "低电量省电"
@@ -2703,7 +2711,7 @@ static void render_settings_page(void)
     for (int i = 0; i < 7; i++) {
         int y = SET_ROW_Y0 + i * SET_ROW_STEP;
         ui_fill_rect(20, y, 760, SET_ROW_H, c_row);
-        ui_frame_rect(20, y, 760, SET_ROW_H, c_line);
+        ui_frame_rect(20, y, 760, SET_ROW_H, i == g_settings_sel ? c_accent : c_line);
         ui_draw_text(40, y + 9, labels[i], 20, c_dim);
 
         if (i == 0) {
@@ -2739,10 +2747,10 @@ static void render_settings_page(void)
 
     /* 底部按钮 */
     ui_fill_rect(430, 398, 150, 48, RGB565(45, 55, 75));
-    ui_frame_rect(430, 398, 150, 48, RGB565(90, 105, 130));
+    ui_frame_rect(430, 398, 150, 48, g_settings_sel == 7 ? c_accent : RGB565(90, 105, 130));
     ui_draw_text_centered(505, 410, "取消", 22, c_txt);
     ui_fill_rect(596, 398, 180, 48, RGB565(24, 110, 180));
-    ui_frame_rect(596, 398, 180, 48, c_accent);
+    ui_frame_rect(596, 398, 180, 48, g_settings_sel == 8 ? RGB565(255, 210, 120) : c_accent);
     ui_draw_text_centered(686, 410, "保存并返回", 22, c_txt);
 }
 
@@ -2789,6 +2797,35 @@ static void settings_finish(int save)
     render_clock_into_fb();
 }
 
+static void settings_adjust(int i, int dir)
+{
+    int left = (dir < 0);
+    if (i == 0) {
+        if (left) g_set_cfg.style = (style_id_t)((g_set_cfg.style + STYLE_COUNT - 1) % STYLE_COUNT);
+        else g_set_cfg.style = (style_id_t)((g_set_cfg.style + 1) % STYLE_COUNT);
+    } else if (i == 1) {
+        g_set_cfg.idle_sec += left ? -10 : 10;
+        if (g_set_cfg.idle_sec < 3) g_set_cfg.idle_sec = 3;
+        if (g_set_cfg.idle_sec > 7200) g_set_cfg.idle_sec = 7200;
+    } else if (i == 2) {
+        g_set_cfg.clock_sec += left ? -5 : 5;
+        if (g_set_cfg.clock_sec < 2) g_set_cfg.clock_sec = 2;
+        if (g_set_cfg.clock_sec > CLOCK_SEC_MAX) g_set_cfg.clock_sec = CLOCK_SEC_MAX;
+    } else if (i == 3) {
+        g_set_cfg.voice_end_sec += left ? -5 : 5;
+        if (g_set_cfg.voice_end_sec < 1) g_set_cfg.voice_end_sec = 1;
+        if (g_set_cfg.voice_end_sec > 120) g_set_cfg.voice_end_sec = 120;
+    } else if (i == 4) {
+        g_set_cfg.home_longpress_ms += left ? -100 : 100;
+        if (g_set_cfg.home_longpress_ms < 300) g_set_cfg.home_longpress_ms = 300;
+        if (g_set_cfg.home_longpress_ms > 5000) g_set_cfg.home_longpress_ms = 5000;
+    } else if (i == 5) {
+        g_set_cfg.enabled = !g_set_cfg.enabled;
+    } else if (i == 6) {
+        g_set_cfg.power_save = !g_set_cfg.power_save;
+    }
+}
+
 static void settings_handle_tap(int x, int y)
 {
     g_settings_last_touch_ms = mono_ms();
@@ -2804,31 +2841,8 @@ static void settings_handle_tap(int x, int y)
         int ry = SET_ROW_Y0 + i * SET_ROW_STEP;
         if (!ui_pt_in(x, y, 510, ry + 2, 122, 36))
             continue;
-        int left = (x < 565);
-        if (i == 0) {
-            if (left) g_set_cfg.style = (style_id_t)((g_set_cfg.style + STYLE_COUNT - 1) % STYLE_COUNT);
-            else g_set_cfg.style = (style_id_t)((g_set_cfg.style + 1) % STYLE_COUNT);
-        } else if (i == 1) {
-            g_set_cfg.idle_sec += left ? -10 : 10;
-            if (g_set_cfg.idle_sec < 3) g_set_cfg.idle_sec = 3;
-            if (g_set_cfg.idle_sec > 7200) g_set_cfg.idle_sec = 7200;
-        } else if (i == 2) {
-            g_set_cfg.clock_sec += left ? -5 : 5;
-            if (g_set_cfg.clock_sec < 2) g_set_cfg.clock_sec = 2;
-            if (g_set_cfg.clock_sec > CLOCK_SEC_MAX) g_set_cfg.clock_sec = CLOCK_SEC_MAX;
-        } else if (i == 3) {
-            g_set_cfg.voice_end_sec += left ? -5 : 5;
-            if (g_set_cfg.voice_end_sec < 1) g_set_cfg.voice_end_sec = 1;
-            if (g_set_cfg.voice_end_sec > 120) g_set_cfg.voice_end_sec = 120;
-        } else if (i == 4) {
-            g_set_cfg.home_longpress_ms += left ? -100 : 100;
-            if (g_set_cfg.home_longpress_ms < 300) g_set_cfg.home_longpress_ms = 300;
-            if (g_set_cfg.home_longpress_ms > 5000) g_set_cfg.home_longpress_ms = 5000;
-        } else if (i == 5) {
-            g_set_cfg.enabled = !g_set_cfg.enabled;
-        } else {
-            g_set_cfg.power_save = !g_set_cfg.power_save;
-        }
+        g_settings_sel = i;
+        settings_adjust(i, (x < 565) ? -1 : 1);
         render_settings_ui();
         return;
     }
@@ -2838,6 +2852,7 @@ static void enter_settings(void)
 {
     if (g_state != ST_CLOCK) return;
     g_set_cfg = g_cfg;
+    g_settings_sel = 0;
     g_state = ST_SETTINGS;
     g_settings_last_touch_ms = mono_ms();
     log_msg("enter SETTINGS");
@@ -3556,6 +3571,8 @@ int main(int argc, char **argv)
         drain_inputs(&input_event);
         int key_input = g_key_input;
         g_key_input = 0;
+        int key_code = g_last_key_code;
+        g_last_key_code = 0;
         if (g_in_count < 2 && now - g_in_retry_ms >= 2000) {
             g_in_retry_ms = now;
             open_input_devices();
@@ -3685,8 +3702,28 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            if (key_input || sair_active || g_sim_wake) {
-                const char *why = key_input ? "input" : (sair_active ? "voice" : "signal");
+            if (key_input) {
+                if (key_code == GOODIX_KEY_HOME) {
+                    int tx = 400, ty = 445;
+                    if (g_touch_abs_ms && now - g_touch_abs_ms < 500) {
+                        tx = g_touch_x;
+                        ty = g_touch_y;
+                    }
+                    log_msg("clock HOME key -> settings tap x=%d y=%d", tx, ty);
+                    if (ui_pt_in(tx, ty, 300, 390, 200, 89) ||
+                        ui_pt_in(ty, tx, 300, 390, 200, 89)) {
+                        enter_settings();
+                        continue;
+                    }
+                }
+                g_sim_wake = 0;
+                g_voice_end_ms = 0;
+                leave_clock(0, 0, "input");
+                load_config();
+                continue;
+            }
+            if (sair_active || g_sim_wake) {
+                const char *why = sair_active ? "voice" : "signal";
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 leave_clock(0, 0, why);
@@ -3767,6 +3804,29 @@ int main(int argc, char **argv)
                 continue;
             }
             if (key_input) {
+                if (key_code == GOODIX_KEY_HOME) {
+                    if (g_settings_sel == 7) {
+                        settings_finish(0);
+                        continue;
+                    }
+                    if (g_settings_sel == 8) {
+                        settings_finish(1);
+                        continue;
+                    }
+                    g_settings_sel = (g_settings_sel + 1) % 9;
+                    g_settings_last_touch_ms = now;
+                    log_msg("settings HOME select=%d", g_settings_sel);
+                    render_settings_ui();
+                    continue;
+                }
+                if (key_code == 114 || key_code == 115) {
+                    if (g_settings_sel < 7)
+                        settings_adjust(g_settings_sel, key_code == 115 ? 1 : -1);
+                    g_settings_last_touch_ms = now;
+                    log_msg("settings key=%d row=%d dir=%d", key_code, g_settings_sel, key_code == 115 ? 1 : -1);
+                    render_settings_ui();
+                    continue;
+                }
                 settings_finish(0);
                 continue;
             }
