@@ -316,6 +316,14 @@ static int g_wake_to_clock_retry = 0;
 static uint64_t g_last_settings_tap_ms = 0;
 static char g_touch_path[64] = {0};
 static uint64_t g_clock_input_guard_ms = 0;
+static int g_abs_active = 0;
+static int g_abs_fired = 0;
+static int g_abs_have_xy = 0;
+static int g_abs_have_x = 0;
+static int g_abs_have_y = 0;
+static int g_abs_tap_ready = 0;
+static int g_abs_tap_x = 0;
+static int g_abs_tap_y = 0;
 
 /* 机器端设置界面编辑态 */
 static clock_cfg_t g_set_cfg;
@@ -708,25 +716,7 @@ static int msg_server_send_cmd(int cmd)
     return n == (ssize_t)sizeof(h) ? 0 : -1;
 }
 
-static void launcher_wake_menu(void)
-{
-    /* Prefer platform service exit_screensaver (0x2c30) + reset timer (0x2c2e),
-     * then a single HOME exits launcher idle eyes animation to desktop menu.
-     * If the service socket is unavailable, fall back to two HOME key events. */
-    if (msg_server_send_cmd(0x2c30) == 0) {
-        msleep(20);
-        msg_server_send_cmd(0x2c2e);
-        msleep(10);
-        inject_home_key(10);
-    } else {
-        inject_home_key(10);
-        msleep(50);
-        inject_home_key(10);
-    }
-    g_last_activity_ms = mono_ms();
-    g_home_down = 0;
-    g_home_long_release = 0;
-}
+
 
 static int drain_inputs(int *wake)
 {
@@ -743,41 +733,17 @@ static int drain_inputs(int *wake)
             if (ev.type == EV_ABS) {
                 if (ev.code == ABS_MT_POSITION_X || ev.code == ABS_MT_POSITION_Y ||
                     ev.code == ABS_MT_TRACKING_ID || ev.code == ABS_MT_TOUCH_MAJOR) {
-                    got = 1; /* ????????? ABS?????????????/?? */
-                }
-                if (ev.code == ABS_MT_POSITION_X) {
-                    g_touch_abs_ms = mono_ms();
-                    g_abs_tap_armed = 1;
-                    g_touch_x = ev.value;
-                    if (g_touch_x < 0) g_touch_x = 0;
-                    if (g_touch_x > LS_W - 1) g_touch_x = LS_W - 1;
-                } else if (ev.code == ABS_MT_POSITION_Y) {
-                    g_touch_abs_ms = mono_ms();
-                    g_abs_tap_armed = 1;
-                    g_touch_y = ev.value;
-                    if (g_touch_y < 0) g_touch_y = 0;
-                    if (g_touch_y > LS_H - 1) g_touch_y = LS_H - 1;
-                } else if (g_touch_down &&
-                           ((ev.code == ABS_MT_TRACKING_ID && ev.value < 0) ||
-                            (ev.code == ABS_MT_TOUCH_MAJOR && ev.value == 0))) {
-                    /* ?? goodix ?????? TRACKING_ID=-1 / TOUCH_MAJOR=0??? BTN_TOUCH=0 */
-                    uint64_t dur = mono_ms() - g_touch_down_ms;
-                    if (dur < 2500) {
-                        g_tap_pending = 1;
-                        g_tap_x = g_touch_x;
-                        g_tap_y = g_touch_y;
-                    }
-                    g_touch_down = 0;
                     got = 1;
                 }
-            } else if (ev.type == EV_KEY) {
-                if (ev.code == BTN_TOUCH) {
-                    if (ev.value == 1) {
-                        g_touch_down = 1;
-                        g_touch_down_ms = mono_ms();
-                        got = 1;
-                    } else if (ev.value == 0) {
-                        if (g_touch_down) {
+                if (ev.code == ABS_MT_TRACKING_ID) {
+                    if (ev.value >= 0) {
+                        g_abs_active = 1;
+                        g_abs_fired = 0;
+                        g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0;
+                    } else {
+                        if (g_touch_down && !g_abs_fired) {
                             uint64_t dur = mono_ms() - g_touch_down_ms;
                             if (dur < 2500) {
                                 g_tap_pending = 1;
@@ -786,6 +752,81 @@ static int drain_inputs(int *wake)
                             }
                         }
                         g_touch_down = 0;
+                        g_abs_active = 0;
+                        g_abs_fired = 0;
+                        g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0;
+                    }
+                } else if (ev.code == ABS_MT_POSITION_X) {
+                    g_touch_abs_ms = mono_ms();
+                    g_abs_tap_armed = 1;
+                    if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_x = 0; g_abs_have_y = 0; }
+                    g_abs_have_x = 1;
+                    g_abs_have_xy = (g_abs_have_x && g_abs_have_y);
+                    g_touch_x = ev.value;
+                    if (g_touch_x < 0) g_touch_x = 0;
+                    if (g_touch_x > LS_W - 1) g_touch_x = LS_W - 1;
+                } else if (ev.code == ABS_MT_POSITION_Y) {
+                    g_touch_abs_ms = mono_ms();
+                    g_abs_tap_armed = 1;
+                    if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_x = 0; g_abs_have_y = 0; }
+                    g_abs_have_y = 1;
+                    g_abs_have_xy = (g_abs_have_x && g_abs_have_y);
+                    g_touch_y = ev.value;
+                    if (g_touch_y < 0) g_touch_y = 0;
+                    if (g_touch_y > LS_H - 1) g_touch_y = LS_H - 1;
+                } else if (ev.code == ABS_MT_TOUCH_MAJOR && ev.value == 0 && g_abs_active) {
+                    if (g_touch_down && !g_abs_fired) {
+                        uint64_t dur = mono_ms() - g_touch_down_ms;
+                        if (dur < 2500) {
+                            g_tap_pending = 1;
+                            g_tap_x = g_touch_x;
+                            g_tap_y = g_touch_y;
+                        }
+                    }
+                    g_touch_down = 0;
+                    g_abs_active = 0;
+                    g_abs_fired = 0;
+                    g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0;
+                    got = 1;
+                }
+            } else if (ev.type == EV_SYN && ev.code == SYN_REPORT) {
+                if (g_abs_active && g_abs_have_xy && !g_abs_fired) {
+                    g_abs_fired = 1;
+                    g_abs_tap_ready = 1;
+                    g_abs_tap_x = g_touch_x;
+                    g_abs_tap_y = g_touch_y;
+                    g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0;
+                }
+            } else if (ev.type == EV_KEY) {
+                if (ev.code == BTN_TOUCH) {
+                    if (ev.value == 1) {
+                        g_touch_down = 1;
+                        g_touch_down_ms = mono_ms();
+                        if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0; }
+                        got = 1;
+                    } else if (ev.value == 0) {
+                        if (g_touch_down && !g_abs_fired) {
+                            uint64_t dur = mono_ms() - g_touch_down_ms;
+                            if (dur < 2500) {
+                                g_tap_pending = 1;
+                                g_tap_x = g_touch_x;
+                                g_tap_y = g_touch_y;
+                            }
+                        }
+                        g_touch_down = 0;
+                        g_abs_active = 0;
+                        g_abs_fired = 0;
+                        g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0;
                         got = 1;
                     }
                 } else if (ev.code == GOODIX_KEY_HOME) {
@@ -2383,6 +2424,12 @@ static int enter_clock(const char *reason)
         g_key_input = 0;
         g_last_key_code = 0;
         g_abs_tap_armed = 0;
+        g_abs_tap_ready = 0;
+        g_abs_active = 0;
+        g_abs_fired = 0;
+        g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0;
         g_touch_down = 0;
         g_home_down = 0;
         g_home_long_release = 0;
@@ -2448,6 +2495,90 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
     g_state = keep_backlight_off ? ST_SCREEN_OFF : ST_NORMAL;
     g_last_activity_ms = mono_ms();
     log_msg("leave CLOCK (%s) -> %s", reason, keep_backlight_off ? "SCREEN_OFF" : "NORMAL");
+}
+
+static uint32_t fb_pair_sig(void)
+{
+    if (!g_fb) return 0;
+    const uint8_t *b = (const uint8_t *)g_fb;
+    uint32_t h = 2166136261u;
+    for (int p = 0; p < 2; p++) {
+        const uint8_t *pg = b + (size_t)p * PAGE_BYTES;
+        for (int i = 0; i < (int)PAGE_BYTES; i += 997) {
+            h ^= pg[i];
+            h *= 16777619u;
+        }
+    }
+    return h;
+}
+
+/* Fast exit from clock to launcher desktop menu without rendering the launcher idle eyes:
+ * queue exit_screensaver + HOME while launcher is still SIGSTOPped, keep clock frame visible
+ * until launcher redraws menu, then restore old frame only if launcher did not redraw. */
+static void leave_clock_to_menu(const char *reason)
+{
+    grab_inputs(0);
+    int dummy = 0;
+    drain_inputs(&dummy);
+    g_tap_pending = 0;
+    g_abs_tap_ready = 0;
+    g_abs_tap_armed = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0;
+    g_key_input = 0;
+    g_last_key_code = 0;
+    g_home_down = 0;
+    g_home_long_release = 0;
+
+    if (msg_server_send_cmd(0x2c30) == 0) {
+        msleep(35);
+        msg_server_send_cmd(0x2c2e);
+        msleep(8);
+        inject_home_key(8);
+        msleep(55);
+        inject_home_key(8);
+    } else {
+        inject_home_key(10);
+        msleep(45);
+        inject_home_key(10);
+    }
+    msleep(15);
+    uint32_t sig = fb_pair_sig();
+    if (g_launcher_pid > 0) {
+        kill(g_launcher_pid, SIGCONT);
+        g_launcher_pid = 0;
+    }
+    set_backlight_on();
+    g_state = ST_NORMAL;
+    g_last_activity_ms = mono_ms();
+    int changed = 0;
+    uint64_t t0 = mono_ms();
+    while (mono_ms() - t0 < 250) {
+        msleep(10);
+        drain_inputs(&dummy);
+        g_tap_pending = 0;
+        g_abs_tap_ready = 0;
+        g_abs_tap_armed = 0;
+        g_key_input = 0;
+        g_last_key_code = 0;
+        g_home_down = 0;
+        g_home_long_release = 0;
+        if (fb_pair_sig() != sig) {
+            changed = 1;
+            msleep(20);
+            break;
+        }
+    }
+    if (!changed) {
+        if (g_fb) memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+        fb_show_page0();
+    }
+    g_clock_front = -1;
+    g_last_activity_ms = mono_ms();
+    log_msg("leave CLOCK (%s) -> MENU (redraw=%d)", reason, changed);
 }
 
 static void wake_from_screen_off(const char *reason)
@@ -2921,23 +3052,29 @@ static void settings_adjust(int i, int dir)
 static void settings_handle_tap(int x, int y)
 {
     g_settings_last_touch_ms = mono_ms();
-    if (ui_pt_in(x, y, 596, 398, 180, 48)) {
-        settings_finish(1);
+    if (y >= 372) {
+        if (x < 590) settings_finish(0);
+        else settings_finish(1);
         return;
     }
-    if (ui_pt_in(x, y, 430, 398, 150, 48)) {
-        settings_finish(0);
-        return;
-    }
+    int row = -1, best = 999;
     for (int i = 0; i < 7; i++) {
-        int ry = SET_ROW_Y0 + i * SET_ROW_STEP;
-        if (!ui_pt_in(x, y, 510, ry + 2, 122, 36))
-            continue;
-        g_settings_sel = i;
-        settings_adjust(i, (x < 565) ? -1 : 1);
-        render_settings_ui();
-        return;
+        int cy = SET_ROW_Y0 + i * SET_ROW_STEP + SET_ROW_H / 2;
+        int d = y - cy;
+        if (d < 0) d = -d;
+        if (d < best) { best = d; row = i; }
     }
+    if (row < 0 || best > 24 || x < 10 || x >= 790)
+        return;
+    g_settings_sel = row;
+    if (row >= 5) {
+        settings_adjust(row, 1);
+    } else {
+        int dir = 1;
+        if (x >= 500 && x < 565) dir = -1;
+        settings_adjust(row, dir);
+    }
+    render_settings_ui();
 }
 
 static void enter_settings(void)
@@ -2946,6 +3083,12 @@ static void enter_settings(void)
     g_set_cfg = g_cfg;
     g_settings_sel = 0;
     g_abs_tap_armed = 0;
+    g_abs_tap_ready = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    g_abs_have_xy = 0;
+        g_abs_have_x = 0;
+        g_abs_have_y = 0;
     g_last_settings_tap_ms = 0;
     g_state = ST_SETTINGS;
     g_settings_last_touch_ms = mono_ms();
@@ -3782,6 +3925,8 @@ int main(int argc, char **argv)
             if (input_event) g_voice_end_ms = 0;
             if (g_sim_wake) g_sim_wake = 0;
             g_tap_pending = 0;
+            g_abs_tap_ready = 0;
+            g_abs_tap_armed = 0;
 
             if (g_wake_to_clock) {
                 if (sair_active || !g_cfg.enabled || !g_sair_idle) {
@@ -3871,17 +4016,20 @@ int main(int argc, char **argv)
             }
             if (now < g_clock_input_guard_ms && !key_input) {
                 g_tap_pending = 0;
+                g_abs_tap_ready = 0;
                 g_abs_tap_armed = 0;
                 wait_for_events(30);
                 continue;
             }
-            if (g_tap_pending) {
+            if (g_tap_pending || g_abs_tap_ready) {
+                int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
+                int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
                 g_tap_pending = 0;
-                log_msg("clock tap x=%d y=%d", g_tap_x, g_tap_y);
+                g_abs_tap_ready = 0;
+                log_msg("clock tap x=%d y=%d", tx, ty);
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
-                leave_clock(0, 0, "input");
-                launcher_wake_menu();
+                leave_clock_to_menu("input");
                 load_config();
                 continue;
             }
@@ -3889,8 +4037,7 @@ int main(int argc, char **argv)
                 log_msg("clock key=%d -> launcher menu", key_code);
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
-                leave_clock(0, 0, "input");
-                launcher_wake_menu();
+                leave_clock_to_menu("input");
                 load_config();
                 continue;
             }
@@ -3965,10 +4112,21 @@ int main(int argc, char **argv)
             }
             wait_for_events(100);
         } else if (g_state == ST_SETTINGS) {
+            if (g_abs_tap_ready) {
+                int tx = g_abs_tap_x, ty = g_abs_tap_y;
+                g_abs_tap_ready = 0;
+                if (now - g_last_settings_tap_ms > 100) {
+                    g_last_settings_tap_ms = now;
+                    log_msg("settings touch x=%d y=%d", tx, ty);
+                    settings_handle_tap(tx, ty);
+                }
+                continue;
+            }
             if (g_tap_pending) {
                 g_tap_pending = 0;
-                if (now - g_last_settings_tap_ms > 250) {
+                if (now - g_last_settings_tap_ms > 100) {
                     g_last_settings_tap_ms = now;
+                    log_msg("settings touch fallback x=%d y=%d", g_tap_x, g_tap_y);
                     settings_handle_tap(g_tap_x, g_tap_y);
                 }
                 continue;
@@ -3980,14 +4138,8 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            if (g_abs_tap_armed && g_touch_abs_ms && now - g_touch_abs_ms >= 60) {
+            if (g_abs_tap_armed && g_touch_abs_ms && now - g_touch_abs_ms >= 120) {
                 g_abs_tap_armed = 0;
-                if (now - g_last_settings_tap_ms > 250) {
-                    g_last_settings_tap_ms = now;
-                    log_msg("settings abs tap x=%d y=%d", g_touch_x, g_touch_y);
-                    settings_handle_tap(g_touch_x, g_touch_y);
-                }
-                continue;
             }
             if (key_input) {
                 if (key_code == GOODIX_KEY_HOME) {
@@ -4044,6 +4196,7 @@ int main(int argc, char **argv)
                 g_voice_end_ms = 0;
                 g_tap_pending = 0;
                 g_abs_tap_armed = 0;
+                g_abs_tap_ready = 0;
                 if (user_input && !sair_active && g_cfg.enabled && g_sair_idle) {
                     int r = enter_clock("screen-wake");
                     if (r == 0) {
