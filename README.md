@@ -89,6 +89,7 @@
 - **Linux / macOS / WSL**：运行 `python3 install.py` 或 `./install.sh`
 - **无线安装**：设备已运行 `xwebd` 时运行 `python install.py --host <设备IP>`
 - 常用参数：`--no-reboot`（不自动重启）、`--no-menu`（不装菜单插件）、`--no-backup`（不备份）、`--dry-run`（只检查不修改）、`--adb <路径>`（指定 adb）
+- 即使 `adb` 未加入 PATH，脚本也会自动搜索常见目录，并通过正在运行的 adb 进程路径自动定位 `adb.exe`
 
 脚本会自动：
 1. 检测 ADB（USB）或通过 `--host` 使用无线 Telnet + `xwebd` 上传；

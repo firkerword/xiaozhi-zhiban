@@ -270,31 +270,67 @@ echo "test_sh_ok"
 '''
 
 
+def find_running_adb():
+    """Windows 下如果 adb server 已在运行，从进程路径定位 adb.exe（无需加入 PATH）"""
+    if os.name != "nt":
+        return None
+    try:
+        r = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             "(Get-Process adb -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1).Path"],
+            capture_output=True, timeout=12)
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            line = line.strip().strip('"')
+            if line and os.path.isfile(line):
+                return line
+    except Exception:
+        pass
+    try:
+        r = subprocess.run(["wmic", "process", "where", "name='adb.exe'", "get", "ExecutablePath", "/value"],
+                           capture_output=True, timeout=12)
+        for line in r.stdout.decode("utf-8", "replace").splitlines():
+            if line.lower().startswith("executablepath="):
+                p = line.split("=", 1)[1].strip()
+                if p and os.path.isfile(p):
+                    return p
+    except Exception:
+        pass
+    return None
+
+
 def find_adb(arg):
     candidates = []
     if arg:
         candidates.append(arg)
     candidates += ["adb", "adb.exe"]
     # 常见本地目录
-    candidates += [str(ROOT / "platform-tools" / "adb.exe"), str(ROOT / "platform-tools" / "adb")]
+    candidates += [
+        str(ROOT / "platform-tools" / "adb.exe"),
+        str(ROOT / "platform-tools" / "adb"),
+        str(ROOT.parent / "platform-tools" / "adb.exe"),
+        str(ROOT.parent / "platform-tools" / "adb"),
+    ]
+    la = os.environ.get("LOCALAPPDATA", "")
+    if la:
+        candidates.append(str(Path(la) / "Android" / "Sdk" / "platform-tools" / "adb.exe"))
+    up = os.environ.get("USERPROFILE", "")
+    if up:
+        candidates.append(str(Path(up) / "platform-tools" / "adb.exe"))
     for c in candidates:
         if not c:
             continue
-        p = c if os.path.exists(c) else None
-        if p:
-            return p
-        w = None
+        if os.path.isfile(c):
+            return c
         for d in os.environ.get("PATH", "").split(os.pathsep):
+            d = d.strip().strip('"')
+            if not d:
+                continue
             for name in (c, c + ".exe"):
                 cand = os.path.join(d, name)
                 if os.path.isfile(cand):
-                    w = cand
-                    break
-            if w:
-                break
-        if w:
-            return w
-    return None
+                    return cand
+    # 如果 adb server 已在运行（例如从其他目录启动的 adb），直接从进程定位
+    return find_running_adb()
 
 
 def adb_first_device(adb):
@@ -374,6 +410,15 @@ def main():
             transport = AdbTransport(adb, serial)
             log("使用 ADB 模式: %s (设备 %s)" % (adb, serial))
         else:
+            if adb:
+                try:
+                    r = subprocess.run([adb, "devices"], capture_output=True, timeout=10)
+                    devout = r.stdout.decode("utf-8", "replace").strip().replace("\n", " | ")
+                except Exception as e:
+                    devout = str(e)
+                log("已找到 adb: %s，但未检测到在线设备（adb devices: %s）" % (adb, devout[:200]))
+            else:
+                log("未找到 adb（请确认 platform-tools 在 PATH 中，或使用 --adb 指定 adb.exe 路径）")
             if not sys.stdin.isatty():
                 log("未找到 ADB 设备；请连接 USB 或使用 --host <设备IP>")
                 return 1
