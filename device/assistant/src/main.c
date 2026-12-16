@@ -1923,6 +1923,19 @@ static void proc_srv_msg(void *req_header_ptr, int *resp_result)
                 *resp_result = 1;
             break;
         }
+        {
+            /* 会话进行中忽略平台外部停止事件(0x3EC)，避免对话中途被系统/外部广播意外打断；
+             * 用户主动退出仍走 HOME/BACK 按键与语音唤醒打断路径。 */
+            xiaozhi_state_t _cur = state_machine_get_state(&g_app.sm);
+            if (_cur == kStateConnecting || _cur == kStateListening || _cur == kStateSpeaking)
+            {
+                PLOG_I("IPC", "MSG_SAIR_AI_STOP: 会话进行中(%s), 忽略平台外部停止",
+                       state_machine_get_state_name(_cur));
+                if (resp_result)
+                    *resp_result = 1;
+                break;
+            }
+        }
         g_app.pending_stop_request = 1;   /* 主循环统一收敛(复用 pending_api_abort 模式) */
         if (resp_result)
             *resp_result = 1;

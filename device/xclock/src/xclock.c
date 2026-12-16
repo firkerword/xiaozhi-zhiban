@@ -240,6 +240,10 @@ static volatile sig_atomic_t g_sim_wake = 0;
 static int g_in_fds[2] = { -1, -1 };
 static int g_in_count = 0;
 static int g_in_grabbed = 0;
+static int g_in_have_touch = 0;
+static int g_in_have_power = 0;
+static uint64_t g_in_retry_ms = 0;
+static int g_in_last_logged = -1;
 
 static int g_fb_fd = -1;
 static uint16_t *g_fb = NULL;
@@ -590,14 +594,26 @@ static int probe_event_path(const char *devname, char *out, int outlen)
 static void open_input_devices(void)
 {
     char path[64];
-    if (probe_event_path("goodix-ts", path, sizeof(path)) != 0)
-        strcpy(path, "/dev/input/event2");
-    int fd = open(path, O_RDONLY | O_NONBLOCK);
-    if (fd >= 0) g_in_fds[g_in_count++] = fd;
-    if (probe_event_path("atc260x_onoff", path, sizeof(path)) != 0)
-        strcpy(path, "/dev/input/event0");
-    fd = open(path, O_RDONLY | O_NONBLOCK);
-    if (fd >= 0 && g_in_count < 2) g_in_fds[g_in_count++] = fd;
+    if (!g_in_have_touch && g_in_count < 2) {
+        if (probe_event_path("goodix-ts", path, sizeof(path)) != 0)
+            strcpy(path, "/dev/input/event2");
+        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd >= 0) {
+            if (g_in_grabbed) ioctl(fd, EVIOCGRAB, 1);
+            g_in_fds[g_in_count++] = fd;
+            g_in_have_touch = 1;
+        }
+    }
+    if (!g_in_have_power && g_in_count < 2) {
+        if (probe_event_path("atc260x_onoff", path, sizeof(path)) != 0)
+            strcpy(path, "/dev/input/event0");
+        int fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (fd >= 0) {
+            if (g_in_grabbed) ioctl(fd, EVIOCGRAB, 1);
+            g_in_fds[g_in_count++] = fd;
+            g_in_have_power = 1;
+        }
+    }
 }
 
 static void grab_inputs(int on)
@@ -1845,7 +1861,7 @@ static int style_shows_seconds(int style)
     return style == STYLE_NEON || style == STYLE_FLIP;
 }
 
-static void draw_clock_gear(void);
+static void draw_clock_settings_label(void);
 
 static void render_clock_page(void)
 {
@@ -2140,7 +2156,7 @@ static void render_clock_page(void)
         break;
     }
 
-    draw_clock_gear();
+    draw_clock_settings_label();
 
     g_render_minute = hour * 60 + minute;
     g_render_second = second;
@@ -2596,34 +2612,10 @@ static int ui_pt_in(int x, int y, int rx, int ry, int rw, int rh)
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
 
-static void draw_clock_gear(void)
+static void draw_clock_settings_label(void)
 {
-    int cx = 42, cy = 440;
-    uint16_t bg = RGB565(5, 12, 24), fg = RGB565(135, 210, 255);
-    for (int dy = -22; dy <= 22; dy++) {
-        for (int dx = -22; dx <= 22; dx++) {
-            if (dx * dx + dy * dy <= 22 * 22)
-                put_ls_px(cx + dx, cy + dy, bg);
-        }
-    }
-    for (int dy = -17; dy <= 17; dy++) {
-        for (int dx = -17; dx <= 17; dx++) {
-            int d2 = dx * dx + dy * dy;
-            if (d2 <= 17 * 17 && d2 >= 6 * 6)
-                put_ls_px(cx + dx, cy + dy, fg);
-        }
-    }
-    for (int dy = -5; dy <= 5; dy++) {
-        for (int dx = -5; dx <= 5; dx++) {
-            if (dx * dx + dy * dy <= 25)
-                put_ls_px(cx + dx, cy + dy, bg);
-        }
-    }
-    /* 四个方向的齿 */
-    ui_fill_rect(cx - 3, cy - 22, 6, 7, fg);
-    ui_fill_rect(cx - 3, cy + 15, 6, 7, fg);
-    ui_fill_rect(cx - 22, cy - 3, 7, 6, fg);
-    ui_fill_rect(cx + 15, cy - 3, 7, 6, fg);
+    /* 底部居中“设置”小字入口（触摸进入设置界面），不再画齿轮 */
+    ui_draw_text_centered(400, 444, "设置", 18, RGB565(135, 190, 230));
 }
 
 #define SET_ROW_Y0 64
@@ -3322,6 +3314,14 @@ int main(int argc, char **argv)
         drain_inputs(&input_event);
         int key_input = g_key_input;
         g_key_input = 0;
+        if (g_in_count < 2 && now - g_in_retry_ms >= 2000) {
+            g_in_retry_ms = now;
+            open_input_devices();
+            if (g_in_count != g_in_last_logged) {
+                g_in_last_logged = g_in_count;
+                log_msg("input devices ready: count=%d", g_in_count);
+            }
+        }
         config_watch_tick(now);
 
         /* 每 200ms 读一次 sair 状态 */
@@ -3416,7 +3416,7 @@ int main(int argc, char **argv)
             }
             if (g_tap_pending) {
                 g_tap_pending = 0;
-                if (ui_pt_in(g_tap_x, g_tap_y, 8, 404, 70, 70)) {
+                if (ui_pt_in(g_tap_x, g_tap_y, 320, 418, 160, 56)) {
                     enter_settings();
                     continue;
                 }
