@@ -3869,7 +3869,7 @@ int main(int argc, char **argv)
                 log_msg("web preview: re-render clock");
                 continue;
             }
-            if (now < g_clock_input_guard_ms) {
+            if (now < g_clock_input_guard_ms && !key_input) {
                 g_tap_pending = 0;
                 g_abs_tap_armed = 0;
                 wait_for_events(30);
