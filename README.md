@@ -855,6 +855,8 @@ python control_panel.py --device-host 192.168.1.96
 - **时钟设置入口优化** — 时钟界面移除齿轮图标，改为屏幕底部居中显示小号“设置”汉字，触摸进入机器端设置界面
 - **开机输入设备重试** — xclock 启动后按设备分别打开输入节点并每 2 秒重试缺失的 event2，修复重启后触摸/HOME 键输入丢失
 - **家庭留言桥接** — xclock 新增 `/api/message`，设备 Web `:8090` 与「小智控制台」均可发送文字留言，设备全屏显示（自动换行/署名），轻触或 30 秒自动关闭；同时设备端设置入口改为底部居中“设置”汉字
+- **低电量省电** — xclock 新增 `POWER_SAVE/POWER_SAVE_PCT/POWER_SAVE_BRIGHT/POWER_SAVE_CLOCK_SEC` 可配置项，未充电低电量时自动降低时钟背光、缩短显示时间；设备设置页、设备 Web `:8090`、HA 控制台均可手动设置
+- **-launcher 菜单入口（第一批）** — 通过 `/var/upgrade/menu_overlay` 开机 bind mount 覆盖 launcher 资源（不改只读分区）：「收藏」改为「相册」（photo.so）、「娱乐」改为「音乐」（music.so）
 
 - **唤醒回应去重（4.2.5）** — 平台原厂 `say_hi_wav` 唤醒提示音已会回应“我在”，移除 `Listening` 首次进入时发送的 `listen detect`，避免原厂提示音与云端 TTS“我在呢！”重复播报并缩短进入监听等待
 - **修复回声自对话（4.2.3）** — AutoStop 模式播放 TTS 期间暂停上行录音发送，TTS 结束后再恢复监听录音；避免扬声器播报被麦克风采集上传、云端把回声识别成用户说话导致 Speaking → Listening 循环“跟虚空对话”

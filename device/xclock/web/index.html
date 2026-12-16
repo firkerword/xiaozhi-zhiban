@@ -109,6 +109,21 @@
           <option value="0">关闭</option>
         </select>
       </label>
+      <label class="field">低电量省电
+        <select id="cfgPowerSave">
+          <option value="1">开启</option>
+          <option value="0">关闭</option>
+        </select>
+      </label>
+      <label class="field">省电电量阈值（%）
+        <input id="cfgPowerPct" type="number" min="5" max="50">
+      </label>
+      <label class="field">省电背光亮度（50-400）
+        <input id="cfgPowerBright" type="number" min="50" max="400" step="10">
+      </label>
+      <label class="field">省电显示时长（秒）
+        <input id="cfgPowerClock" type="number" min="2" max="45">
+      </label>
     </div>
     <div class="settings-actions">
       <button class="btn primary" id="btnSaveCfg">保存时间设置</button>
@@ -180,6 +195,10 @@ function render(){
   if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = state.voice_end_sec ?? 10;
   if($('cfgHome')) $('cfgHome').value = state.home_longpress_ms ?? 1500;
   if($('cfgEnabled')) $('cfgEnabled').value = String(state.enabled ?? 1);
+  if($('cfgPowerSave')) $('cfgPowerSave').value = String(state.power_save ?? 1);
+  if($('cfgPowerPct')) $('cfgPowerPct').value = state.power_save_pct ?? 20;
+  if($('cfgPowerBright')) $('cfgPowerBright').value = state.power_save_bright ?? 200;
+  if($('cfgPowerClock')) $('cfgPowerClock').value = state.power_save_clock_sec ?? 10;
   const grid = $('grid');
   grid.innerHTML = '';
   (state.styles || []).forEach(s => {
@@ -240,7 +259,11 @@ async function saveConfig(){
     clock_sec: Number($('cfgClock').value),
     voice_end_sec: Number($('cfgVoiceEnd').value),
     home_longpress_ms: Number($('cfgHome').value),
-    enabled: Number($('cfgEnabled').value)
+    enabled: Number($('cfgEnabled').value),
+    power_save: Number($('cfgPowerSave').value),
+    power_save_pct: Number($('cfgPowerPct').value),
+    power_save_bright: Number($('cfgPowerBright').value),
+    power_save_clock_sec: Number($('cfgPowerClock').value)
   };
   busy = true;
   $('dot').classList.add('busy');
@@ -269,14 +292,14 @@ $('btnSaveCfg').addEventListener('click', saveConfig);
 async function sendMessage(){
   const text = ($('msgText').value || '').trim();
   const from = ($('msgFrom').value || '').trim();
-  if(!text){ toast('???????', true); return; }
+  if(!text){ toast('请输入留言内容', true); return; }
   try{
     const r = await fetch('/api/message', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, from})});
     const d = await r.json();
-    if(!r.ok || d.ok === false) throw new Error(d.error || '????');
-    toast('????????');
+    if(!r.ok || d.ok === false) throw new Error(d.error || '发送失败');
+    toast('留言已发送到设备');
     $('msgText').value = '';
-  }catch(e){ toast('?????' + e.message, true); }
+  }catch(e){ toast('发送失败：' + e.message, true); }
 }
 $('btnSendMsg').addEventListener('click', sendMessage);
 
