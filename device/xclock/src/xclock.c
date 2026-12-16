@@ -290,6 +290,7 @@ static uint64_t g_cfg_check_ms = 0;
 /* 内置 Web 风格中心 */
 static int g_web_fd = -1;
 static int g_web_show_request = 0;
+static int g_sleep_request = 0;
 
 /* 长按 HOME 键唤出时钟: 按住达到阈值后, 在松开时触发,
  * 确保原厂 msg_server/launcher 能收到完整的按下+松开事件,
@@ -3656,8 +3657,13 @@ static void web_handle_client(int cfd)
         web_api_status(cfd);
         return;
     }
-    if (!strcmp(method, "POST") && !strcmp(target, "/api/show")) {
+    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/show")) {
         g_web_show_request = 1;
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/sleep")) {
+        g_sleep_request = 1;
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
         return;
     }
@@ -3742,6 +3748,22 @@ static void web_handle_client(int cfd)
         json_escape_basic(g_themes[sid].name, name, sizeof(name));
         snprintf(resp, sizeof(resp), "{\"ok\":true,\"style\":\"%s\",\"name\":\"%s\"}", g_themes[sid].id, name);
         log_msg("web style changed -> %s", g_themes[sid].id);
+        web_send_json(cfd, "200 OK", resp);
+        return;
+    }
+    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/style/next")) {
+        int next = ((int)g_cfg.style + 1) % STYLE_COUNT;
+        if (config_set_style((style_id_t)next) != 0) {
+            web_send_json(cfd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save config failed\"}");
+            return;
+        }
+        load_config();
+        g_web_show_request = 1;
+        char resp[256];
+        char name[128];
+        json_escape_basic(g_themes[next].name, name, sizeof(name));
+        snprintf(resp, sizeof(resp), "{\"ok\":true,\"style\":\"%s\",\"name\":\"%s\"}", g_themes[next].id, name);
+        log_msg("web style next -> %s", g_themes[next].id);
         web_send_json(cfd, "200 OK", resp);
         return;
     }
@@ -3964,6 +3986,39 @@ int main(int argc, char **argv)
             log_msg("enter message failed (%d)", r);
         }
 
+        if (g_sleep_request) {
+            if (!sair_active && g_sair_idle) {
+                if (g_state == ST_NORMAL) {
+                    g_sleep_request = 0;
+                    grab_inputs(1);
+                    int dummy = 0;
+                    drain_inputs(&dummy);
+                    g_tap_pending = 0;
+                    g_abs_tap_ready = 0;
+                    g_abs_tap_armed = 0;
+                    g_abs_active = 0;
+                    g_abs_fired = 0;
+                    g_abs_have_xy = 0;
+                    g_key_input = 0;
+                    g_last_key_code = 0;
+                    g_home_down = 0;
+                    g_home_long_release = 0;
+                    set_backlight_off();
+                    g_clock_front = -1;
+                    g_state = ST_SCREEN_OFF;
+                    g_last_activity_ms = mono_ms();
+                    log_msg("enter SCREEN_OFF (web-sleep)");
+                    continue;
+                } else if (g_state == ST_CLOCK) {
+                    g_sleep_request = 0;
+                    leave_clock(1, 1, "web-sleep");
+                    continue;
+                } else if (g_state == ST_SCREEN_OFF) {
+                    g_sleep_request = 0;
+                }
+            }
+        }
+
         if (g_state == ST_NORMAL) {
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) g_voice_end_ms = 0;
@@ -3992,23 +4047,22 @@ int main(int argc, char **argv)
                 }
             }
 
-            if (g_cfg.enabled && g_sair_idle && !sair_active) {
-                /* Web 风格中心“立即显示”请求（看门狗余量不足时保持请求并重试） */
-                if (g_web_show_request) {
-                    int r = enter_clock("web-preview");
-                    if (r == 0) {
-                        g_web_show_request = 0;
-                        continue;
-                    }
-                    if (r == -2) {
-                        msleep(100);
-                        continue;
-                    }
+            if (g_web_show_request && g_sair_idle && !sair_active) {
+                int r = enter_clock("web-preview");
+                if (r == 0) {
                     g_web_show_request = 0;
-                    log_msg("web preview enter failed (%d)", r);
-                    g_last_activity_ms = now;
+                    continue;
                 }
-                /* 长按 HOME 达到阈值并在松手后唤出时钟（息屏状态按住松手同样有效） */
+                if (r == -2) {
+                    msleep(100);
+                    continue;
+                }
+                g_web_show_request = 0;
+                log_msg("web preview enter failed (%d)", r);
+                g_last_activity_ms = now;
+            }
+
+            if (g_cfg.enabled && g_sair_idle && !sair_active) {
                 if (g_home_long_release) {
                     g_home_long_release = 0;
                     int r = enter_clock("home-longpress");
