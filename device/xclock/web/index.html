@@ -116,6 +116,22 @@
     </div>
   </section>
 
+  <section class="settings">
+    <h2>家庭留言</h2>
+    <div class="settings-grid">
+      <label class="field">留言内容
+        <input id="msgText" type="text" maxlength="120" placeholder="输入要发送到设备屏幕的留言">
+      </label>
+      <label class="field">署名（可选）
+        <input id="msgFrom" type="text" maxlength="16" placeholder="例如：爸爸">
+      </label>
+    </div>
+    <div class="settings-actions">
+      <button class="btn primary" id="btnSendMsg">发送到设备</button>
+      <span class="meta">设备全屏显示，轻触屏幕或 30 秒后自动关闭</span>
+    </div>
+  </section>
+
   <div class="grid" id="grid"></div>
 
   <footer>
@@ -250,6 +266,20 @@ async function saveConfig(){
 $('btnShow').addEventListener('click', showNow);
 $('btnRefresh').addEventListener('click', fetchStyles);
 $('btnSaveCfg').addEventListener('click', saveConfig);
+async function sendMessage(){
+  const text = ($('msgText').value || '').trim();
+  const from = ($('msgFrom').value || '').trim();
+  if(!text){ toast('???????', true); return; }
+  try{
+    const r = await fetch('/api/message', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({text, from})});
+    const d = await r.json();
+    if(!r.ok || d.ok === false) throw new Error(d.error || '????');
+    toast('????????');
+    $('msgText').value = '';
+  }catch(e){ toast('?????' + e.message, true); }
+}
+$('btnSendMsg').addEventListener('click', sendMessage);
+
 fetchStyles();
 </script>
 </body>

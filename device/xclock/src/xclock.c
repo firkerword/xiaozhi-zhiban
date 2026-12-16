@@ -231,6 +231,7 @@ typedef enum {
     ST_NORMAL = 0,
     ST_CLOCK,
     ST_SETTINGS,
+    ST_MESSAGE,
     ST_SCREEN_OFF
 } state_t;
 
@@ -2315,14 +2316,7 @@ static void wake_from_screen_off(const char *reason)
 
 static void cleanup_on_exit(void)
 {
-    if (g_state == ST_CLOCK) {
-        if (g_fb)
-            memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
-        if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
-        g_launcher_pid = 0;
-        set_backlight_on();
-        grab_inputs(0);
-    } else if (g_state == ST_SETTINGS) {
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE) {
         if (g_fb)
             memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
         if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
@@ -2781,6 +2775,133 @@ static void enter_settings(void)
     render_settings_ui();
 }
 
+/* ---------------- 家庭留言（HA / 局域网消息桥接） ---------------- */
+static char g_family_msg_text[512] = {0};
+static char g_family_msg_from[64] = {0};
+static int g_message_request = 0;
+static uint64_t g_message_start_ms = 0;
+
+static void render_message_page(void)
+{
+    if (!g_page) return;
+    uint16_t bg = RGB565(5, 9, 18);
+    uint16_t accent = RGB565(80, 200, 255);
+    uint16_t txt = RGB565(240, 246, 255);
+    uint16_t dim = RGB565(150, 175, 205);
+    ui_fill_rect(0, 0, LS_W, LS_H, bg);
+    ui_fill_rect(0, 0, LS_W, 5, accent);
+    ui_draw_text(32, 20, "家庭留言", 30, accent);
+    if (g_family_msg_from[0]) {
+        char frombuf[120];
+        snprintf(frombuf, sizeof(frombuf), "来自：%s", g_family_msg_from);
+        ui_draw_text(210, 30, frombuf, 18, dim);
+    }
+    ui_fill_rect(40, 92, 720, 310, RGB565(15, 25, 42));
+    ui_frame_rect(40, 92, 720, 310, RGB565(38, 58, 88));
+
+    char lines[6][256];
+    int lc = 0;
+    memset(lines, 0, sizeof(lines));
+    const unsigned char *p = (const unsigned char *)g_family_msg_text;
+    char cur[256] = {0};
+    int curlen = 0;
+    while (*p && lc < 6) {
+        const unsigned char *start = p;
+        uint32_t cp = ui_utf8_next(&p);
+        if (!cp) break;
+        int bytes = (int)(p - start);
+        if (bytes <= 0 || bytes > 4) break;
+        if (cp == '\r') continue;
+        if (cp == '\n') {
+            if (curlen > 0) {
+                strncpy(lines[lc], cur, sizeof(lines[lc]) - 1);
+                lc++;
+                cur[0] = '\0';
+                curlen = 0;
+            }
+            continue;
+        }
+        if (curlen + bytes >= (int)sizeof(cur)) break;
+        memcpy(cur + curlen, start, bytes);
+        curlen += bytes;
+        cur[curlen] = '\0';
+        if (ui_text_width(cur, 30) > 680 && curlen > bytes) {
+            curlen -= bytes;
+            cur[curlen] = '\0';
+            strncpy(lines[lc], cur, sizeof(lines[lc]) - 1);
+            lc++;
+            memcpy(cur, start, bytes);
+            curlen = bytes;
+            cur[curlen] = '\0';
+        }
+    }
+    if (curlen > 0 && lc < 6) {
+        strncpy(lines[lc], cur, sizeof(lines[lc]) - 1);
+        lc++;
+    }
+    int y = 124;
+    for (int i = 0; i < lc; i++) {
+        ui_draw_text(70, y, lines[i], 30, txt);
+        y += 46;
+    }
+    ui_draw_text_centered(400, 444, "轻触屏幕关闭", 18, dim);
+}
+
+static void render_message_ui(void)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) {
+        int back = g_clock_front ^ 1;
+        fb_select_page(back);
+        render_message_page();
+        fb_write_pan_page(back);
+        g_clock_front = back;
+        return;
+    }
+    fb_select_page(0);
+    render_message_page();
+    memcpy((uint8_t *)g_fb + PAGE_BYTES, g_fb, PAGE_BYTES);
+}
+
+static int enter_message(void)
+{
+    if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
+        if (fb_open() != 0) return -1;
+        memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
+        int pid = find_pid_by_comm("launcher");
+        if (pid <= 0) return -1;
+        int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
+        if (wd >= 0 && wd < 15000) return -2;
+        grab_inputs(1);
+        int dummy = 0;
+        drain_inputs(&dummy);
+        if (dummy) {
+            drain_inputs(&dummy);
+            grab_inputs(0);
+            return -1;
+        }
+        if (kill(pid, SIGSTOP) != 0) {
+            grab_inputs(0);
+            return -1;
+        }
+        wait_launcher_stopped(pid, 200);
+        g_launcher_pid = pid;
+        g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
+        if (g_saved_brightness <= 0) g_saved_brightness = 400;
+        write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
+        write_sysfs_int(BL_POWER, 0);
+        g_clock_front = fb_read_pan_page();
+        if (g_clock_front < 0) g_clock_front = 0;
+    } else if (g_state != ST_CLOCK && g_state != ST_SETTINGS) {
+        return -1;
+    }
+    g_state = ST_MESSAGE;
+    g_message_start_ms = mono_ms();
+    render_message_ui();
+    log_msg("enter MESSAGE from=%s text_len=%d", g_family_msg_from, (int)strlen(g_family_msg_text));
+    return 0;
+}
+
 static int config_set_style(style_id_t sid)
 {
     return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id);
@@ -2904,6 +3025,7 @@ static const char *state_id_name(state_t st)
     switch (st) {
     case ST_CLOCK: return "clock";
     case ST_SETTINGS: return "settings";
+    case ST_MESSAGE: return "message";
     case ST_SCREEN_OFF: return "screen_off";
     case ST_NORMAL:
     default: return "normal";
@@ -3125,6 +3247,22 @@ static void web_handle_client(int cfd)
         web_api_config(cfd, body ? body : "");
         return;
     }
+    if (!strcmp(method, "POST") && !strcmp(target, "/api/message")) {
+        char text[512] = {0}, from[64] = {0};
+        json_flat_str(body ? body : "", "text", text, sizeof(text));
+        json_flat_str(body ? body : "", "from", from, sizeof(from));
+        if (!text[0]) {
+            web_send_json(cfd, "400 Bad Request", "{\"ok\":false,\"error\":\"text required\"}");
+            return;
+        }
+        strncpy(g_family_msg_text, text, sizeof(g_family_msg_text) - 1);
+        g_family_msg_text[sizeof(g_family_msg_text) - 1] = '\0';
+        strncpy(g_family_msg_from, from, sizeof(g_family_msg_from) - 1);
+        g_family_msg_from[sizeof(g_family_msg_from) - 1] = '\0';
+        g_message_request = 1;
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
     if (!strcmp(method, "POST") && !strcmp(target, "/api/dashboard")) {
         web_api_dashboard(cfd, body ? body : "");
         return;
@@ -3342,6 +3480,21 @@ int main(int argc, char **argv)
         }
         int sair_active = !g_sair_idle;
 
+        if (g_message_request && g_sair_idle && !sair_active &&
+            (g_state == ST_NORMAL || g_state == ST_CLOCK || g_state == ST_SCREEN_OFF)) {
+            int r = enter_message();
+            if (r == 0) {
+                g_message_request = 0;
+                continue;
+            }
+            if (r == -2) {
+                msleep(200);
+                continue;
+            }
+            g_message_request = 0;
+            log_msg("enter message failed (%d)", r);
+        }
+
         if (g_state == ST_NORMAL) {
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) g_voice_end_ms = 0;
@@ -3463,6 +3616,35 @@ int main(int argc, char **argv)
             if (now - g_clock_start_ms >= (uint64_t)g_cfg.clock_sec * 1000ull) {
                 leave_clock(1, 1, "timeout");
                 continue;
+            }
+            wait_for_events(100);
+        } else if (g_state == ST_MESSAGE) {
+            if (g_tap_pending) {
+                g_tap_pending = 0;
+                leave_clock(0, 0, "message-tap");
+                load_config();
+                continue;
+            }
+            if (key_input || sair_active || g_sim_wake) {
+                const char *why = key_input ? "input" : (sair_active ? "voice" : "signal");
+                g_sim_wake = 0;
+                g_voice_end_ms = 0;
+                leave_clock(0, 0, why);
+                load_config();
+                continue;
+            }
+            if (now - g_message_start_ms > 30000) {
+                leave_clock(0, 0, "message-timeout");
+                load_config();
+                continue;
+            }
+            {
+                int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
+                if (wd >= 0 && wd < WD_EXIT_MS) {
+                    leave_clock(1, 1, "message-guard");
+                    load_config();
+                    continue;
+                }
             }
             wait_for_events(100);
         } else if (g_state == ST_SETTINGS) {
