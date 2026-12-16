@@ -81,6 +81,27 @@
 
 ## 安装方法
 
+### 一键安装（推荐）
+
+仓库根目录提供一键安装脚本 `install.py`：
+
+- **Windows**：双击 `install.bat`，或在命令行运行 `python install.py`
+- **Linux / macOS / WSL**：运行 `python3 install.py` 或 `./install.sh`
+- **无线安装**：设备已运行 `xwebd` 时运行 `python install.py --host <设备IP>`
+- 常用参数：`--no-reboot`（不自动重启）、`--no-menu`（不装菜单插件）、`--no-backup`（不备份）、`--dry-run`（只检查不修改）、`--adb <路径>`（指定 adb）
+
+脚本会自动：
+1. 检测 ADB（USB）或通过 `--host` 使用无线 Telnet + `xwebd` 上传；
+2. 备份 `test.sh`、`xclock.conf` 和已有二进制（空间不足时仅备份配置）；
+3. 安装 `xwebd`、`sair`、`xclock`、`wakecfg`、待机预览图和启动看门狗脚本；
+4. 安装 launcher 菜单插件和标签资源（可用 `--no-menu` 跳过）；
+5. 自动补齐 `/var/upgrade/test.sh` 启动项（不会重复追加，保留现有配置）；
+6. 默认重启设备使配置生效并给出访问地址。
+
+> 首次安装（设备还没有 `xwebd`）需要先安装 ADB 并连接 USB。首次使用菜单插件时，重启后请依次点击 **留言、时钟、AI助手、待机、风格** 生成确认标记，否则下次启动会自动回滚。
+
+### 手动安装步骤（可选）
+
 > 以下命令用 `adb`、`curl` 或设备 Telnet 均可执行；`<设备IP>` 请替换为设备实际局域网地址。首次安装前务必备份原设备 `/var/upgrade` 和当前可用的 `sair`/`xwebd`/`xclock`。
 
 ### 1. 准备工具
@@ -205,7 +226,9 @@ cd device/xclock && bash build.sh
 device/assistant/   sair 语音助手源码与预编译二进制
 device/xwebd/       xwebd 设备 Web 守护进程
 device/xclock/      待机时钟源码、素材、Web 与预编译二进制
+device/menu_plugin/ launcher 菜单插件源码、预编译 .so 与挂载脚本
 device/wakecfg/     唤醒配置工具
+install.py          一键安装/更新脚本（配套 install.bat / install.sh）
 xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 ```
 
@@ -239,6 +262,7 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 
 - 改为独立 `.so` 插件 + 开机 bind mount，不修改原厂 `.desktop`/只读分区，带首次点击确认和自动回滚保护。
 - 已改造入口：微聊→留言、推荐→时钟、AI课件→AI助手、售后→待机、收藏→风格；取消息屏入口。
+- 新增一键安装/更新脚本 `install.py`（配套 `install.bat` / `install.sh`）及 `device/menu_plugin/` 部署文件，支持 ADB 或无线 Telnet+`xwebd`，自动备份、补齐启动项并重启。
 
 **小智控制台（`firkerword/xiaozhi-console`）**
 

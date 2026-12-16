@@ -1,0 +1,538 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""小智·智伴一键安装 / 更新脚本
+
+用法：
+  Windows: 双击 install.bat，或 python install.py
+  Linux/macOS/WSL: python3 install.py
+  无线安装: python install.py --host <设备IP>
+  可选参数: --no-reboot --no-menu --no-backup --dry-run --adb <adb路径>
+
+说明：
+  - 自动优先使用 ADB（USB）；没有 ADB 时提示输入设备 IP，通过 Telnet(23) + xwebd(8080) 安装。
+  - 首次安装（设备还没有 xwebd）必须先通过 USB ADB 连接电脑。
+  - 安装前会备份 test.sh / xclock.conf 等文件；不会覆盖设备已有的 xclock.conf 和菜单插件确认标记。
+"""
+
+import argparse
+import hashlib
+import os
+import re
+import shlex
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+UPGRADE = "/var/upgrade"
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
+def log(msg):
+    print("[install] " + msg, flush=True)
+
+
+def md5_file(path):
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+class AdbTransport:
+    def __init__(self, adb, serial=None):
+        self.adb = adb
+        self.serial = serial
+
+    def _base(self):
+        cmd = [self.adb]
+        if self.serial:
+            cmd += ["-s", self.serial]
+        return cmd
+
+    def run(self, cmd, timeout=30):
+        marker = "__INST_%d__" % (int(time.time() * 1000) % 1000000)
+        remote = "%s; echo %s:$?" % (cmd, marker)
+        try:
+            r = subprocess.run(self._base() + ["shell", remote],
+                               capture_output=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return 124, "timeout"
+        out = (r.stdout + r.stderr).decode("utf-8", "replace")
+        m = re.search(re.escape(marker) + r":(\d+)", out)
+        if m:
+            return int(m.group(1)), out[:m.start()]
+        return r.returncode, out
+
+    def upload(self, local, remote, mode=755):
+        tmp = remote + ".new"
+        rc, _ = self.run("mkdir -p %s" % shlex.quote(remote.rsplit("/", 1)[0]))
+        if rc != 0:
+            raise RuntimeError("创建远程目录失败: %s" % remote)
+        try:
+            r = subprocess.run(self._base() + ["push", str(local), tmp],
+                               capture_output=True, timeout=120)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("ADB push 超时: %s" % local)
+        if r.returncode != 0:
+            raise RuntimeError("ADB push 失败: %s" % (r.stderr.decode("utf-8", "replace")[:300]))
+        rc, out = self.run("chmod %s %s && mv -f %s %s" % (
+            mode, shlex.quote(tmp), shlex.quote(tmp), shlex.quote(remote)))
+        if rc != 0:
+            raise RuntimeError("设置权限/替换文件失败: %s (%s)" % (remote, out[-200:]))
+
+    def md5(self, remote):
+        rc, out = self.run("md5sum %s 2>/dev/null" % shlex.quote(remote))
+        if rc != 0:
+            return None
+        m = re.search(r"\b([0-9a-fA-F]{32})\b", out)
+        return m.group(1).lower() if m else None
+
+
+class NetworkTransport:
+    def __init__(self, host, telnet_port=23, http_port=8080):
+        self.host = host
+        self.telnet_port = telnet_port
+        self.http_port = http_port
+        self.sock = None
+        self.connect()
+
+    def connect(self):
+        try:
+            s = socket.create_connection((self.host, self.telnet_port), timeout=5)
+        except OSError as e:
+            raise RuntimeError("连接设备 Telnet %s:%d 失败: %s" % (self.host, self.telnet_port, e))
+        s.settimeout(0.25)
+        deadline = time.time() + 1.0
+        while time.time() < deadline:
+            try:
+                b = s.recv(4096)
+                if not b:
+                    break
+                if b"# " in b or b"$ " in b:
+                    break
+            except socket.timeout:
+                break
+            except Exception:
+                break
+        self.sock = s
+
+    def _check_http(self):
+        try:
+            req = urllib.request.Request("http://%s:%d/" % (self.host, self.http_port))
+            with urllib.request.urlopen(req, timeout=3) as r:
+                return r.status < 500
+        except Exception:
+            try:
+                urllib.request.urlopen("http://%s:%d/api/status" % (self.host, self.http_port), timeout=3)
+                return True
+            except urllib.error.HTTPError:
+                return True
+            except Exception:
+                return False
+
+    def run(self, cmd, timeout=25):
+        if not self.sock:
+            self.connect()
+        marker = "__INST_M%d__" % (int(time.time() * 1000) % 1000000)
+        payload = ("%s; echo %s:$?\n" % (cmd, marker)).encode("utf-8", "replace")
+        try:
+            self.sock.sendall(payload)
+        except OSError as e:
+            raise RuntimeError("Telnet 发送失败: %s" % e)
+        buf = b""
+        end = time.time() + timeout
+        pat = re.compile(re.escape(marker) + r":(\d+)")
+        m = None
+        while time.time() < end:
+            try:
+                b = self.sock.recv(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                break
+            if not b:
+                break
+            buf += b
+            m = pat.search(buf.decode("utf-8", "replace"))
+            if m:
+                break
+        out = buf.decode("utf-8", "replace")
+        if not m:
+            m = pat.search(out)
+        rc = int(m.group(1)) if m else 1
+        return rc, (out[:m.start()] if m else out)
+
+    def upload(self, local, remote, mode=755):
+        if not remote.startswith(UPGRADE + "/"):
+            raise RuntimeError("无线模式只支持上传到 %s 下: %s" % (UPGRADE, remote))
+        if not self._check_http():
+            raise RuntimeError("无法访问设备 xwebd (http://%s:%d)，请确认 xwebd 正在运行；首次安装请使用 USB ADB。"
+                               % (self.host, self.http_port))
+        rel = remote[len(UPGRADE) + 1:]
+        tmp_rel = rel + ".new"
+        rc, _ = self.run("mkdir -p %s" % shlex.quote(remote.rsplit("/", 1)[0]))
+        if rc != 0:
+            raise RuntimeError("创建远程目录失败: %s" % remote)
+        data = local.read_bytes()
+        req = urllib.request.Request(
+            "http://%s:%d/api/upload" % (self.host, self.http_port),
+            data=data,
+            headers={
+                "Content-Type": "application/octet-stream",
+                "X-Filename": tmp_rel,
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                if r.status not in (200, 201):
+                    raise RuntimeError("HTTP %d" % r.status)
+        except urllib.error.HTTPError as e:
+            raise RuntimeError("上传失败 %s: HTTP %d %s" % (local.name, e.code, e.read()[:200]))
+        except Exception as e:
+            raise RuntimeError("上传失败 %s: %s" % (local.name, e))
+        rc, out = self.run("chmod %s %s && mv -f %s %s" % (
+            mode, shlex.quote(UPGRADE + "/" + tmp_rel),
+            shlex.quote(UPGRADE + "/" + tmp_rel), shlex.quote(remote)))
+        if rc != 0:
+            raise RuntimeError("设置权限/替换文件失败: %s (%s)" % (remote, out[-200:]))
+
+    def md5(self, remote):
+        rc, out = self.run("md5sum %s 2>/dev/null" % shlex.quote(remote))
+        if rc != 0:
+            return None
+        m = re.search(r"\b([0-9a-fA-F]{32})\b", out)
+        return m.group(1).lower() if m else None
+
+    def close(self):
+        if self.sock:
+            try:
+                self.sock.close()
+            except Exception:
+                pass
+
+
+PRE_SCRIPT = r'''#!/bin/sh
+TS="$1"
+BK="/var/upgrade/install_backup_$TS"
+mkdir -p "$BK" 2>/dev/null
+AVAIL=$(df -k /var/upgrade 2>/dev/null | awk 'NR==2{print $4}')
+[ -n "$AVAIL" ] || AVAIL=0
+for f in test.sh clock/xclock.conf menu_plugin_apply.sh; do
+  [ -f "/var/upgrade/$f" ] && cp -f "/var/upgrade/$f" "$BK/" 2>/dev/null || true
+done
+if [ "$AVAIL" -gt 3500 ]; then
+  for f in xwebd sair clock/xclock; do
+    [ -f "/var/upgrade/$f" ] && cp -f "/var/upgrade/$f" "$BK/" 2>/dev/null || true
+  done
+  echo "backup=$BK full"
+else
+  echo "backup=$BK config_only"
+fi
+'''
+
+POST_SCRIPT = r'''#!/bin/sh
+TSH=/var/upgrade/test.sh
+if [ ! -f "$TSH" ]; then
+  printf '#!/bin/sh\n' > "$TSH"
+fi
+if ! grep -qF '/var/upgrade/xwebd' "$TSH" 2>/dev/null; then
+  printf '\nif [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi\n' >> "$TSH"
+fi
+if ! grep -qF '/var/upgrade/boot_watchdog.sh' "$TSH" 2>/dev/null; then
+  printf '\n/var/upgrade/boot_watchdog.sh\n' >> "$TSH"
+fi
+if ! grep -qF '/var/upgrade/clock/xclock' "$TSH" 2>/dev/null; then
+  printf '\n# xclock standby clock\nif [ -x /var/upgrade/clock/xclock ]; then (cd /var/upgrade/clock && ./xclock -d </dev/null >> /var/upgrade/clock/clock.log 2>&1 &); fi\n' >> "$TSH"
+fi
+if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
+  if ! grep -qF 'menu_plugin_apply.sh' "$TSH" 2>/dev/null; then
+    printf '\n/var/upgrade/menu_plugin_apply.sh\n' >> "$TSH"
+  fi
+fi
+chmod 755 "$TSH" 2>/dev/null || true
+for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/menu_plugin_apply.sh; do
+  [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
+done
+echo "test_sh_ok"
+'''
+
+
+def find_adb(arg):
+    candidates = []
+    if arg:
+        candidates.append(arg)
+    candidates += ["adb", "adb.exe"]
+    # 常见本地目录
+    candidates += [str(ROOT / "platform-tools" / "adb.exe"), str(ROOT / "platform-tools" / "adb")]
+    for c in candidates:
+        if not c:
+            continue
+        p = c if os.path.exists(c) else None
+        if p:
+            return p
+        w = None
+        for d in os.environ.get("PATH", "").split(os.pathsep):
+            for name in (c, c + ".exe"):
+                cand = os.path.join(d, name)
+                if os.path.isfile(cand):
+                    w = cand
+                    break
+            if w:
+                break
+        if w:
+            return w
+    return None
+
+
+def adb_first_device(adb):
+    try:
+        r = subprocess.run([adb, "devices"], capture_output=True, timeout=10)
+    except Exception:
+        return None
+    out = r.stdout.decode("utf-8", "replace")
+    for line in out.splitlines()[1:]:
+        parts = line.strip().split()
+        if len(parts) >= 2 and parts[1] == "device":
+            return parts[0]
+    return None
+
+
+def upload_file(tr, local, remote, mode=755, dry=False):
+    if not local.exists():
+        log("跳过（文件不存在）: %s" % local.relative_to(ROOT))
+        return False
+    lmd5 = md5_file(local)
+    if not dry:
+        rmd5 = tr.md5(remote)
+        if rmd5 == lmd5:
+            log("已是最新，跳过: %s" % remote)
+            return True
+    if dry:
+        log("将上传: %s -> %s (mode %s)" % (local.relative_to(ROOT), remote, mode))
+        return True
+    tr.upload(local, remote, mode)
+    log("已上传: %s -> %s" % (local.relative_to(ROOT), remote))
+    return True
+
+
+def main():
+    ap = argparse.ArgumentParser(description="小智·智伴一键安装/更新脚本")
+    ap.add_argument("--host", help="设备 IP（无线模式，需要设备已运行 xwebd；不填则优先使用 ADB）")
+    ap.add_argument("--adb", help="adb 可执行文件路径（默认从 PATH 查找）")
+    ap.add_argument("--telnet-port", type=int, default=23)
+    ap.add_argument("--http-port", type=int, default=8080)
+    ap.add_argument("--no-reboot", action="store_true", help="安装完成后不自动重启")
+    ap.add_argument("--no-menu", action="store_true", help="不安装 launcher 菜单插件")
+    ap.add_argument("--no-backup", action="store_true", help="跳过安装前备份")
+    ap.add_argument("--dry-run", action="store_true", help="只显示将执行的操作，不修改设备")
+    args = ap.parse_args()
+
+    # 检查安装包文件
+    required = [
+        ROOT / "device" / "xwebd" / "prebuilt" / "xwebd",
+        ROOT / "device" / "assistant" / "prebuilt" / "sair",
+        ROOT / "device" / "xclock" / "prebuilt" / "xclock",
+        ROOT / "device" / "xclock" / "xclock.conf",
+        ROOT / "device" / "xclock" / "web" / "index.html",
+    ]
+    missing = [str(p) for p in required if not p.exists()]
+    if missing:
+        print("安装包不完整，缺少文件：")
+        for m in missing:
+            print("  " + m)
+        print("请从仓库根目录或解压后的 xiaozhi-zhiban-contrib 目录运行本脚本。")
+        return 2
+
+    host = args.host
+    transport = None
+    serial = None
+    if host:
+        try:
+            transport = NetworkTransport(host, args.telnet_port, args.http_port)
+            log("使用无线模式: %s (Telnet:%d, xwebd:%d)" % (host, args.telnet_port, args.http_port))
+        except Exception as e:
+            log("无线连接失败: %s" % e)
+            return 1
+    else:
+        adb = find_adb(args.adb)
+        if adb:
+            serial = adb_first_device(adb)
+        if adb and serial:
+            transport = AdbTransport(adb, serial)
+            log("使用 ADB 模式: %s (设备 %s)" % (adb, serial))
+        else:
+            if not sys.stdin.isatty():
+                log("未找到 ADB 设备；请连接 USB 或使用 --host <设备IP>")
+                return 1
+            try:
+                host = input("未找到 ADB 设备。请输入设备 IP 进行无线安装（直接回车退出）: ").strip()
+            except EOFError:
+                host = ""
+            if not host:
+                log("已取消。首次安装请先安装 ADB 并连接设备 USB。")
+                return 1
+            try:
+                transport = NetworkTransport(host, args.telnet_port, args.http_port)
+                log("使用无线模式: %s" % host)
+            except Exception as e:
+                log("无线连接失败: %s" % e)
+                return 1
+
+    ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    # 目录准备
+    dirs = [
+        UPGRADE,
+        UPGRADE + "/clock",
+        UPGRADE + "/clock/web",
+        UPGRADE + "/clock/previews",
+        UPGRADE + "/menu_plugin",
+    ]
+    for d in dirs:
+        if not args.dry_run:
+            rc, out = transport.run("mkdir -p %s" % shlex.quote(d))
+            if rc != 0:
+                log("创建目录失败 %s: %s" % (d, out[-200:]))
+                return 1
+
+    # 备份
+    if not args.no_backup:
+        tmp = ROOT / ".install_pre.sh"
+        try:
+            tmp.write_text(PRE_SCRIPT, encoding="utf-8", newline="\n")
+            if args.dry_run:
+                log("将执行备份（预脚本 -> /var/upgrade/install_backup_%s）" % ts)
+            else:
+                transport.upload(tmp, UPGRADE + "/.install_pre.sh", 755)
+                rc, out = transport.run("sh /var/upgrade/.install_pre.sh %s" % ts)
+                transport.run("rm -f /var/upgrade/.install_pre.sh")
+                log("备份完成: %s" % (out.strip().splitlines()[-1] if out.strip() else "ok"))
+        finally:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+
+    # 1. xwebd + watchdog
+    upload_file(transport, ROOT / "device" / "xwebd" / "prebuilt" / "xwebd",
+                UPGRADE + "/xwebd", 755, args.dry_run)
+    for script in ("boot_watchdog.sh", "watchdog_guard.sh"):
+        p = ROOT / "device" / "xwebd" / "scripts" / script
+        if p.exists():
+            upload_file(transport, p, UPGRADE + "/" + script, 755, args.dry_run)
+
+    # 2. sair + resource
+    upload_file(transport, ROOT / "device" / "assistant" / "prebuilt" / "sair",
+                UPGRADE + "/sair", 755, args.dry_run)
+    mp3 = ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3"
+    if mp3.exists():
+        upload_file(transport, mp3, UPGRADE + "/use_limit_exhausted.mp3", 644, args.dry_run)
+
+    # 3. wakecfg
+    wk = ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg"
+    if wk.exists():
+        upload_file(transport, wk, UPGRADE + "/wakecfg", 755, args.dry_run)
+
+    # 4. xclock
+    upload_file(transport, ROOT / "device" / "xclock" / "prebuilt" / "xclock",
+                UPGRADE + "/clock/xclock", 755, args.dry_run)
+    conf_remote = UPGRADE + "/clock/xclock.conf"
+    conf_local = ROOT / "device" / "xclock" / "xclock.conf"
+    if args.dry_run:
+        log("检查配置: %s（不存在才写入默认配置）" % conf_remote)
+    elif transport.md5(conf_remote) is None:
+        transport.upload(conf_local, conf_remote, 644)
+        log("已写入默认配置: %s" % conf_remote)
+    else:
+        log("保留现有配置: %s" % conf_remote)
+    web_index = ROOT / "device" / "xclock" / "web" / "index.html"
+    upload_file(transport, web_index, UPGRADE + "/clock/web/index.html", 644, args.dry_run)
+    pv_dir = ROOT / "device" / "xclock" / "web" / "previews"
+    if pv_dir.is_dir():
+        for p in sorted(pv_dir.glob("*.png")):
+            upload_file(transport, p, UPGRADE + "/clock/previews/" + p.name, 644, args.dry_run)
+
+    # 5. menu plugins
+    menu_root = ROOT / "device" / "menu_plugin"
+    menu_enabled = (not args.no_menu) and menu_root.is_dir()
+    if menu_enabled:
+        pre = menu_root / "prebuilt"
+        for p in sorted(pre.glob("*.so")) if pre.is_dir() else []:
+            upload_file(transport, p, UPGRADE + "/menu_plugin/" + p.name, 755, args.dry_run)
+        for name in ("launcher_zh_CN.str", "launcher_zh_CN.stage3.str"):
+            p = pre / name
+            if p.exists():
+                upload_file(transport, p, UPGRADE + "/menu_plugin/" + name, 644, args.dry_run)
+        apply_sh = menu_root / "menu_plugin_apply.sh"
+        if apply_sh.exists():
+            upload_file(transport, apply_sh, UPGRADE + "/menu_plugin_apply.sh", 755, args.dry_run)
+    elif args.no_menu:
+        log("已跳过 launcher 菜单插件（--no-menu）")
+
+    # 6. 修补 test.sh 启动项
+    tmp_post = ROOT / ".install_post.sh"
+    try:
+        tmp_post.write_text(POST_SCRIPT, encoding="utf-8", newline="\n")
+        if args.dry_run:
+            log("将修补 /var/upgrade/test.sh 启动项（xwebd / boot_watchdog / xclock / menu_plugin_apply）")
+        else:
+            transport.upload(tmp_post, UPGRADE + "/.install_post.sh", 755)
+            rc, out = transport.run("sh /var/upgrade/.install_post.sh")
+            transport.run("rm -f /var/upgrade/.install_post.sh")
+            if rc != 0:
+                log("修补 test.sh 失败: %s" % out[-300:])
+                return 1
+            log("启动项已检查/补齐")
+    finally:
+        try:
+            tmp_post.unlink()
+        except OSError:
+            pass
+
+    if args.dry_run:
+        log("dry-run 完成，未修改设备。")
+        return 0
+
+    log("安装完成。设备: http://%s:%d/  待机时钟: http://%s:%d/" % (
+        host or "<设备IP>", args.http_port, host or "<设备IP>", 8090))
+    if menu_enabled:
+        log("提示：首次安装菜单插件后，请依次点击 留言、时钟、AI助手、待机、风格 确认一次，否则下次启动会自动回滚。")
+    if args.no_reboot:
+        log("已指定 --no-reboot，请手动重启设备使新文件生效。")
+    else:
+        log("设备即将重启使安装生效...")
+        try:
+            transport.run("sync", timeout=10)
+        except Exception:
+            pass
+        try:
+            transport.run("reboot", timeout=3)
+        except Exception:
+            pass
+        log("已发送重启命令，请等待设备重启。")
+    if isinstance(transport, NetworkTransport):
+        transport.close()
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n已取消。")
+        sys.exit(130)
+    except Exception as e:
+        print("[install] 安装失败: %s" % e)
+        sys.exit(1)
