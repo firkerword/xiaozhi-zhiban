@@ -99,7 +99,7 @@
 5. 自动补齐 `/var/upgrade/test.sh` 启动项（不会重复追加，保留现有配置）；
 6. 默认重启设备使配置生效并给出访问地址。
 
-> 首次安装（设备还没有 `xwebd`）需要先安装 ADB 并连接 USB。首次使用菜单插件时，重启后请依次点击 **留言、时钟、AI助手、待机、风格** 生成确认标记，否则下次启动会自动回滚。
+> 首次安装（设备还没有 `xwebd`）需要先安装 ADB 并连接 USB。原厂系统自带 `adbd` 和 `/usr/bin/usb.sh`，但不同固件默认 USB 功能可能不同：若 `adb devices` 看不到设备，可在设备 shell 执行 `/usr/bin/usb.sh ADD_FUNCTIONS adb`（或 `mass_adb`），或把该行加入 `/var/upgrade/test.sh` 后重启，再确认 `ps | grep adbd` 和 `/sys/class/android_usb/android0/functions` 包含 `adb`。首次使用菜单插件时，重启后请依次点击 **留言、时钟、AI助手、待机、风格** 生成确认标记，否则下次启动会自动回滚。
 
 ### 手动安装步骤（可选）
 
