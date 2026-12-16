@@ -52,6 +52,7 @@
 #define BL_BRIGHTNESS      BL_BASE "brightness"
 #define GOODIX_KEY_HOME    102
 #define GOODIX_KEY_BACK    30
+#define KEY_BL_PATH        "/sys/class/input/input2/bl_onoff"
 
 #define BATT_CAP_PATH      "/sys/class/power_supply/battery/capacity"
 #define BATT_STATUS_PATH   "/sys/class/power_supply/battery/status"
@@ -308,6 +309,10 @@ static int g_key_input = 0;
 static int g_last_key_code = 0;
 static uint64_t g_touch_abs_ms = 0;
 static int g_settings_sel = 0;
+static int g_abs_tap_armed = 0;
+static int g_wake_to_clock = 0;
+static int g_wake_to_clock_retry = 0;
+static uint64_t g_last_settings_tap_ms = 0;
 
 /* 机器端设置界面编辑态 */
 static clock_cfg_t g_set_cfg;
@@ -670,11 +675,13 @@ static int drain_inputs(int *wake)
                 }
                 if (ev.code == ABS_MT_POSITION_X) {
                     g_touch_abs_ms = mono_ms();
+                    g_abs_tap_armed = 1;
                     g_touch_x = ev.value;
                     if (g_touch_x < 0) g_touch_x = 0;
                     if (g_touch_x > LS_W - 1) g_touch_x = LS_W - 1;
                 } else if (ev.code == ABS_MT_POSITION_Y) {
                     g_touch_abs_ms = mono_ms();
+                    g_abs_tap_armed = 1;
                     g_touch_y = ev.value;
                     if (g_touch_y < 0) g_touch_y = 0;
                     if (g_touch_y > LS_H - 1) g_touch_y = LS_H - 1;
@@ -2227,16 +2234,23 @@ static void render_clock_into_fb(void)
 }
 
 /* ---------------- 状态切换 ---------------- */
+static void set_key_backlight(int on)
+{
+    write_sysfs_int(KEY_BL_PATH, on ? 1 : 0);
+}
+
 static void set_backlight_on(void)
 {
     write_sysfs_int(BL_POWER, 0);
     if (g_saved_brightness > 0)
         write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
+    set_key_backlight(1);
 }
 
 static void set_backlight_off(void)
 {
     write_sysfs_int(BL_POWER, 1);
+    set_key_backlight(0);
 }
 
 static int wait_launcher_stopped(int pid, int timeout_ms)
@@ -2379,6 +2393,8 @@ static void cleanup_on_exit(void)
         set_backlight_on();
         grab_inputs(0);
     }
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_NORMAL)
+        set_key_backlight(1);
     if (g_fb) { munmap(g_fb, FB_MAP_BYTES); g_fb = NULL; }
     if (g_fb_fd >= 0) { close(g_fb_fd); g_fb_fd = -1; }
     if (g_web_fd >= 0) { close(g_web_fd); g_web_fd = -1; }
@@ -2696,7 +2712,7 @@ static void render_settings_page(void)
     ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
     ui_fill_rect(0, 0, LS_W, 4, c_accent);
     ui_draw_text(28, 12, "时钟设置", 30, c_accent);
-    ui_draw_text(226, 22, "触摸点按，或 HOME 切换 / 音量± 调整 / BACK 取消", 16, c_dim);
+    ui_draw_text(226, 22, "触摸点按 / HOME 切换 / 音量± 调整 / BACK 保存返回", 16, c_dim);
 
     static const char *labels[7] = {
         "时钟风格", "无操作进入时钟", "时钟显示时长", "语音结束回时钟", "长按 HOME 唤出", "待机时钟功能", "低电量省电"
@@ -2847,6 +2863,8 @@ static void enter_settings(void)
     if (g_state != ST_CLOCK) return;
     g_set_cfg = g_cfg;
     g_settings_sel = 0;
+    g_abs_tap_armed = 0;
+    g_last_settings_tap_ms = 0;
     g_state = ST_SETTINGS;
     g_settings_last_touch_ms = mono_ms();
     log_msg("enter SETTINGS");
@@ -3683,6 +3701,26 @@ int main(int argc, char **argv)
             if (g_sim_wake) g_sim_wake = 0;
             g_tap_pending = 0;
 
+            if (g_wake_to_clock) {
+                if (sair_active || !g_cfg.enabled || !g_sair_idle) {
+                    g_wake_to_clock = 0;
+                    g_wake_to_clock_retry = 0;
+                } else {
+                    int r = enter_clock("screen-wake");
+                    if (r == 0) {
+                        g_wake_to_clock = 0;
+                        g_wake_to_clock_retry = 0;
+                        continue;
+                    }
+                    if (r == -2 || g_wake_to_clock_retry++ < 5) {
+                        msleep(80);
+                        continue;
+                    }
+                    g_wake_to_clock = 0;
+                    g_wake_to_clock_retry = 0;
+                }
+            }
+
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
                 /* Web 风格中心“立即显示”请求（看门狗余量不足时保持请求并重试） */
                 if (g_web_show_request) {
@@ -3838,7 +3876,10 @@ int main(int argc, char **argv)
         } else if (g_state == ST_SETTINGS) {
             if (g_tap_pending) {
                 g_tap_pending = 0;
-                settings_handle_tap(g_tap_x, g_tap_y);
+                if (now - g_last_settings_tap_ms > 250) {
+                    g_last_settings_tap_ms = now;
+                    settings_handle_tap(g_tap_x, g_tap_y);
+                }
                 continue;
             }
             if (sair_active || g_sim_wake) {
@@ -3846,6 +3887,15 @@ int main(int argc, char **argv)
                 g_voice_end_ms = 0;
                 leave_clock(0, 0, "voice-in-settings");
                 load_config();
+                continue;
+            }
+            if (g_abs_tap_armed && g_touch_abs_ms && now - g_touch_abs_ms >= 60) {
+                g_abs_tap_armed = 0;
+                if (now - g_last_settings_tap_ms > 250) {
+                    g_last_settings_tap_ms = now;
+                    log_msg("settings abs tap x=%d y=%d", g_touch_x, g_touch_y);
+                    settings_handle_tap(g_touch_x, g_touch_y);
+                }
                 continue;
             }
             if (key_input) {
@@ -3872,7 +3922,8 @@ int main(int argc, char **argv)
                     render_settings_ui();
                     continue;
                 }
-                settings_finish(0);
+                log_msg("settings BACK key=%d -> save", key_code);
+                settings_finish(1);
                 continue;
             }
             if (now - g_settings_last_touch_ms > 60000) {
@@ -3888,18 +3939,24 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
-            wait_for_events(100);
+            wait_for_events(50);
         } else { /* ST_SCREEN_OFF */
             if (g_web_show_request) {
                 wake_from_screen_off("web-preview");
                 load_config();
                 continue;
             }
-            if (input_event || sair_active || g_sim_wake) {
-                const char *why = input_event ? "input" : (sair_active ? "voice" : "signal");
+            if (input_event || key_input || g_tap_pending || sair_active || g_sim_wake) {
+                int user_input = (input_event || key_input || g_tap_pending);
+                const char *why = input_event ? "input" : (key_input ? "input" : (sair_active ? "voice" : "signal"));
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 g_tap_pending = 0;
+                g_abs_tap_armed = 0;
+                if (user_input && !sair_active && g_cfg.enabled && g_sair_idle) {
+                    g_wake_to_clock = 1;
+                    g_wake_to_clock_retry = 0;
+                }
                 wake_from_screen_off(why);
                 load_config();
                 continue;
