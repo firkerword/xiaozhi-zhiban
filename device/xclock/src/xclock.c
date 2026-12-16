@@ -313,6 +313,8 @@ static int g_abs_tap_armed = 0;
 static int g_wake_to_clock = 0;
 static int g_wake_to_clock_retry = 0;
 static uint64_t g_last_settings_tap_ms = 0;
+static char g_touch_path[64] = {0};
+static uint64_t g_clock_input_guard_ms = 0;
 
 /* 机器端设置界面编辑态 */
 static clock_cfg_t g_set_cfg;
@@ -632,6 +634,7 @@ static void open_input_devices(void)
             if (g_in_grabbed) ioctl(fd, EVIOCGRAB, 1);
             g_in_fds[g_in_count++] = fd;
             g_in_have_touch = 1;
+            snprintf(g_touch_path, sizeof(g_touch_path), "%s", path);
         }
     }
     if (!g_in_have_power && g_in_count < 2) {
@@ -654,6 +657,46 @@ static void grab_inputs(int on)
         if (on && r != 0) log_msg("EVIOCGRAB fd=%d failed: %s", g_in_fds[i], strerror(errno));
     }
     g_in_grabbed = on ? 1 : 0;
+}
+
+/* Synthesize HOME key via goodix evdev: after leaving clock, first HOME exits system
+ * screensaver, second HOME exits launcher idle eyes animation back to desktop menu. */
+static void inject_home_key(int hold_ms)
+{
+    char path[64];
+    if (g_touch_path[0]) snprintf(path, sizeof(path), "%s", g_touch_path);
+    else if (probe_event_path("goodix-ts", path, sizeof(path)) != 0) strcpy(path, "/dev/input/event2");
+    int fd = open(path, O_WRONLY | O_NONBLOCK);
+    if (fd < 0) {
+        log_msg("inject HOME open %s failed: %s", path, strerror(errno));
+        return;
+    }
+    struct input_event ev;
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EV_KEY; ev.code = GOODIX_KEY_HOME; ev.value = 1;
+    write(fd, &ev, sizeof(ev));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EV_SYN; ev.code = SYN_REPORT; ev.value = 0;
+    write(fd, &ev, sizeof(ev));
+    msleep(hold_ms);
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EV_KEY; ev.code = GOODIX_KEY_HOME; ev.value = 0;
+    write(fd, &ev, sizeof(ev));
+    memset(&ev, 0, sizeof(ev));
+    ev.type = EV_SYN; ev.code = SYN_REPORT; ev.value = 0;
+    write(fd, &ev, sizeof(ev));
+    close(fd);
+}
+
+static void launcher_wake_menu(void)
+{
+    inject_home_key(60);
+    msleep(350);
+    inject_home_key(60);
+    msleep(150);
+    g_last_activity_ms = mono_ms();
+    g_home_down = 0;
+    g_home_long_release = 0;
 }
 
 static int drain_inputs(int *wake)
@@ -2269,6 +2312,7 @@ static int wait_launcher_stopped(int pid, int timeout_ms)
 
 static int enter_clock(const char *reason)
 {
+    int from_screen_off = (g_state == ST_SCREEN_OFF);
     if (fb_open() != 0) return -1;
 
     /* 保存两页帧缓冲, 退出/息屏时整体恢复 */
@@ -2299,14 +2343,22 @@ static int enter_clock(const char *reason)
     grab_inputs(1);
     int dummy = 0;
     drain_inputs(&dummy);
-    if (dummy) {
-        /* 抓取瞬间刚好有输入: 取消本次进入, 重新计时 */
+    if (dummy && !from_screen_off) {
         drain_inputs(&dummy);
         grab_inputs(0);
         return -1;
     }
+    if (from_screen_off) {
+        drain_inputs(&dummy);
+        g_tap_pending = 0;
+        g_key_input = 0;
+        g_last_key_code = 0;
+        g_abs_tap_armed = 0;
+        g_touch_down = 0;
+        g_home_down = 0;
+        g_home_long_release = 0;
+    }
 
-    /* 暂停 launcher, 避免其定时刷新覆盖时钟 */
     if (kill(pid, SIGSTOP) != 0) {
         log_msg("SIGSTOP launcher(%d) failed: %s", pid, strerror(errno));
         grab_inputs(0);
@@ -2325,12 +2377,13 @@ static int enter_clock(const char *reason)
     g_clock_effective_sec = eff_sec;
 
     /* 确保背光亮起（即使之前被其它进程关闭也接管点亮） */
-    write_sysfs_int(BL_BRIGHTNESS, eff_bright);
-    write_sysfs_int(BL_POWER, 0);
-
     g_clock_front = fb_read_pan_page();
     if (g_clock_front < 0) g_clock_front = 0;
     render_clock_into_fb();
+    write_sysfs_int(BL_BRIGHTNESS, eff_bright);
+    write_sysfs_int(BL_POWER, 0);
+    set_key_backlight(1);
+    g_clock_input_guard_ms = mono_ms() + (from_screen_off ? 500 : 250);
     g_state = ST_CLOCK;
     g_clock_start_ms = mono_ms();
     g_last_render_check_ms = g_clock_start_ms;
@@ -3787,19 +3840,28 @@ int main(int argc, char **argv)
                 log_msg("web preview: re-render clock");
                 continue;
             }
+            if (now < g_clock_input_guard_ms) {
+                g_tap_pending = 0;
+                g_abs_tap_armed = 0;
+                wait_for_events(30);
+                continue;
+            }
             if (g_tap_pending) {
                 g_tap_pending = 0;
                 log_msg("clock tap x=%d y=%d", g_tap_x, g_tap_y);
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 leave_clock(0, 0, "input");
+                launcher_wake_menu();
                 load_config();
                 continue;
             }
             if (key_input) {
+                log_msg("clock key=%d -> launcher menu", key_code);
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 leave_clock(0, 0, "input");
+                launcher_wake_menu();
                 load_config();
                 continue;
             }
@@ -3954,8 +4016,18 @@ int main(int argc, char **argv)
                 g_tap_pending = 0;
                 g_abs_tap_armed = 0;
                 if (user_input && !sair_active && g_cfg.enabled && g_sair_idle) {
-                    g_wake_to_clock = 1;
-                    g_wake_to_clock_retry = 0;
+                    int r = enter_clock("screen-wake");
+                    if (r == 0) {
+                        load_config();
+                        continue;
+                    }
+                    if (r == -2) {
+                        wake_from_screen_off("screen-wake");
+                        g_wake_to_clock = 1;
+                        g_wake_to_clock_retry = 0;
+                        load_config();
+                        continue;
+                    }
                 }
                 wake_from_screen_off(why);
                 load_config();
