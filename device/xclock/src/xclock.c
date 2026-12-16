@@ -27,6 +27,7 @@
 #include <sys/mman.h>
 #include <sys/file.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -688,12 +689,40 @@ static void inject_home_key(int hold_ms)
     close(fd);
 }
 
+static int msg_server_send_cmd(int cmd)
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    strncpy(sa.sun_path, "/tmp/service/msg_server", sizeof(sa.sun_path) - 1);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        close(fd);
+        return -1;
+    }
+    struct { int cmd; int seq; int client_fd; int payload_size; } h;
+    h.cmd = cmd; h.seq = 0; h.client_fd = 0; h.payload_size = 0;
+    ssize_t n = write(fd, &h, sizeof(h));
+    close(fd);
+    return n == (ssize_t)sizeof(h) ? 0 : -1;
+}
+
 static void launcher_wake_menu(void)
 {
-    inject_home_key(60);
-    msleep(350);
-    inject_home_key(60);
-    msleep(150);
+    /* Prefer platform service exit_screensaver (0x2c30) + reset timer (0x2c2e),
+     * then a single HOME exits launcher idle eyes animation to desktop menu.
+     * If the service socket is unavailable, fall back to two HOME key events. */
+    if (msg_server_send_cmd(0x2c30) == 0) {
+        msleep(20);
+        msg_server_send_cmd(0x2c2e);
+        msleep(10);
+        inject_home_key(10);
+    } else {
+        inject_home_key(10);
+        msleep(50);
+        inject_home_key(10);
+    }
     g_last_activity_ms = mono_ms();
     g_home_down = 0;
     g_home_long_release = 0;
