@@ -2548,8 +2548,9 @@ static uint32_t fb_pair_sig(void)
 }
 
 /* Fast exit from clock to launcher desktop menu without rendering the launcher idle eyes:
- * queue exit_screensaver + HOME while launcher is still SIGSTOPped, keep clock frame visible
- * until launcher redraws menu, then restore old frame only if launcher did not redraw. */
+ * exit screensaver via msg_server first, then inject a single HOME while launcher is still
+ * SIGSTOPped, keep clock frame visible until launcher redraws menu, then restore old frame
+ * only if launcher did not redraw. No double-HOME injection. */
 static void leave_clock_to_menu(const char *reason)
 {
     grab_inputs(0);
@@ -2569,18 +2570,15 @@ static void leave_clock_to_menu(const char *reason)
     g_home_long_release = 0;
 
     if (msg_server_send_cmd(0x2c30) == 0) {
-        msleep(35);
+        /* ?? msg_server ????????? 0x173???????????? HOME */
+        msleep(100);
         msg_server_send_cmd(0x2c2e);
-        msleep(8);
-        inject_home_key(8);
-        msleep(55);
-        inject_home_key(8);
+        msleep(20);
+        inject_home_key(10);
     } else {
         inject_home_key(10);
-        msleep(45);
-        inject_home_key(10);
     }
-    msleep(15);
+    msleep(20);
     uint32_t sig = fb_pair_sig();
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
