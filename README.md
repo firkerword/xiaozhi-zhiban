@@ -81,14 +81,123 @@
 
 ## 安装方法
 
-1. 备份设备 `/var/upgrade` 目录和当前可用的 `sair`、`xwebd`、`xclock`。
-2. 将 `device/assistant/prebuilt/sair`、`device/xwebd/prebuilt/xwebd` 上传到设备 `/var/upgrade/`，设置可执行权限，并确保 `/var/upgrade/test.sh` 启动它们。
-3. 将 `device/xclock/prebuilt/xclock`、`xclock.conf`、`web/`、`previews/` 上传到 `/var/upgrade/clock/`，在 `test.sh` 中启动 `xclock`。
-4. 可选：将 `device` 侧菜单插件上传到 `/var/upgrade/menu_plugin/`，并配置 `/var/upgrade/menu_plugin_apply.sh` 在启动时加载；首次启动后点击确认新入口，未确认会自动回滚。
-5. 设备 Web 访问 `http://<设备IP>:8080/`，待机时钟 Web 访问 `http://<设备IP>:8090/`。
-6. Home Assistant 安装：在加载项商店添加仓库 `https://github.com/firkerword/xiaozhi-console`，安装「小智控制台」并启动。
+> 以下命令用 `adb`、`curl` 或设备 Telnet 均可执行；`<设备IP>` 请替换为设备实际局域网地址。首次安装前务必备份原设备 `/var/upgrade` 和当前可用的 `sair`/`xwebd`/`xclock`。
 
-从源码编译 `sair` 需要设备对应的 uClibc 交叉工具链，详见 `device/assistant/build.sh`。
+### 1. 准备工具
+
+- 电脑安装 ADB（Android platform-tools）并确认 `adb devices` 能识别设备；或直接用浏览器访问设备 `xwebd` 的 `:8080` 接口。
+- 确保电脑和设备在同一局域网，设备已连接 WiFi。
+- 准备好待机时钟 Web 文件：`device/xclock/web/`、`device/xclock/assets/previews/`。
+- 如从源码编译，需要 Linux/WSL 和对应的 uClibc 交叉工具链（见第 5 节）。
+
+### 2. 部署设备管理服务 `xwebd`（建议先装）
+
+```sh
+adb push device/xwebd/prebuilt/xwebd /var/upgrade/xwebd
+adb shell "chmod 755 /var/upgrade/xwebd"
+```
+
+确认 `/var/upgrade/test.sh` 中包含启动项（若已有则不要重复添加）：
+
+```sh
+if [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi
+```
+
+重启设备后，浏览器访问 `http://<设备IP>:8080/` 应能看到状态页。后续文件上传可直接使用无线接口：
+
+```sh
+curl -X POST -H "X-Filename: clock/xclock" --data-binary @device/xclock/prebuilt/xclock \
+  http://<设备IP>:8080/api/upload
+```
+
+### 3. 部署语音助手 `sair`
+
+```sh
+adb push device/assistant/prebuilt/sair /var/upgrade/sair
+adb shell "chmod 755 /var/upgrade/sair"
+```
+
+- 系统会优先从 `/var/upgrade/sair` 启动语音助手，无需修改系统只读分区。
+- 如需修改唤醒词，可上传 `device/wakecfg/prebuilt/wakecfg` 到 `/var/upgrade/wakecfg`，运行 `wakecfg show` 查看或 `wakecfg set` / `wakecfg setcustom` 配置（详见 `device/wakecfg/README.md`）。
+- 之后在小智平台完成绑定并配置 MCP 接入点，详见第 4 节。
+
+### 4. 配置小智 AI 与 MCP
+
+1. 访问 [xiaozhi.me](https://xiaozhi.me/) 注册/登录账号。
+2. 在设备管理或小智控制台查看设备激活码，添加设备并输入激活码完成绑定。
+3. **关闭 OTA 升级**，防止官方固件覆盖自定义 `sair`。
+4. 在小智控制台「配置智能体角色」→「MCP 设置」获取 MCP 接入点 URL。
+5. 将 MCP URL 填入「小智控制台」控制面板的语音助手配置中并保存。
+6. 对设备说已配置的唤醒词（默认「智伴智伴」，另有「小智小智」「你好小智」），听到提示音后即可对话。
+
+### 5. 部署待机时钟 `xclock`
+
+```sh
+adb shell "mkdir -p /var/upgrade/clock/web /var/upgrade/clock/previews"
+adb push device/xclock/prebuilt/xclock /var/upgrade/clock/xclock
+adb push device/xclock/xclock.conf /var/upgrade/clock/xclock.conf
+adb push device/xclock/web/ /var/upgrade/clock/web/
+adb push device/xclock/assets/previews/ /var/upgrade/clock/previews/
+adb shell "chmod 755 /var/upgrade/clock/xclock"
+```
+
+在 `/var/upgrade/test.sh` 中添加启动项：
+
+```sh
+if [ -x /var/upgrade/clock/xclock ]; then
+  (cd /var/upgrade/clock && ./xclock -d </dev/null >>/var/upgrade/clock/clock.log 2>&1 &)
+fi
+```
+
+常用配置在 `/var/upgrade/clock/xclock.conf`：`ENABLE`（开关）、`IDLE_SEC`（无操作进入时钟秒数）、`CLOCK_SEC`（显示时长）、`VOICE_END_SEC`（语音结束回时钟）、`HOME_LONGPRESS_MS`（长按 HOME 唤出时长）、`STYLE`（风格）、`POWER_SAVE*`（低电量省电）。修改后可在设备 Web `:8090` 或重启 `xclock`/设备生效。
+
+### 6. 可选：launcher 菜单插件
+
+菜单插件采用独立 `.so` + 启动时 bind mount 方案，不修改原厂只读分区：
+
+1. 将插件文件放到 `/var/upgrade/menu_plugin/`（`family_msg.so`、`xclock_settings.so`、`assistant_wake.so`、`show_clock.so`、`next_style.so` 及配套 `launcher_zh_CN*.str`）。
+2. 将启动脚本 `menu_plugin_apply.sh` 放到 `/var/upgrade/menu_plugin_apply.sh` 并 `chmod 755`。
+3. 在 `/var/upgrade/test.sh` 末尾添加：
+   ```sh
+   /var/upgrade/menu_plugin_apply.sh
+   ```
+4. 重启设备后菜单会显示改造后的入口；**首次启动后请逐个点击确认**，确认标记生成后才会长期保留，否则下次启动自动回滚。
+
+### 7. 安装 Home Assistant「小智控制台」
+
+1. Home Assistant → **设置** → **加载项** → **加载项商店**。
+2. 右上角 **⋮** → **仓库**，添加 `https://github.com/firkerword/xiaozhi-console`。
+3. 安装「小智控制台（待机时钟 + Panel）」并启动。
+4. 在加载项配置里填写 `xclock_url`（通常 `http://<设备IP>:8090`）、`device_host`（设备 IP）、`xwebd_port`（默认 `8080`）；需要 MQTT 自动发现时填写 MQTT Broker 参数。
+5. 启动后从侧边栏打开「小智控制台」，顶部切换「待机时钟」/「控制面板」；MCP 服务默认为 `http://<加载项地址>:8095/mcp`。
+
+### 8. 从源码编译（可选）
+
+环境：Linux/WSL；uClibc 交叉工具链 `arm-buildroot-linux-uclibcgnueabi_sdk-buildroot`；`xclock` 可用 Zig 0.13+ 编译。
+
+```sh
+# 语音助手 sair（输出 device/assistant/build/sair）
+cd device/assistant && bash build.sh
+
+# 设备 Web xwebd（输出 device/xwebd/build/xwebd）
+cd device/xwebd && bash build.sh
+
+# 待机时钟 xclock（输出 device/xclock/prebuilt/xclock，需安装 zig）
+cd device/xclock && bash build.sh
+```
+
+`build.sh` 默认在项目根目录 `toolchain/arm-buildroot-linux-uclibcgnueabi_sdk-buildroot` 查找工具链，也可通过 `SDK_PATH=/path/to/toolchain bash build.sh` 指定。
+
+### 9. 更新、验证与回退
+
+- 语音助手热更新：将新文件上传为 `/var/upgrade/sair_new`，在「小智控制台」中点击语音助手热更新，或执行：
+  ```sh
+  curl -X POST http://<设备IP>:8080/api/assistant/upgrade
+  ```
+- `xwebd`/`xclock` 更新：上传覆盖原文件并 `chmod 755`，重启设备或对应进程。
+- 验证：浏览器打开 `http://<设备IP>:8080/` 和 `http://<设备IP>:8090/`；设备端可查看 `/var/upgrade/xiaozhi.log`、`/var/upgrade/clock/clock.log`。
+- 回退：恢复备份的 `/var/upgrade/sair`、`xwebd`、`/var/upgrade/clock/` 和 `test.sh`；菜单插件异常时删除确认标记或保留 `.disabled` 标记后重启回滚。
+- 连续多次启动失败时，开机看门狗会自动删除 `/var/upgrade/sair`，回退到原厂语音助手。
 
 ## 目录结构
 
