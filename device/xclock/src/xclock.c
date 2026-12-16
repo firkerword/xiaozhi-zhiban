@@ -34,6 +34,11 @@
 
 #include "assets.h"
 
+/* 机器端设置界面中文字体渲染 */
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#include "stb_truetype.h"
+
 /* ---------------- 常量 ---------------- */
 #define CFG_PATH_DEFAULT   "/var/upgrade/clock/xclock.conf"
 #define LOCK_PATH          "/tmp/xclock.lock"
@@ -225,6 +230,7 @@ typedef struct {
 typedef enum {
     ST_NORMAL = 0,
     ST_CLOCK,
+    ST_SETTINGS,
     ST_SCREEN_OFF
 } state_t;
 
@@ -278,6 +284,20 @@ static int g_web_show_request = 0;
 static int g_home_down = 0;
 static uint64_t g_home_down_ms = 0;
 static int g_home_long_release = 0;
+
+/* 触摸输入 (goodix-ts ABS_MT_POSITION_X/Y + BTN_TOUCH) */
+static int g_touch_down = 0;
+static int g_touch_x = 0;
+static int g_touch_y = 0;
+static uint64_t g_touch_down_ms = 0;
+static int g_tap_pending = 0;
+static int g_tap_x = 0;
+static int g_tap_y = 0;
+static int g_key_input = 0;
+
+/* 机器端设置界面编辑态 */
+static clock_cfg_t g_set_cfg;
+static uint64_t g_settings_last_touch_ms = 0;
 
 /* ---------------- 小工具 ---------------- */
 static uint64_t mono_ms(void)
@@ -603,22 +623,51 @@ static int drain_inputs(int *wake)
             }
             if (n != (ssize_t)sizeof(ev)) break;
             if (ev.type == EV_ABS) {
-                got = 1;
+                if (ev.code == ABS_MT_POSITION_X) {
+                    g_touch_x = ev.value;
+                    if (g_touch_x < 0) g_touch_x = 0;
+                    if (g_touch_x > LS_W - 1) g_touch_x = LS_W - 1;
+                } else if (ev.code == ABS_MT_POSITION_Y) {
+                    g_touch_y = ev.value;
+                    if (g_touch_y < 0) g_touch_y = 0;
+                    if (g_touch_y > LS_H - 1) g_touch_y = LS_H - 1;
+                }
             } else if (ev.type == EV_KEY) {
-                if (ev.value == 1) {
-                    got = 1;
-                    if (ev.code == GOODIX_KEY_HOME) {
+                if (ev.code == BTN_TOUCH) {
+                    if (ev.value == 1) {
+                        g_touch_down = 1;
+                        g_touch_down_ms = mono_ms();
+                        got = 1;
+                    } else if (ev.value == 0) {
+                        if (g_touch_down) {
+                            uint64_t dur = mono_ms() - g_touch_down_ms;
+                            if (dur < 2500) {
+                                g_tap_pending = 1;
+                                g_tap_x = g_touch_x;
+                                g_tap_y = g_touch_y;
+                            }
+                        }
+                        g_touch_down = 0;
+                        got = 1;
+                    }
+                } else if (ev.code == GOODIX_KEY_HOME) {
+                    if (ev.value == 1) {
+                        got = 1;
+                        g_key_input = 1;
                         g_home_down = 1;
                         g_home_down_ms = mono_ms();
                         g_home_long_release = 0;
+                    } else if (ev.value == 0) {
+                        if (g_home_down && g_cfg.enabled) {
+                            uint64_t held = mono_ms() - g_home_down_ms;
+                            if (held >= (uint64_t)g_cfg.home_longpress_ms)
+                                g_home_long_release = 1;
+                        }
+                        g_home_down = 0;
                     }
-                } else if (ev.value == 0 && ev.code == GOODIX_KEY_HOME) {
-                    if (g_home_down && g_cfg.enabled) {
-                        uint64_t held = mono_ms() - g_home_down_ms;
-                        if (held >= (uint64_t)g_cfg.home_longpress_ms)
-                            g_home_long_release = 1;
-                    }
-                    g_home_down = 0;
+                } else if (ev.value == 1) {
+                    got = 1;
+                    g_key_input = 1;
                 }
             }
         }
@@ -1796,6 +1845,8 @@ static int style_shows_seconds(int style)
     return style == STYLE_NEON || style == STYLE_FLIP;
 }
 
+static void draw_clock_gear(void);
+
 static void render_clock_page(void)
 {
     if (!g_page) return;
@@ -2089,6 +2140,8 @@ static void render_clock_page(void)
         break;
     }
 
+    draw_clock_gear();
+
     g_render_minute = hour * 60 + minute;
     g_render_second = second;
     g_render_date = (month * 100 + mday) * 10 + wday;
@@ -2253,6 +2306,13 @@ static void cleanup_on_exit(void)
         g_launcher_pid = 0;
         set_backlight_on();
         grab_inputs(0);
+    } else if (g_state == ST_SETTINGS) {
+        if (g_fb)
+            memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+        if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
+        g_launcher_pid = 0;
+        set_backlight_on();
+        grab_inputs(0);
     } else if (g_state == ST_SCREEN_OFF) {
         set_backlight_on();
         grab_inputs(0);
@@ -2369,6 +2429,364 @@ static int config_update_fields(int has_enabled, int enabled,
         g_clock_start_ms = t;
     }
     return 0;
+}
+
+/* ---------------- 机器端设置界面（触摸操作） ---------------- */
+#define UI_FONT_PATH "/usr/local/resource/gb2312.ttf"
+
+typedef struct {
+    int cp;
+    int size;
+    int w, h;
+    int xoff, yoff;
+    int adv;
+    unsigned char *bmp;
+} ui_glyph_t;
+
+static int g_ui_font_state = 0;
+static unsigned char *g_ui_font_data = NULL;
+static stbtt_fontinfo g_ui_font;
+static ui_glyph_t g_ui_glyphs[192];
+static int g_ui_glyph_count = 0;
+
+static int ui_font_load(void)
+{
+    if (g_ui_font_state > 0) return 1;
+    if (g_ui_font_state < 0) return 0;
+    g_ui_font_state = -1;
+    FILE *fp = fopen(UI_FONT_PATH, "rb");
+    if (!fp) {
+        log_msg("settings font open failed: %s", UI_FONT_PATH);
+        return 0;
+    }
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz <= 0 || sz > 8 * 1024 * 1024) {
+        fclose(fp);
+        return 0;
+    }
+    g_ui_font_data = (unsigned char *)malloc((size_t)sz);
+    if (!g_ui_font_data) {
+        fclose(fp);
+        return 0;
+    }
+    if (fread(g_ui_font_data, 1, (size_t)sz, fp) != (size_t)sz) {
+        fclose(fp);
+        free(g_ui_font_data);
+        g_ui_font_data = NULL;
+        return 0;
+    }
+    fclose(fp);
+    int off = stbtt_GetFontOffsetForIndex(g_ui_font_data, 0);
+    if (off < 0 || !stbtt_InitFont(&g_ui_font, g_ui_font_data, off)) {
+        free(g_ui_font_data);
+        g_ui_font_data = NULL;
+        return 0;
+    }
+    g_ui_font_state = 1;
+    return 1;
+}
+
+static uint32_t ui_utf8_next(const unsigned char **pp)
+{
+    const unsigned char *p = *pp;
+    unsigned char c = *p;
+    if (!c) return 0;
+    if (c < 0x80) { *pp = p + 1; return c; }
+    if ((c & 0xE0) == 0xC0 && p[1]) { *pp = p + 2; return ((uint32_t)(c & 0x1F) << 6) | (p[1] & 0x3F); }
+    if ((c & 0xF0) == 0xE0 && p[1] && p[2]) { *pp = p + 3; return ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); }
+    if ((c & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) { *pp = p + 4; return 0xFFFD; }
+    *pp = p + 1;
+    return 0xFFFD;
+}
+
+static ui_glyph_t *ui_get_glyph(int cp, int size)
+{
+    for (int i = 0; i < g_ui_glyph_count; i++) {
+        if (g_ui_glyphs[i].cp == cp && g_ui_glyphs[i].size == size)
+            return &g_ui_glyphs[i];
+    }
+    if (!ui_font_load() || g_ui_glyph_count >= (int)(sizeof(g_ui_glyphs) / sizeof(g_ui_glyphs[0])))
+        return NULL;
+    ui_glyph_t *g = &g_ui_glyphs[g_ui_glyph_count];
+    memset(g, 0, sizeof(*g));
+    g->cp = cp;
+    g->size = size;
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    int gi = stbtt_FindGlyphIndex(&g_ui_font, cp);
+    int adv = 0, lsb = 0;
+    stbtt_GetGlyphHMetrics(&g_ui_font, gi, &adv, &lsb);
+    g->adv = adv;
+    g->bmp = stbtt_GetCodepointBitmap(&g_ui_font, 0, scale, cp, &g->w, &g->h, &g->xoff, &g->yoff);
+    g_ui_glyph_count++;
+    return g;
+}
+
+static int ui_text_width(const char *s, int size)
+{
+    if (!ui_font_load()) return 0;
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    int w = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = ui_utf8_next(&p);
+        if (!cp) break;
+        ui_glyph_t *g = ui_get_glyph((int)cp, size);
+        if (!g) continue;
+        w += (int)(g->adv * scale + 0.5f);
+    }
+    return w;
+}
+
+static void ui_draw_text(int x, int top_y, const char *s, int size, uint16_t color)
+{
+    if (!ui_font_load()) return;
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    int asc = 0, desc = 0, lg = 0;
+    stbtt_GetFontVMetrics(&g_ui_font, &asc, &desc, &lg);
+    int baseline = top_y + (int)(asc * scale + 0.5f);
+    int pen = x;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = ui_utf8_next(&p);
+        if (!cp) break;
+        ui_glyph_t *g = ui_get_glyph((int)cp, size);
+        if (!g) continue;
+        if (g->bmp && g->w > 0 && g->h > 0) {
+            for (int gy = 0; gy < g->h; gy++) {
+                for (int gx = 0; gx < g->w; gx++) {
+                    int a = g->bmp[gy * g->w + gx];
+                    if (a <= 12) continue;
+                    blend_ls_px(pen + g->xoff + gx, baseline + g->yoff + gy, color, a);
+                }
+            }
+        }
+        pen += (int)(g->adv * scale + 0.5f);
+    }
+}
+
+static void ui_draw_text_centered(int cx, int top_y, const char *s, int size, uint16_t color)
+{
+    int w = ui_text_width(s, size);
+    ui_draw_text(cx - w / 2, top_y, s, size, color);
+}
+
+static void ui_fill_rect(int x, int y, int w, int h, uint16_t c)
+{
+    for (int yy = y; yy < y + h; yy++) {
+        if ((unsigned)yy >= (unsigned)LS_H) continue;
+        for (int xx = x; xx < x + w; xx++) {
+            if ((unsigned)xx >= (unsigned)LS_W) continue;
+            put_ls_px(xx, yy, c);
+        }
+    }
+}
+
+static void ui_frame_rect(int x, int y, int w, int h, uint16_t c)
+{
+    ui_fill_rect(x, y, w, 1, c);
+    ui_fill_rect(x, y + h - 1, w, 1, c);
+    ui_fill_rect(x, y, 1, h, c);
+    ui_fill_rect(x + w - 1, y, 1, h, c);
+}
+
+static int ui_pt_in(int x, int y, int rx, int ry, int rw, int rh)
+{
+    return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
+}
+
+static void draw_clock_gear(void)
+{
+    int cx = 42, cy = 440;
+    uint16_t bg = RGB565(5, 12, 24), fg = RGB565(135, 210, 255);
+    for (int dy = -22; dy <= 22; dy++) {
+        for (int dx = -22; dx <= 22; dx++) {
+            if (dx * dx + dy * dy <= 22 * 22)
+                put_ls_px(cx + dx, cy + dy, bg);
+        }
+    }
+    for (int dy = -17; dy <= 17; dy++) {
+        for (int dx = -17; dx <= 17; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 <= 17 * 17 && d2 >= 6 * 6)
+                put_ls_px(cx + dx, cy + dy, fg);
+        }
+    }
+    for (int dy = -5; dy <= 5; dy++) {
+        for (int dx = -5; dx <= 5; dx++) {
+            if (dx * dx + dy * dy <= 25)
+                put_ls_px(cx + dx, cy + dy, bg);
+        }
+    }
+    /* 四个方向的齿 */
+    ui_fill_rect(cx - 3, cy - 22, 6, 7, fg);
+    ui_fill_rect(cx - 3, cy + 15, 6, 7, fg);
+    ui_fill_rect(cx - 22, cy - 3, 7, 6, fg);
+    ui_fill_rect(cx + 15, cy - 3, 7, 6, fg);
+}
+
+#define SET_ROW_Y0 64
+#define SET_ROW_H 46
+#define SET_ROW_STEP 52
+
+static void render_settings_page(void)
+{
+    if (!g_page) return;
+    uint16_t c_bg = RGB565(6, 10, 20);
+    uint16_t c_row = RGB565(16, 26, 44);
+    uint16_t c_line = RGB565(38, 58, 88);
+    uint16_t c_txt = RGB565(232, 242, 255);
+    uint16_t c_dim = RGB565(150, 175, 205);
+    uint16_t c_accent = RGB565(80, 200, 255);
+    uint16_t c_btn = RGB565(28, 66, 112);
+    uint16_t c_btn_line = RGB565(80, 150, 220);
+
+    ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
+    ui_fill_rect(0, 0, LS_W, 4, c_accent);
+    ui_draw_text(28, 12, "时钟设置", 30, c_accent);
+    ui_draw_text(226, 22, "点按 < > 或 - + 调整，保存后立即生效", 16, c_dim);
+
+    static const char *labels[6] = {
+        "时钟风格", "无操作进入时钟", "时钟显示时长", "语音结束回时钟", "长按 HOME 唤出", "待机时钟功能"
+    };
+    char val[64];
+    for (int i = 0; i < 6; i++) {
+        int y = SET_ROW_Y0 + i * SET_ROW_STEP;
+        ui_fill_rect(20, y, 760, SET_ROW_H, c_row);
+        ui_frame_rect(20, y, 760, SET_ROW_H, c_line);
+        ui_draw_text(40, y + 11, labels[i], 22, c_dim);
+
+        if (i == 0) {
+            snprintf(val, sizeof(val), "%s", g_themes[g_set_cfg.style].name);
+        } else if (i == 1) {
+            snprintf(val, sizeof(val), "%d 秒", g_set_cfg.idle_sec);
+        } else if (i == 2) {
+            snprintf(val, sizeof(val), "%d 秒", g_set_cfg.clock_sec);
+        } else if (i == 3) {
+            snprintf(val, sizeof(val), "%d 秒", g_set_cfg.voice_end_sec);
+        } else if (i == 4) {
+            snprintf(val, sizeof(val), "%d 毫秒", g_set_cfg.home_longpress_ms);
+        } else {
+            snprintf(val, sizeof(val), "%s", g_set_cfg.enabled ? "开启" : "关闭");
+        }
+        ui_draw_text_centered(390, y + 11, val, 22, c_txt);
+
+        if (i == 5) {
+            ui_fill_rect(520, y + 7, 112, 32, c_btn);
+            ui_frame_rect(520, y + 7, 112, 32, c_btn_line);
+            ui_draw_text_centered(576, y + 12, "切换", 20, c_txt);
+        } else {
+            ui_fill_rect(510, y + 5, 46, 36, c_btn);
+            ui_frame_rect(510, y + 5, 46, 36, c_btn_line);
+            ui_fill_rect(570, y + 5, 46, 36, c_btn);
+            ui_frame_rect(570, y + 5, 46, 36, c_btn_line);
+            ui_draw_text_centered(533, y + 12, i == 0 ? "<" : "-", 22, c_txt);
+            ui_draw_text_centered(593, y + 12, i == 0 ? ">" : "+", 22, c_txt);
+        }
+    }
+
+    /* 底部按钮 */
+    ui_fill_rect(430, 398, 150, 48, RGB565(45, 55, 75));
+    ui_frame_rect(430, 398, 150, 48, RGB565(90, 105, 130));
+    ui_draw_text_centered(505, 410, "取消", 22, c_txt);
+    ui_fill_rect(596, 398, 180, 48, RGB565(24, 110, 180));
+    ui_frame_rect(596, 398, 180, 48, c_accent);
+    ui_draw_text_centered(686, 410, "保存并返回", 22, c_txt);
+}
+
+static void render_settings_ui(void)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) {
+        int back = g_clock_front ^ 1;
+        fb_select_page(back);
+        render_settings_page();
+        fb_write_pan_page(back);
+        g_clock_front = back;
+        return;
+    }
+    fb_select_page(0);
+    render_settings_page();
+    memcpy((uint8_t *)g_fb + PAGE_BYTES, g_fb, PAGE_BYTES);
+}
+
+static void settings_finish(int save)
+{
+    int style_i = (int)g_set_cfg.style;
+    if (style_i < 0 || style_i >= STYLE_COUNT) style_i = (int)g_cfg.style;
+    g_state = ST_SETTINGS;
+    if (save) {
+        int rc = config_update_fields(1, g_set_cfg.enabled,
+                                      1, g_set_cfg.idle_sec,
+                                      1, g_set_cfg.clock_sec,
+                                      1, g_set_cfg.voice_end_sec,
+                                      1, g_set_cfg.home_longpress_ms,
+                                      1, g_themes[style_i].id);
+        log_msg("settings saved rc=%d: ENABLE=%d IDLE=%d CLOCK=%d VOICE=%d HOME=%d STYLE=%s",
+                rc, g_set_cfg.enabled, g_set_cfg.idle_sec, g_set_cfg.clock_sec,
+                g_set_cfg.voice_end_sec, g_set_cfg.home_longpress_ms, g_themes[style_i].id);
+    } else {
+        log_msg("settings canceled");
+    }
+    g_state = ST_CLOCK;
+    uint64_t t = mono_ms();
+    g_clock_start_ms = t;
+    g_last_render_check_ms = t;
+    render_clock_into_fb();
+}
+
+static void settings_handle_tap(int x, int y)
+{
+    g_settings_last_touch_ms = mono_ms();
+    if (ui_pt_in(x, y, 596, 398, 180, 48)) {
+        settings_finish(1);
+        return;
+    }
+    if (ui_pt_in(x, y, 430, 398, 150, 48)) {
+        settings_finish(0);
+        return;
+    }
+    for (int i = 0; i < 6; i++) {
+        int ry = SET_ROW_Y0 + i * SET_ROW_STEP;
+        if (!ui_pt_in(x, y, 510, ry + 3, 122, 40))
+            continue;
+        int left = (x < 565);
+        if (i == 0) {
+            if (left) g_set_cfg.style = (style_id_t)((g_set_cfg.style + STYLE_COUNT - 1) % STYLE_COUNT);
+            else g_set_cfg.style = (style_id_t)((g_set_cfg.style + 1) % STYLE_COUNT);
+        } else if (i == 1) {
+            g_set_cfg.idle_sec += left ? -10 : 10;
+            if (g_set_cfg.idle_sec < 3) g_set_cfg.idle_sec = 3;
+            if (g_set_cfg.idle_sec > 7200) g_set_cfg.idle_sec = 7200;
+        } else if (i == 2) {
+            g_set_cfg.clock_sec += left ? -5 : 5;
+            if (g_set_cfg.clock_sec < 2) g_set_cfg.clock_sec = 2;
+            if (g_set_cfg.clock_sec > CLOCK_SEC_MAX) g_set_cfg.clock_sec = CLOCK_SEC_MAX;
+        } else if (i == 3) {
+            g_set_cfg.voice_end_sec += left ? -5 : 5;
+            if (g_set_cfg.voice_end_sec < 1) g_set_cfg.voice_end_sec = 1;
+            if (g_set_cfg.voice_end_sec > 120) g_set_cfg.voice_end_sec = 120;
+        } else if (i == 4) {
+            g_set_cfg.home_longpress_ms += left ? -100 : 100;
+            if (g_set_cfg.home_longpress_ms < 300) g_set_cfg.home_longpress_ms = 300;
+            if (g_set_cfg.home_longpress_ms > 5000) g_set_cfg.home_longpress_ms = 5000;
+        } else {
+            g_set_cfg.enabled = !g_set_cfg.enabled;
+        }
+        render_settings_ui();
+        return;
+    }
+}
+
+static void enter_settings(void)
+{
+    if (g_state != ST_CLOCK) return;
+    g_set_cfg = g_cfg;
+    g_state = ST_SETTINGS;
+    g_settings_last_touch_ms = mono_ms();
+    log_msg("enter SETTINGS");
+    render_settings_ui();
 }
 
 static int config_set_style(style_id_t sid)
@@ -2493,6 +2911,7 @@ static const char *state_id_name(state_t st)
 {
     switch (st) {
     case ST_CLOCK: return "clock";
+    case ST_SETTINGS: return "settings";
     case ST_SCREEN_OFF: return "screen_off";
     case ST_NORMAL:
     default: return "normal";
@@ -2901,6 +3320,8 @@ int main(int argc, char **argv)
         uint64_t now = mono_ms();
         int input_event = 0;
         drain_inputs(&input_event);
+        int key_input = g_key_input;
+        g_key_input = 0;
         config_watch_tick(now);
 
         /* 每 200ms 读一次 sair 状态 */
@@ -2925,6 +3346,7 @@ int main(int argc, char **argv)
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) g_voice_end_ms = 0;
             if (g_sim_wake) g_sim_wake = 0;
+            g_tap_pending = 0;
 
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
                 /* Web 风格中心“立即显示”请求（看门狗余量不足时保持请求并重试） */
@@ -2992,8 +3414,20 @@ int main(int argc, char **argv)
                 log_msg("web preview: re-render clock");
                 continue;
             }
-            if (input_event || sair_active || g_sim_wake) {
-                const char *why = input_event ? "input" : (sair_active ? "voice" : "signal");
+            if (g_tap_pending) {
+                g_tap_pending = 0;
+                if (ui_pt_in(g_tap_x, g_tap_y, 8, 404, 70, 70)) {
+                    enter_settings();
+                    continue;
+                }
+                g_sim_wake = 0;
+                g_voice_end_ms = 0;
+                leave_clock(0, 0, "input");
+                load_config();
+                continue;
+            }
+            if (key_input || sair_active || g_sim_wake) {
+                const char *why = key_input ? "input" : (sair_active ? "voice" : "signal");
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 leave_clock(0, 0, why);
@@ -3031,6 +3465,37 @@ int main(int argc, char **argv)
                 continue;
             }
             wait_for_events(100);
+        } else if (g_state == ST_SETTINGS) {
+            if (g_tap_pending) {
+                g_tap_pending = 0;
+                settings_handle_tap(g_tap_x, g_tap_y);
+                continue;
+            }
+            if (sair_active || g_sim_wake) {
+                g_sim_wake = 0;
+                g_voice_end_ms = 0;
+                leave_clock(0, 0, "voice-in-settings");
+                load_config();
+                continue;
+            }
+            if (key_input) {
+                settings_finish(0);
+                continue;
+            }
+            if (now - g_settings_last_touch_ms > 60000) {
+                log_msg("settings timeout, auto save");
+                settings_finish(1);
+                continue;
+            }
+            {
+                int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
+                if (wd >= 0 && wd < WD_EXIT_MS + 2000) {
+                    log_msg("settings watchdog guard, auto save");
+                    settings_finish(1);
+                    continue;
+                }
+            }
+            wait_for_events(100);
         } else { /* ST_SCREEN_OFF */
             if (g_web_show_request) {
                 wake_from_screen_off("web-preview");
@@ -3041,6 +3506,7 @@ int main(int argc, char **argv)
                 const char *why = input_event ? "input" : (sair_active ? "voice" : "signal");
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
+                g_tap_pending = 0;
                 wake_from_screen_off(why);
                 load_config();
                 continue;

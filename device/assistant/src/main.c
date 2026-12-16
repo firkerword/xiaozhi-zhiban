@@ -2046,6 +2046,10 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
     app->state_enter_time_ms = get_time_ms();
     uint64_t now = app->state_enter_time_ms;
 
+    /* 连续多轮对话每轮重新计时，避免聊到 SESSION_TIMEOUT_MS(默认5分钟)被“会话超时”强制退出 */
+    if (to == kStateSpeaking || (to == kStateListening && from == kStateSpeaking))
+        app->session_start_ms = now;
+
     api_server_write_status();
 
     /* 使用时长打点: 只累计 Speaking(助手TTS播放)真实时长(§四口径) */
