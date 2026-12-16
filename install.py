@@ -10,6 +10,7 @@
 
 说明：
   - 参考原版部署流程：首次安装通过 USB ADB 先部署 xwebd，再部署 sair 等组件；原厂/刷机设备默认已开启 ADB。
+  - Windows 仓库自带 platform-tools，无需另装 ADB 即可一键安装。
   - 自动优先使用 ADB（USB）；没有 ADB 时提示输入设备 IP，通过 Telnet(23) + xwebd(8080) 安装。
   - 首次安装（设备还没有 xwebd）必须先通过 USB ADB 连接电脑。
   - 自动补齐 test.sh 的 telnetd、USB ADB 保持、看门狗、xclock、菜单插件启动项。
@@ -313,14 +314,14 @@ def find_adb(arg):
     candidates = []
     if arg:
         candidates.append(arg)
-    candidates += ["adb", "adb.exe"]
-    # 常见本地目录
+    # 优先使用仓库自带的 platform-tools（Windows 一键安装无需另装 ADB）
     candidates += [
         str(ROOT / "platform-tools" / "adb.exe"),
         str(ROOT / "platform-tools" / "adb"),
         str(ROOT.parent / "platform-tools" / "adb.exe"),
         str(ROOT.parent / "platform-tools" / "adb"),
     ]
+    candidates += ["adb", "adb.exe"]
     la = os.environ.get("LOCALAPPDATA", "")
     if la:
         candidates.append(str(Path(la) / "Android" / "Sdk" / "platform-tools" / "adb.exe"))
@@ -358,7 +359,7 @@ def adb_first_device(adb):
 
 
 def log_adb_help():
-    log("ADB 排查：换支持数据传输的 USB 线并优先 USB 2.0 口；执行 adb kill-server && adb start-server && adb devices；Win7 请用 platform-tools 34.0.4 及以下；旧固件先通过官方途径升级固件。")
+    log("ADB 排查：Windows 已内置 platform-tools 31.0.3（兼容 Win7），请确认 platform-tools 目录完整；换支持数据传输的 USB 线并优先 USB 2.0 口；执行 adb kill-server && adb start-server && adb devices；旧固件先通过官方途径升级固件。")
     log("若设备固件未默认开启 ADB，可在设备 shell 执行 /usr/bin/usb.sh ADD_FUNCTIONS adb（或 mass_adb），或写入 /var/upgrade/test.sh 后重启，再确认 adbd 与 /sys/class/android_usb/android0/functions 包含 adb。")
 
 
@@ -440,7 +441,7 @@ def main():
                     devout = type(e).__name__
                 log("已找到 adb: %s，但未检测到在线设备（%s）" % (adb, devout[:120]))
             else:
-                log("未找到 adb（请确认 platform-tools 在 PATH 中，或使用 --adb 指定 adb.exe 路径）")
+                log("未找到 adb（请确认仓库 platform-tools 目录完整，或使用 --adb 指定 adb.exe 路径）")
             log_adb_help()
             if not sys.stdin.isatty():
                 log("未找到 ADB 设备；请连接 USB 或使用 --host <设备IP>")

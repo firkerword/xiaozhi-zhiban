@@ -81,16 +81,16 @@
 
 ## 安装方法
 
-> 部署顺序参考上游源码的刷机/部署流程：电脑安装 ADB → USB 连接设备 → 先部署 `xwebd` → 再部署 `sair` → 重启生效 → 小智平台绑定设备并配置 MCP。一键脚本会按此顺序自动完成，并额外部署 `xclock`、`wakecfg` 和 launcher 菜单插件。原厂/刷机设备默认已开启 USB ADB，首次安装前请先用 `adb devices` 确认。
+> 部署顺序参考上游源码的刷机/部署流程：准备 ADB（Windows 仓库已内置）→ USB 连接设备 → 先部署 `xwebd` → 再部署 `sair` → 重启生效 → 小智平台绑定设备并配置 MCP。一键脚本会按此顺序自动完成，并额外部署 `xclock`、`wakecfg` 和 launcher 菜单插件。原厂/刷机设备默认已开启 USB ADB，首次安装前请先用 `adb devices` 确认。
 
 ### 一键安装（推荐）
 
 **前置条件**
 
 - **Python 3.8+**（仅使用标准库，无需安装额外依赖）。
-- **ADB（Android platform-tools）**：[Windows 下载](https://dl.google.com/android/repository/platform-tools-latest-windows.zip) / [官方下载页](https://developer.android.com/tools/releases/platform-tools)。
-  - 可加入 PATH，也可将 `platform-tools` 目录放到仓库根目录；脚本会自动搜索常见目录和正在运行的 `adb.exe`。
-  - Windows 7 请使用 platform-tools **34.0.4 及以下版本**并优先 USB 2.0 端口；固件低于 **2.0.01.200907** 的旧设备建议先通过官方途径升级固件。
+- **ADB（Windows 已内置）**：仓库自带 `platform-tools/`（官方 Windows 版 **31.0.3**，兼容 Win7），一键脚本会优先使用，无需另外安装 ADB。
+  - Linux / macOS / WSL 如未安装 ADB，请安装 platform-tools 或使用 `--adb <adb路径>` 指定。
+  - 也可用 [官方下载页](https://developer.android.com/tools/releases/platform-tools) 更新 ADB；Windows 7 请使用 platform-tools **34.0.4 及以下版本**并优先 USB 2.0 端口；固件低于 **2.0.01.200907** 的旧设备建议先通过官方途径升级固件。
 - **USB 数据线**（支持数据传输，非纯充电线）用于首次安装；安装后日常更新可用同一局域网无线方式。
 
 **运行**
@@ -112,7 +112,7 @@
 
 **首次安装与 ADB 排查**
 
-- 设备默认已开启 ADB；若 `adb devices` 看不到设备，先执行 `adb kill-server && adb start-server && adb devices`，并检查数据线和 USB 口（Win7 用 platform-tools 34.0.4 及以下，旧固件先升级）。
+- 设备默认已开启 ADB；若 `adb devices` 看不到设备，先执行 `adb kill-server && adb start-server && adb devices`（Windows 可用 `platform-tools\adb.exe`），并检查数据线和 USB 口（Win7 用 platform-tools 34.0.4 及以下，旧固件先升级）。
 - 仍无法识别时，可在设备 shell（串口 / 已有 Telnet / 启动脚本）执行 `/usr/bin/usb.sh ADD_FUNCTIONS adb`（或 `mass_adb`），或把该行加入 `/var/upgrade/test.sh` 后重启；用 `ps | grep adbd` 和 `cat /sys/class/android_usb/android0/functions` 确认包含 `adb`。
 - 安装完成后浏览器访问 `http://<设备IP>:8080/`（设备管理）和 `http://<设备IP>:8090/`（待机时钟）。
 - 首次使用菜单插件时，重启后请依次点击 **留言、时钟、AI助手、待机、风格** 生成确认标记，否则下次启动会自动回滚。
@@ -123,7 +123,7 @@
 
 ### 1. 准备工具
 
-- 电脑安装 ADB（Android platform-tools）并确认 `adb devices` 能识别设备；或直接用浏览器访问设备 `xwebd` 的 `:8080` 接口。识别不到设备时按上方「首次安装与 ADB 排查」处理。
+- Windows 可直接使用仓库内置的 `platform-tools\adb.exe`（下文命令中的 `adb` 均可替换为 `platform-tools\adb.exe`）；或安装 platform-tools 并确认 `adb devices` 能识别设备，也可直接用浏览器访问设备 `xwebd` 的 `:8080` 接口。识别不到设备时按上方「首次安装与 ADB 排查」处理。
 - 确保电脑和设备在同一局域网，设备已连接 WiFi。
 - 准备好待机时钟 Web 文件：`device/xclock/web/`、`device/xclock/assets/previews/`。
 - 如从源码编译，需要 Linux/WSL 和对应的 uClibc 交叉工具链（见第 8 节）。
@@ -249,6 +249,7 @@ device/xwebd/       xwebd 设备 Web 守护进程
 device/xclock/      待机时钟源码、素材、Web 与预编译二进制
 device/menu_plugin/ launcher 菜单插件源码、预编译 .so 与挂载脚本
 device/wakecfg/     唤醒配置工具
+platform-tools/     仓库内置 Windows ADB（官方 31.0.3，一键安装直接使用）
 install.py          一键安装/更新脚本（配套 install.bat / install.sh）
 xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 ```
@@ -287,6 +288,7 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 
 **安装脚本与文档**
 
+- 仓库内置官方 Windows `platform-tools/`（ADB 31.0.3，兼容 Win7），一键脚本优先使用，实现下载后双击即装，无需另装 ADB。
 - 参考上游源码的刷机/部署流程完善首次安装：一键脚本按先 `xwebd`、后 `sair` 等组件的顺序部署，并自动补齐 `telnetd`、`/usr/bin/usb.sh ADD_FUNCTIONS adb`、DUI `saveprofile.txt` 开机复制启动项；补充前置条件、部署顺序与 ADB 排查说明。
 
 **小智控制台（`firkerword/xiaozhi-console`）**
