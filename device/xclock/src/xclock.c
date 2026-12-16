@@ -668,6 +668,18 @@ static int drain_inputs(int *wake)
                     g_touch_y = ev.value;
                     if (g_touch_y < 0) g_touch_y = 0;
                     if (g_touch_y > LS_H - 1) g_touch_y = LS_H - 1;
+                } else if (g_touch_down &&
+                           ((ev.code == ABS_MT_TRACKING_ID && ev.value < 0) ||
+                            (ev.code == ABS_MT_TOUCH_MAJOR && ev.value == 0))) {
+                    /* ?? goodix ?????? TRACKING_ID=-1 / TOUCH_MAJOR=0??? BTN_TOUCH=0 */
+                    uint64_t dur = mono_ms() - g_touch_down_ms;
+                    if (dur < 2500) {
+                        g_tap_pending = 1;
+                        g_tap_x = g_touch_x;
+                        g_tap_y = g_touch_y;
+                    }
+                    g_touch_down = 0;
+                    got = 1;
                 }
             } else if (ev.type == EV_KEY) {
                 if (ev.code == BTN_TOUCH) {
@@ -3661,7 +3673,9 @@ int main(int argc, char **argv)
             }
             if (g_tap_pending) {
                 g_tap_pending = 0;
-                if (ui_pt_in(g_tap_x, g_tap_y, 320, 418, 160, 56)) {
+                log_msg("clock tap x=%d y=%d", g_tap_x, g_tap_y);
+                if (ui_pt_in(g_tap_x, g_tap_y, 300, 390, 200, 89) ||
+                    ui_pt_in(g_tap_y, g_tap_x, 300, 390, 200, 89)) {
                     enter_settings();
                     continue;
                 }
