@@ -3401,7 +3401,7 @@ static void web_handle_client(int cfd)
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
         return;
     }
-    if (!strcmp(method, "POST") && !strcmp(target, "/api/message/open")) {
+    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/message/open")) {
         if (!g_family_msg_text[0]) {
             load_last_message();
             if (!g_family_msg_text[0]) {
@@ -3413,7 +3413,7 @@ static void web_handle_client(int cfd)
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
         return;
     }
-    if (!strcmp(method, "POST") && !strcmp(target, "/api/settings/open")) {
+    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/settings/open")) {
         g_settings_request = 1;
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
         return;
@@ -3807,7 +3807,9 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            if (key_input || sair_active || g_sim_wake) {
+            if (input_event || key_input || sair_active || g_sim_wake) {
+                if (input_event)
+                    log_msg("message dismiss input event (x=%d y=%d)", g_touch_x, g_touch_y);
                 const char *why = key_input ? "input" : (sair_active ? "voice" : "signal");
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
