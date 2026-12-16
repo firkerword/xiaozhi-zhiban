@@ -664,6 +664,10 @@ static int drain_inputs(int *wake)
             }
             if (n != (ssize_t)sizeof(ev)) break;
             if (ev.type == EV_ABS) {
+                if (ev.code == ABS_MT_POSITION_X || ev.code == ABS_MT_POSITION_Y ||
+                    ev.code == ABS_MT_TRACKING_ID || ev.code == ABS_MT_TOUCH_MAJOR) {
+                    got = 1; /* ????????? ABS?????????????/?? */
+                }
                 if (ev.code == ABS_MT_POSITION_X) {
                     g_touch_abs_ms = mono_ms();
                     g_touch_x = ev.value;
