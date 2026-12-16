@@ -1902,8 +1902,6 @@ static int style_shows_seconds(int style)
     return style == STYLE_NEON || style == STYLE_FLIP;
 }
 
-static void draw_clock_settings_label(void);
-
 static void render_clock_page(void)
 {
     if (!g_page) return;
@@ -2196,8 +2194,6 @@ static void render_clock_page(void)
         draw_status_pct(th, 710, 272, pct);
         break;
     }
-
-    draw_clock_settings_label();
 
     g_render_minute = hour * 60 + minute;
     g_render_second = second;
@@ -2677,12 +2673,6 @@ static int ui_pt_in(int x, int y, int rx, int ry, int rw, int rh)
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
 
-static void draw_clock_settings_label(void)
-{
-    /* 底部居中“设置”小字入口（触摸进入设置界面），不再画齿轮 */
-    ui_draw_text_centered(400, 444, "设置", 18, RGB565(135, 190, 230));
-}
-
 #define SET_ROW_Y0 58
 #define SET_ROW_H 40
 #define SET_ROW_STEP 44
@@ -2863,7 +2853,35 @@ static void enter_settings(void)
 static char g_family_msg_text[512] = {0};
 static char g_family_msg_from[64] = {0};
 static int g_message_request = 0;
+static int g_settings_request = 0;
 static uint64_t g_message_start_ms = 0;
+#define LAST_MSG_PATH "/var/upgrade/clock/last_message.txt"
+
+static void save_last_message(void)
+{
+    FILE *fp = fopen(LAST_MSG_PATH, "w");
+    if (!fp) return;
+    fprintf(fp, "%s\n%s\n", g_family_msg_from, g_family_msg_text);
+    fclose(fp);
+}
+
+static void load_last_message(void)
+{
+    FILE *fp = fopen(LAST_MSG_PATH, "r");
+    if (!fp) return;
+    char line[600] = {0};
+    if (fgets(line, sizeof(line), fp)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n-1] == '\n' || line[n-1] == '\r')) line[--n] = 0;
+        strncpy(g_family_msg_from, line, sizeof(g_family_msg_from) - 1);
+    }
+    if (fgets(line, sizeof(line), fp)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n-1] == '\n' || line[n-1] == '\r')) line[--n] = 0;
+        strncpy(g_family_msg_text, line, sizeof(g_family_msg_text) - 1);
+    }
+    fclose(fp);
+}
 
 static void render_message_page(void)
 {
@@ -3379,6 +3397,24 @@ static void web_handle_client(int cfd)
         strncpy(g_family_msg_from, from, sizeof(g_family_msg_from) - 1);
         g_family_msg_from[sizeof(g_family_msg_from) - 1] = '\0';
         g_message_request = 1;
+        save_last_message();
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if (!strcmp(method, "POST") && !strcmp(target, "/api/message/open")) {
+        if (!g_family_msg_text[0]) {
+            load_last_message();
+            if (!g_family_msg_text[0]) {
+                strncpy(g_family_msg_from, "系统", sizeof(g_family_msg_from) - 1);
+                strncpy(g_family_msg_text, "暂无留言，请通过小智控制台或设备网页发送家庭留言", sizeof(g_family_msg_text) - 1);
+            }
+        }
+        g_message_request = 1;
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if (!strcmp(method, "POST") && !strcmp(target, "/api/settings/open")) {
+        g_settings_request = 1;
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
         return;
     }
@@ -3601,6 +3637,27 @@ int main(int argc, char **argv)
         }
         int sair_active = !g_sair_idle;
 
+        if (g_settings_request && g_sair_idle && !sair_active) {
+            if (g_state == ST_CLOCK) {
+                g_settings_request = 0;
+                enter_settings();
+                continue;
+            }
+            if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
+                int r = enter_clock("web-settings");
+                if (r == 0) {
+                    g_settings_request = 0;
+                    enter_settings();
+                    continue;
+                }
+                if (r == -2) {
+                    msleep(200);
+                    continue;
+                }
+                g_settings_request = 0;
+                log_msg("enter settings failed (%d)", r);
+            }
+        }
         if (g_message_request && g_sair_idle && !sair_active &&
             (g_state == ST_NORMAL || g_state == ST_CLOCK || g_state == ST_SCREEN_OFF)) {
             int r = enter_message();
@@ -3691,11 +3748,6 @@ int main(int argc, char **argv)
             if (g_tap_pending) {
                 g_tap_pending = 0;
                 log_msg("clock tap x=%d y=%d", g_tap_x, g_tap_y);
-                if (ui_pt_in(g_tap_x, g_tap_y, 300, 390, 200, 89) ||
-                    ui_pt_in(g_tap_y, g_tap_x, 300, 390, 200, 89)) {
-                    enter_settings();
-                    continue;
-                }
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 leave_clock(0, 0, "input");
@@ -3703,19 +3755,6 @@ int main(int argc, char **argv)
                 continue;
             }
             if (key_input) {
-                if (key_code == GOODIX_KEY_HOME) {
-                    int tx = 400, ty = 445;
-                    if (g_touch_abs_ms && now - g_touch_abs_ms < 500) {
-                        tx = g_touch_x;
-                        ty = g_touch_y;
-                    }
-                    log_msg("clock HOME key -> settings tap x=%d y=%d", tx, ty);
-                    if (ui_pt_in(tx, ty, 300, 390, 200, 89) ||
-                        ui_pt_in(ty, tx, 300, 390, 200, 89)) {
-                        enter_settings();
-                        continue;
-                    }
-                }
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 leave_clock(0, 0, "input");
