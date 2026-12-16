@@ -26,7 +26,7 @@
 - **息屏与功能键背光**：息屏时同步写 `/sys/class/input/input2/bl_onoff=0` 立即熄灭屏幕下方功能键背光，亮屏/唤醒/退出时写 1 恢复；息屏时触摸屏幕或按 HOME 先在隐藏页画好时钟再点亮背光并直接进入时钟（不再先进入暗屏桌面、不出现 1 秒黑屏，并忽略唤醒触摸残留事件避免刚进入就退出/等 30 秒）
 - **时钟返回 launcher 菜单**：在时钟界面短按 HOME 或触摸退出时，xclock 保持 launcher 暂停并保持时钟画面，先通过 `/tmp/service/msg_server` 发送 `0x2c30`（退出系统屏保）和 `0x2c2e`（重置屏保计时），再合成 HOME 按键事件把退出待机眼睛动画的 `0x40` 消息排入队列，最后才恢复 launcher 执行（避免原厂待机眼睛动画闪现）；launcher 重绘桌面菜单后自动结束，若未重绘则恢复备份画面。服务不可用时自动回退为两次 HOME 按键
 - **家庭留言（局域网 / HA 桥接）**：`POST /api/message`（JSON `{"text":"...","from":"..."}`）或设备 Web `:8090` / 小智控制台「家庭留言」提交文字，设备会暂停桌面全屏显示大字留言（自动换行、署名），任何触摸（含仅上报 EV_ABS 的物理触摸）/按键事件即关闭或 30 秒自动关闭并恢复原界面；launcher 看门狗余量不足时自动保护
-- **菜单插件打开 API**：`GET/POST /api/settings/open` 打开时钟设置界面，`GET/POST /api/message/open` 重新显示最近一条家庭留言（无留言时显示提示），`GET/POST /api/show` 立即显示待机时钟，`GET/POST /api/style/next` 切换下一款时钟风格并显示，`GET/POST /api/sleep` 立即息屏（触摸/HOME 唤醒），供 launcher 独立插件入口调用；当前菜单入口：微聊→留言、推荐→时钟、AI课件→AI助手，以及 stage3 可选入口 售后→待机（立即显示时钟）、收藏→风格（下一款风格）、娱乐→息屏（立即息屏）
+- **菜单插件打开 API**：`GET/POST /api/settings/open` 打开时钟设置界面，`GET/POST /api/message/open` 重新显示最近一条家庭留言（无留言时显示提示），`GET/POST /api/show` 立即显示待机时钟，`GET/POST /api/style/next` 切换下一款时钟风格并显示，`GET/POST /api/sleep` 立即息屏（触摸/HOME 唤醒），供 launcher 独立插件入口调用；当前菜单入口：微聊→留言、推荐→时钟、AI课件→AI助手，以及 售后→待机（立即显示时钟）、收藏→风格（下一款风格）；原厂 launcher 的 12 个菜单卡片写死在 launcher.res 资源中，无法通过插件安全隐藏未改造入口
 - **低电量省电（可手动设置）**：`POWER_SAVE`（开关）、`POWER_SAVE_PCT`（电量阈值 5-50%）、`POWER_SAVE_BRIGHT`（省电背光上限 50-400）、`POWER_SAVE_CLOCK_SEC`（省电时钟显示时长 2-45 秒）；未充电且电量 ≤ 阈值时自动降低时钟背光并缩短时钟显示/提前息屏，充电时不生效；设备设置页提供开关，设备 Web `:8090` 与 HA 控制台可调全部参数
 - **长按 HOME 键**（默认 1.5 秒，`HOME_LONGPRESS_MS` 可调）**松手后**唤出时钟（息屏状态下按住松手同样有效；等待松手是为了让原厂进程收到完整按键事件，避免误触发原厂儿童锁循环播报）
 - 触摸、按键退出时钟后恢复到 launcher 桌面菜单；语音唤醒后由 sair 接管进入对话界面
