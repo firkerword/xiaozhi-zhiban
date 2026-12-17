@@ -1843,10 +1843,17 @@ static void draw_pixel_hms_square(const char *s, int center_x, int top_y, int ce
     }
 }
 
-/* 像素点阵 WiFi 图标（11 列 × 7 行方块，与时间相同的方块灯珠风格） */
+/* 小号像素块图标：参考像素风 WiFi / 电池图标，实心方块拼接（非散点） */
+static void draw_pixel_block(int x, int y, int w, int h, uint16_t col)
+{
+    for (int yy = 0; yy < h; yy++)
+        for (int xx = 0; xx < w; xx++)
+            put_ls_px(x + xx, y + yy, col);
+}
+
 static void draw_status_wifi_pixel(const clock_theme_t *th, int cx, int top, int wifi)
 {
-    static const char *rows[9] = {
+    static const char *rows[8] = {
         "...#####...",
         ".##.....##.",
         "#.........#",
@@ -1854,25 +1861,23 @@ static void draw_status_wifi_pixel(const clock_theme_t *th, int cx, int top, int
         "..##...##..",
         ".#.......#.",
         "....###....",
-        "...#...#...",
         ".....#.....",
     };
-    const int cell = 6, dot = 4;
+    const int cell = 3;
     int x = cx - (11 * cell) / 2;
-    int off = (cell - dot) / 2;
     uint16_t col = wifi ? th->col_icon : th->col_date;
-    for (int r = 0; r < 9; r++) {
+    for (int r = 0; r < 8; r++) {
         for (int c = 0; c < 11; c++) {
             if (rows[r][c] == '#')
-                draw_square_dot(x + c * cell + off, top + r * cell + off, dot, col);
+                draw_pixel_block(x + c * cell, top + r * cell, cell, cell, col);
         }
     }
     if (!wifi) {
         /* 断开状态叠加斜杠 */
-        for (int i = 0; i <= 8; i++) {
+        for (int i = 0; i <= 7; i++) {
             int c = 1 + i;
-            int r = (i * 8) / 9;
-            draw_square_dot(x + c * cell + 1, top + r * cell + 1, 3, th->col_icon);
+            int r = (i * 7) / 8;
+            draw_pixel_block(x + c * cell, top + r * cell, 2, 2, th->col_icon);
         }
     }
 }
@@ -1884,7 +1889,7 @@ static void draw_pct_pixel_right(int right_x, int cy, int pct, uint16_t col)
     int len = (int)strlen(s);
     if (len <= 0) return;
     int cols = len * 5 + (len - 1);
-    const int cell = 5, dot = 4;
+    const int cell = 3, dot = 2;
     int x = right_x - cols * cell;
     int y = cy - (7 * cell) / 2;
     int off = (cell - dot) / 2;
@@ -1892,45 +1897,65 @@ static void draw_pct_pixel_right(int right_x, int cy, int pct, uint16_t col)
         const uint8_t *g = pix_glyph(s[i]);
         if (!g) continue;
         int base_col = i * 6;
-        for (int r = 7 - 1; r >= 0; r--) {
+        for (int r = 0; r < 7; r++) {
             uint8_t bits = g[r];
             for (int c = 0; c < 5; c++) {
                 if (bits & (0x10 >> c))
-                    draw_square_dot(x + (base_col + c) * cell + off,
-                                    y + r * cell + off, dot, col);
+                    draw_pixel_block(x + (base_col + c) * cell + off,
+                                     y + r * cell + off, dot, dot, col);
             }
         }
     }
 }
 
-/* 像素点阵电池：17 列 × 7 行网格，外框/正极/电量方块与点阵时间同风格 */
-static void draw_status_battery_pixel(const clock_theme_t *th, int cx, int top, int pct, int charging)
+/* 小号像素电池（参考图 2）：左侧正极 + 矩形外框 + 5 格竖向电量条；充电时显示像素闪电 */
+static void draw_status_battery_pixel(const clock_theme_t *th, int left_x, int top, int pct, int charging)
 {
-    const int cell = 6, dot = 4;
-    int x = cx - 45;
+    const int ps = 2;
+    int x = left_x;
     int y = top;
-    int off = (cell - dot) / 2;
+    uint16_t outline = th->col_icon;
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
-    int filled = (12 * pct + 50) / 100;
-    if (filled > 12) filled = 12;
-    uint16_t fcol = charging ? th->col_charge : th->col_fill;
-    /* 内部电量方块（3 行 × 最多 12 列） */
-    for (int r = 2; r <= 4; r++)
-        for (int c = 0; c < filled; c++)
-            draw_square_dot(x + (2 + c) * cell + off, y + r * cell + off, dot, fcol);
-    /* 电池外框：上下 16 列，左右 7 行 */
-    for (int c = 0; c < 16; c++) {
-        draw_square_dot(x + c * cell + off, y + off, dot, th->col_icon);
-        draw_square_dot(x + c * cell + off, y + 6 * cell + off, dot, th->col_icon);
+
+    /* 正极凸起（左侧） */
+    draw_pixel_block(x, y + 3 * ps, ps, 3 * ps, outline);
+    /* 电池外框：18 列 × 9 行 */
+    draw_pixel_block(x + 1 * ps, y, 18 * ps, ps, outline);
+    draw_pixel_block(x + 1 * ps, y + 8 * ps, 18 * ps, ps, outline);
+    draw_pixel_block(x + 1 * ps, y, ps, 9 * ps, outline);
+    draw_pixel_block(x + 18 * ps, y, ps, 9 * ps, outline);
+
+    if (charging) {
+        /* 像素闪电（6 列 × 7 行） */
+        static const char *bolt[7] = {
+            "..##..",
+            ".##...",
+            "##....",
+            "#####.",
+            "..##..",
+            ".##...",
+            "##....",
+        };
+        int bx = x + 6 * ps;
+        int by = y + 1 * ps;
+        for (int r = 0; r < 7; r++)
+            for (int c = 0; c < 6; c++)
+                if (bolt[r][c] == '#')
+                    draw_pixel_block(bx + c * ps, by + r * ps, ps, ps, th->col_charge);
+    } else {
+        static const int bar_cols[5] = { 3, 6, 9, 12, 15 };
+        int lit = (pct * 5 + 50) / 100;
+        if (lit < 0) lit = 0;
+        if (lit > 5) lit = 5;
+        uint16_t empty_col = RGB565(46, 56, 74);
+        uint16_t fill_col = (pct <= 20) ? RGB565(255, 165, 70) : th->col_fill;
+        for (int i = 0; i < 5; i++) {
+            uint16_t col = (i < lit) ? fill_col : empty_col;
+            for (int r = 2; r <= 6; r++)
+                draw_pixel_block(x + bar_cols[i] * ps, y + r * ps, 2 * ps, ps, col);
+        }
     }
-    for (int r = 0; r < 7; r++) {
-        draw_square_dot(x + off, y + r * cell + off, dot, th->col_icon);
-        draw_square_dot(x + 15 * cell + off, y + r * cell + off, dot, th->col_icon);
-    }
-    /* 正极凸起 */
-    for (int r = 2; r <= 4; r++)
-        draw_square_dot(x + 16 * cell + off, y + r * cell + off, dot, th->col_icon);
 }
 
 static int draw_pixel_string(const char *s, int left_x, int top_y, int cell,
@@ -2589,10 +2614,10 @@ static void render_clock_page(void)
         draw_status_pct_right(th, 666, 64, pct);
         draw_status_battery(th, 733, 42, pct, charging);
         break;
-    case STYLE_PIXEL:    /* 方块点阵图标：WiFi 左上，百分比 + 电池右上 */
-        draw_status_wifi_pixel(th, 68, 36, wifi);
-        draw_pct_pixel_right(666, 64, pct, th->col_pct);
-        draw_status_battery_pixel(th, 733, 40, pct, charging);
+    case STYLE_PIXEL:    /* 小号像素图标：WiFi 左上，百分比 + 电池右上 */
+        draw_status_wifi_pixel(th, 52, 38, wifi);
+        draw_pct_pixel_right(732, 57, pct, th->col_pct);
+        draw_status_battery_pixel(th, 752, 47, pct, charging);
         break;
     case STYLE_EINK:     /* 墨黑图标：WiFi 左上, 百分比+电池右上 */
         draw_status_wifi(th, 68, 38, wifi);
