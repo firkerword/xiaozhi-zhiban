@@ -3,7 +3,7 @@
   "name": "凯伦风像素眼",
   "version": "1.5.0",
   "type": "eyes_style",
-  "description": "凯伦风像素电脑脸 SWF 风格包：去掉嘴巴仅保留 9x10 像素眼（PX=14，单眼 158x176，居中对称），放大瞳孔与高光使眼神更有神；眼型与 18 种情绪参考 esp32-sh1106-oled-emojis-web 重绘，含待机眨眼、聆听、睡眠、18 种情绪、触摸与重力感应头晕动画，以及 18 张无嘴 PNG 表情包",
+  "description": "凯伦风像素电脑脸 SWF 风格包：去掉嘴巴仅保留 9x10 像素眼（PX=14，单眼 158x176，居中对称），放大瞳孔与高光使眼神更有神；眼型与 18 种情绪参考 esp32-sh1106-oled-emojis-web 重绘，含待机眨眼、聆听、睡眠、18 种情绪、触摸与重力感应头晕动画，以及 2 组共 36 张无嘴 PNG 表情包（凯伦像素眼 18 张 + 经典 emo 18 张）",
   "plugin_name": "eyes",
   "plugin_binary": "xwplug-eyes",
   "plugin_size": 13352,
@@ -466,6 +466,202 @@
       "path": "stickers/worried.png",
       "size": 930,
       "sha256": "0f194223b424bfbee4f5870d14124188399d5f90dbe7ee42010573985319b976"
+    }
+  ],
+  "sticker_packs": [
+    {
+      "id": "karen",
+      "name": "?????",
+      "dir": "stickers",
+      "stickers": [
+        {
+          "path": "stickers/angry.png",
+          "size": 913,
+          "sha256": "9f5d36b3caa19f13011765c0fc361757e8fc2d98f849ec9c660bc5b77880cf03"
+        },
+        {
+          "path": "stickers/annoyed.png",
+          "size": 581,
+          "sha256": "be94c1f459a3222c7aabca3b079ac045202fc867b52ae0559f05442d10b62b10"
+        },
+        {
+          "path": "stickers/awe.png",
+          "size": 752,
+          "sha256": "8df45f1110f84421c37ebebcc714d31cc7a943faa209f34e25c4a3726818faea"
+        },
+        {
+          "path": "stickers/focused.png",
+          "size": 830,
+          "sha256": "8dabcfd77d8a71cf63ca2621ba39b1ca10e581e4b846bb4a82f3b745ab4d3a47"
+        },
+        {
+          "path": "stickers/frustrated.png",
+          "size": 927,
+          "sha256": "a5afeed7a51c488a33996c0f103438170f8e88859de8be5ffb0baf25c8f8010f"
+        },
+        {
+          "path": "stickers/furious.png",
+          "size": 947,
+          "sha256": "49116ec6c3e8c85d255d81ea39fd9506690798d3f2cbda1ed5d270b67b9e6736"
+        },
+        {
+          "path": "stickers/glee.png",
+          "size": 634,
+          "sha256": "0338a8c412540f1c8440c9e63191b66f2a15f8977dd8776d5c70613dd08a6c5c"
+        },
+        {
+          "path": "stickers/happy.png",
+          "size": 674,
+          "sha256": "916736486f593e8039801f4bbfebc7096f73f5c5f85bdca12ee2dfc3bf7e71ba"
+        },
+        {
+          "path": "stickers/normal.png",
+          "size": 998,
+          "sha256": "c1a4aeced2f239deb1c83307ab4a78de056493621a297e3ae0266fb60c678b26"
+        },
+        {
+          "path": "stickers/sad.png",
+          "size": 937,
+          "sha256": "9e37bbe7797fef562f6bfcd0e806716c733c6f934eea4fa426ea8c7ddccdb602"
+        },
+        {
+          "path": "stickers/scared.png",
+          "size": 931,
+          "sha256": "2c37815e442e0b8b8eb622a18592fdf34f77fcc080472ccf820b12462bf84a8f"
+        },
+        {
+          "path": "stickers/skeptic.png",
+          "size": 876,
+          "sha256": "58571892ec77188884d93e3dbb163363daaf050233674ffaa869499be6fc9c61"
+        },
+        {
+          "path": "stickers/sleepy.png",
+          "size": 697,
+          "sha256": "983a4e343b1b29caa4630235b043af1066ddedad35c9672f1aa8c13639770ec8"
+        },
+        {
+          "path": "stickers/squint.png",
+          "size": 863,
+          "sha256": "8f6721436d6b602f192237825b2061f7eb713aab799d8fd1ea7339d79f7d0540"
+        },
+        {
+          "path": "stickers/surprised.png",
+          "size": 1032,
+          "sha256": "13f8916f6b48e23379dd6eeddbebd2d0e0bea67cd8fe47ada7bc2cf160140cf1"
+        },
+        {
+          "path": "stickers/suspicious.png",
+          "size": 735,
+          "sha256": "eef194643efbb06e42a9e1fd9c2927950494f53fb8f6ed23895da6da5d7a10bd"
+        },
+        {
+          "path": "stickers/unimpressed.png",
+          "size": 706,
+          "sha256": "a4d1e4fa71ff2d0c5575eae2f65366df400092a04379d29b42c3ce00c1e9f615"
+        },
+        {
+          "path": "stickers/worried.png",
+          "size": 930,
+          "sha256": "0f194223b424bfbee4f5870d14124188399d5f90dbe7ee42010573985319b976"
+        }
+      ]
+    },
+    {
+      "id": "emo",
+      "name": "?? emo ???",
+      "dir": "stickers-emo",
+      "stickers": [
+        {
+          "path": "stickers-emo/angry.png",
+          "size": 846,
+          "sha256": "49d23053d06390614d4c3e7909747dc4eb282b7d9577b8c6a15db0b1b35b16e6"
+        },
+        {
+          "path": "stickers-emo/confident.png",
+          "size": 841,
+          "sha256": "26d7f9ca8393dbfa527171b44acfb2fa4a5d83968fe528f2c7c784a94847a894"
+        },
+        {
+          "path": "stickers-emo/confused.png",
+          "size": 779,
+          "sha256": "c2e11386f658bb7dccec979a88ea003347858cd219146967e14b99e0c1ebb298"
+        },
+        {
+          "path": "stickers-emo/cool.png",
+          "size": 841,
+          "sha256": "26d7f9ca8393dbfa527171b44acfb2fa4a5d83968fe528f2c7c784a94847a894"
+        },
+        {
+          "path": "stickers-emo/cry.png",
+          "size": 881,
+          "sha256": "9819756eee33395ee370b19e84a95b6da5bbaefe41093619399700b84666e1cb"
+        },
+        {
+          "path": "stickers-emo/dizzy.png",
+          "size": 990,
+          "sha256": "08dd822f4e95088e79ec2baf7f8d5f367c759ee4d3c0f1e365c57f279722b954"
+        },
+        {
+          "path": "stickers-emo/fear.png",
+          "size": 1402,
+          "sha256": "0582e897547433efac8adce2701b4018118cf655d4d7c363aed709ec160279d0"
+        },
+        {
+          "path": "stickers-emo/grim.png",
+          "size": 858,
+          "sha256": "7eb91704e99917bca7f04719e9e22738c7bfc5b9be194bd6fc2655a53d7196be"
+        },
+        {
+          "path": "stickers-emo/happy.png",
+          "size": 731,
+          "sha256": "9290855b31095d81de3114443b87b1abefb62fd00d3ddb3fb27975243f95f5c5"
+        },
+        {
+          "path": "stickers-emo/kiss.png",
+          "size": 659,
+          "sha256": "8beb7b120e47f210dd2723b6d53a0b31bace72aa9bb152476a47c95ea78e7dab"
+        },
+        {
+          "path": "stickers-emo/loving.png",
+          "size": 1149,
+          "sha256": "d6f69e0bd4bbb32a4aeed6fa611653045912d49fd1794783733aa18cfdf02b80"
+        },
+        {
+          "path": "stickers-emo/neutral.png",
+          "size": 1176,
+          "sha256": "42c21e3737447c4f3449193ed6e9c0aa1ce551067e4cbd98c10f2b74873b60af"
+        },
+        {
+          "path": "stickers-emo/relaxed.png",
+          "size": 630,
+          "sha256": "a33becf085d8ca9244f43527a4cf996f11192caf35d2ad79ab291180de313ca1"
+        },
+        {
+          "path": "stickers-emo/sad.png",
+          "size": 1171,
+          "sha256": "4f763b686756409df4d3a7b97b0b45e20f179767eb51d5814b28306a31ba7500"
+        },
+        {
+          "path": "stickers-emo/serious.png",
+          "size": 756,
+          "sha256": "627a2d20796f54fc077b929467644133cd62a6b8aeccaea731902d5615b8c824"
+        },
+        {
+          "path": "stickers-emo/shy.png",
+          "size": 994,
+          "sha256": "0f80da2a555f8e2b16a56d4aecf6858697f5f51b213dced643c174c577de3a22"
+        },
+        {
+          "path": "stickers-emo/sleepy.png",
+          "size": 709,
+          "sha256": "e27373cda05fc49fbfafb1f72a2cb73dc5121c02f1ec5d5cb8a0a810f9b3d8dd"
+        },
+        {
+          "path": "stickers-emo/surprised.png",
+          "size": 1012,
+          "sha256": "d961e8f9565df5a962ac8b1ab7496a74c2ea04e146dd7402acc82b79af0f6f67"
+        }
+      ]
     }
   ]
 }

@@ -21,17 +21,18 @@
       "name": "凯伦风像素眼",
       "version": "1.5.0",
       "type": "eyes_style",
-      "description": "凯伦风像素电脑脸 SWF 风格包：去掉嘴巴仅保留 9x10 像素眼（PX=14，单眼 158x176），放大瞳孔与高光不呆板，参考 esp32-sh1106-oled-emojis-web 18 种情绪重绘，60 个动画 + 18 张 PNG 表情包",
+      "description": "凯伦风像素电脑脸 SWF 风格包：去掉嘴巴仅保留 9x10 像素眼（PX=14，单眼 158x176），放大瞳孔与高光不呆板，参考 esp32-sh1106-oled-emojis-web 18 种情绪重绘，60 个动画 + 2 组共 36 张 PNG 表情包（凯伦像素眼 + 经典 emo）",
       "manifest": "eyes-karen/manifest.json",
       "plugin_name": "eyes",
       "plugin_binary": "eyes-karen/xwplug-eyes",
       "style_id": "karen",
       "style_root": "eyes/karen",
       "files_count": 60,
-      "size": 363864,
-      "stickers_count": 18,
+      "size": 380289,
+      "stickers_count": 36,
       "plugin_size": 13352,
-      "plugin_sha256": "e30873cf88ea1093384fc82f82e1c472f7e08d97c5f6458293eacafea33ebfcf"
+      "plugin_sha256": "e30873cf88ea1093384fc82f82e1c472f7e08d97c5f6458293eacafea33ebfcf",
+      "sticker_packs_count": 2
     }
   ]
 }
