@@ -59,6 +59,10 @@
 #define GOODIX_KEY_WAKE    167  /* ?????(KEY_RECORD) */
 #define KEY_BL_PATH        "/sys/class/input/input2/bl_onoff"
 
+#define CPUFREQ_MAX_PATH   "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+#define LOW_POWER_CPU_MAX  600000
+#define LOW_POWER_MARKER   "/tmp/xclock_lowpower"
+
 #define BATT_CAP_PATH      "/sys/class/power_supply/battery/capacity"
 #define BATT_STATUS_PATH   "/sys/class/power_supply/battery/status"
 #define USB_ONLINE_PATH    "/sys/class/power_supply/atc260x-usb/online"
@@ -235,6 +239,7 @@ typedef struct {
     int power_save_pct;
     int power_save_bright;
     int power_save_clock_sec;
+    int low_power_sec;
     char chat_url[192];          /* 小智控制台地址，如 http://192.168.1.10:8095 */
 } clock_cfg_t;
 
@@ -289,6 +294,10 @@ static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
 static int g_prev_sair_active = 0;
 static uint64_t g_voice_end_ms = 0;
+static uint64_t g_sair_active_since_ms = 0;
+static int g_low_power = 0;
+static int g_low_power_saved_max = 0;
+static uint64_t g_screen_off_since_ms = 0;
 static uint64_t g_manual_dismiss_ms = 0;
 
 /* 配置热重载 */
@@ -409,6 +418,58 @@ static int write_sysfs_int(const char *path, int val)
     return (n == len) ? 0 : -1;
 }
 
+static int cpu_low_power_enter(void)
+{
+    if (g_low_power) return 0;
+    int cur = read_file_int(CPUFREQ_MAX_PATH, 0);
+    if (cur <= 0) {
+        log_msg("low power: cannot read cpu max_freq");
+        return -1;
+    }
+    int target = cur > LOW_POWER_CPU_MAX ? LOW_POWER_CPU_MAX : cur;
+    g_low_power_saved_max = cur;
+    FILE *fp = fopen(LOW_POWER_MARKER, "w");
+    if (fp) { fprintf(fp, "%d\n", cur); fclose(fp); }
+    if (write_sysfs_int(CPUFREQ_MAX_PATH, target) != 0) {
+        log_msg("low power: set cpu max_freq failed: %s", strerror(errno));
+        unlink(LOW_POWER_MARKER);
+        return -1;
+    }
+    g_low_power = 1;
+    log_msg("enter LOW_POWER (screen off idle, cpu max %d -> %d)", cur, target);
+    return 0;
+}
+
+static void cpu_low_power_leave(const char *reason)
+{
+    if (!g_low_power) {
+        unlink(LOW_POWER_MARKER);
+        return;
+    }
+    int restore = g_low_power_saved_max > 0 ? g_low_power_saved_max : 900000;
+    if (write_sysfs_int(CPUFREQ_MAX_PATH, restore) != 0)
+        log_msg("low power: restore cpu max_freq failed: %s", strerror(errno));
+    else
+        log_msg("leave LOW_POWER (%s, cpu max -> %d)", reason ? reason : "wake", restore);
+    g_low_power = 0;
+    unlink(LOW_POWER_MARKER);
+}
+
+static void cpu_low_power_recover(void)
+{
+    FILE *fp = fopen(LOW_POWER_MARKER, "r");
+    if (!fp) return;
+    int saved = 0;
+    if (fscanf(fp, "%d", &saved) == 1 && saved > 0) {
+        if (write_sysfs_int(CPUFREQ_MAX_PATH, saved) == 0)
+            log_msg("recover: restored cpu max_freq=%d from low power marker", saved);
+        else
+            log_msg("recover: restore cpu max_freq=%d failed: %s", saved, strerror(errno));
+    }
+    fclose(fp);
+    unlink(LOW_POWER_MARKER);
+}
+
 static void handle_signal(int sig)
 {
     if (sig == SIGTERM || sig == SIGINT) g_stop = 1;
@@ -511,6 +572,7 @@ static void load_config(void)
     g_cfg.power_save_pct = 20;
     g_cfg.power_save_bright = 200;
     g_cfg.power_save_clock_sec = 10;
+    g_cfg.low_power_sec = 60;
     g_cfg.chat_url[0] = '\0';
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {
@@ -539,6 +601,7 @@ static void load_config(void)
         else if (!strcasecmp(k, "POWER_SAVE_PCT")) g_cfg.power_save_pct = atoi(p);
         else if (!strcasecmp(k, "POWER_SAVE_BRIGHT")) g_cfg.power_save_bright = atoi(p);
         else if (!strcasecmp(k, "POWER_SAVE_CLOCK_SEC")) g_cfg.power_save_clock_sec = atoi(p);
+        else if (!strcasecmp(k, "LOW_POWER_SEC")) g_cfg.low_power_sec = atoi(p);
         else if (!strcasecmp(k, "CHAT_URL")) normalize_chat_url(p, g_cfg.chat_url, sizeof(g_cfg.chat_url));
     }
     fclose(fp);
@@ -556,6 +619,8 @@ static void load_config(void)
     if (g_cfg.power_save_bright > 900) g_cfg.power_save_bright = 900;
     if (g_cfg.power_save_clock_sec < 2) g_cfg.power_save_clock_sec = 2;
     if (g_cfg.power_save_clock_sec > CLOCK_SEC_MAX) g_cfg.power_save_clock_sec = CLOCK_SEC_MAX;
+    if (g_cfg.low_power_sec > 0 && g_cfg.low_power_sec < 5) g_cfg.low_power_sec = 5;
+    if (g_cfg.low_power_sec > 3600) g_cfg.low_power_sec = 3600;
     struct stat st;
     if (stat(g_cfg_path, &st) == 0) {
         g_cfg_mtime = st.st_mtime;
@@ -566,6 +631,7 @@ static void load_config(void)
             g_cfg.voice_end_sec, g_themes[g_cfg.style].id,
             g_cfg.power_save, g_cfg.power_save_pct, g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
             g_cfg.chat_url[0] ? "configured" : "empty");
+    log_msg("config loaded: LOW_POWER_SEC=%d", g_cfg.low_power_sec);
 }
 
 /* ---------------- 系统状态读取 ---------------- */
@@ -3089,13 +3155,16 @@ static void leave_clock_to_menu(const char *reason, int send_home)
 
 static void wake_from_screen_off(const char *reason)
 {
-    /* 先退出原厂屏保并让 launcher 重绘，再开背光，避免黑屏 */
-    if (msg_server_send_cmd(0x2c30) == 0) {
-        msleep(100);
-        msg_server_send_cmd(0x2c2e);
-        msleep(20);
+    int voice_wake = (reason && strcmp(reason, "voice") == 0);
+    if (!voice_wake) {
+        /* Exit launcher screensaver and wait for redraw before enabling backlight */
+        if (msg_server_send_cmd(0x2c30) == 0) {
+            msleep(100);
+            msg_server_send_cmd(0x2c2e);
+            msleep(20);
+        }
+        set_backlight_on();
     }
-    set_backlight_on();
     grab_inputs(0);
     int dummy;
     drain_inputs(&dummy);
@@ -3106,6 +3175,7 @@ static void wake_from_screen_off(const char *reason)
 
 static void cleanup_on_exit(void)
 {
+    cpu_low_power_leave("exit");
     if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT) {
         if (g_fb)
             memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
@@ -4910,12 +4980,14 @@ static void web_api_status(int fd)
              "\"power_save\":%d,\"power_save_pct\":%d,"
              "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
              "\"state\":\"%s\",\"clock_active\":%d,\"screen_off\":%d,"
+             "\"low_power\":%d,\"low_power_sec\":%d,"
              "\"pct\":%d,\"charging\":%d,\"wifi\":%d}",
              g_themes[g_cfg.style].id, name,
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec,
              g_cfg.power_save, g_cfg.power_save_pct,
              g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
              state_id_name(g_state), g_state == ST_CLOCK ? 1 : 0, g_state == ST_SCREEN_OFF ? 1 : 0,
+             g_low_power ? 1 : 0, g_cfg.low_power_sec,
              pct, charging ? 1 : 0, wifi ? 1 : 0);
     web_send_json(fd, "200 OK", out);
 }
@@ -5382,6 +5454,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     log_msg("xclock starting (pid=%d)", (int)getpid());
     load_config();
+    cpu_low_power_recover();
 
     /* 2026-12-17: 异常重启自愈: 上次实例若在 CLOCK/SCREEN_OFF 崩溃, launcher 可能仍停在
      * SIGSTOP(T) 且背光仍关闭; 新实例启动时先恢复, 避免黑板/launcher 看门狗超时重启。 */
@@ -5436,6 +5509,16 @@ int main(int argc, char **argv)
             }
         }
         config_watch_tick(now);
+        if (g_state == ST_SCREEN_OFF && g_cfg.low_power_sec > 0) {
+            if (g_screen_off_since_ms == 0)
+                g_screen_off_since_ms = now;
+            if (!g_low_power && now - g_screen_off_since_ms >= (uint64_t)g_cfg.low_power_sec * 1000ull)
+                cpu_low_power_enter();
+        } else {
+            if (g_low_power)
+                cpu_low_power_leave(g_state == ST_SCREEN_OFF ? "disabled" : "wake");
+            g_screen_off_since_ms = 0;
+        }
         if (g_launcher_pid > 0) {
             if (now - g_last_wd_refresh_ms >= 1000) {
                 g_last_wd_refresh_ms = now;
@@ -5456,13 +5539,22 @@ int main(int argc, char **argv)
                 if (g_prev_sair_active && !active) {
                     if (access("/tmp/sair_manual_exit", F_OK) == 0) {
                         unlink("/tmp/sair_manual_exit");
-                        g_voice_end_ms = 0; /* manual HOME/BACK exit: keep desktop, do not jump to clock */
-                        g_manual_dismiss_ms = now + 50; /* queue quiet HOME before launcher processes MSG_SAIR_END(568) and creates idle eyes */
+                        g_voice_end_ms = 0; /* manual key exit: keep desktop */
+                        g_manual_dismiss_ms = now + 50;
                         log_msg("manual key exit: stay on launcher desktop");
                     } else {
-                        g_voice_end_ms = now;
+                        uint64_t dur = (g_sair_active_since_ms && now > g_sair_active_since_ms)
+                                       ? now - g_sair_active_since_ms : 0;
+                        if (dur >= 800) {
+                            g_voice_end_ms = now;
+                        } else {
+                            g_voice_end_ms = 0;
+                            log_msg("ignore transient sair active (%llums)", (unsigned long long)dur);
+                        }
                     }
                 } else if (active) {
+                    if (!g_prev_sair_active)
+                        g_sair_active_since_ms = now;
                     g_voice_end_ms = 0;
                     g_manual_dismiss_ms = 0;
                 }
@@ -5581,6 +5673,31 @@ int main(int argc, char **argv)
                 }
             }
 
+            /* External screen-off (e.g. sair MCP screen_off_now): enter screen-off state
+             * instead of later auto-entering clock and turning the screen back on. */
+            if (g_sair_idle && !sair_active && read_file_int(BL_POWER, 0) == 1) {
+                grab_inputs(1);
+                int dummy = 0;
+                drain_inputs(&dummy);
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                g_abs_tap_armed = 0;
+                g_abs_active = 0;
+                g_abs_fired = 0;
+                g_abs_have_xy = 0;
+                g_abs_have_x = 0;
+                g_abs_have_y = 0;
+                g_key_input = 0;
+                g_last_key_code = 0;
+                set_key_backlight(0);
+                g_clock_front = -1;
+                g_voice_end_ms = 0;
+                g_state = ST_SCREEN_OFF;
+                g_last_activity_ms = mono_ms();
+                log_msg("enter SCREEN_OFF (external-off)");
+                continue;
+            }
+
             if (g_web_show_request && g_sair_idle && !sair_active) {
                 int r = enter_clock("web-preview");
                 if (r == 0) {
@@ -5599,8 +5716,10 @@ int main(int argc, char **argv)
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
                 /* 语音结束优先回到时钟(默认 2s 后), 其余无操作达到 IDLE_SEC 自动进入;
                  * 背光即使被其它进程关闭也接管点亮 */
+                uint64_t voice_end_wait = g_cfg.voice_end_sec > 0
+                    ? (uint64_t)g_cfg.voice_end_sec * 1000ull : 250ull;
                 int voice_end_due = (g_voice_end_ms != 0 &&
-                    now - g_voice_end_ms >= (uint64_t)g_cfg.voice_end_sec * 1000ull);
+                    now - g_voice_end_ms >= voice_end_wait);
                 if (voice_end_due ||
                     now - g_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
                     int r = enter_clock(voice_end_due ? "voice-end" : "idle");
@@ -5885,7 +6004,25 @@ int main(int argc, char **argv)
             }
             wait_for_events(50);
         } else { /* ST_SCREEN_OFF */
+            if (g_low_power && (g_web_show_request || input_event || key_input || g_tap_pending || sair_active || g_sim_wake))
+                cpu_low_power_leave("wake");
             if (g_web_show_request) {
+                if (g_cfg.enabled && g_sair_idle && !sair_active) {
+                    int r = enter_clock("web-preview");
+                    if (r == 0) {
+                        g_web_show_request = 0;
+                        load_config();
+                        continue;
+                    }
+                    if (r == -2) {
+                        wake_from_screen_off("web-preview");
+                        g_wake_to_clock = 1;
+                        g_wake_to_clock_retry = 0;
+                        load_config();
+                        continue;
+                    }
+                }
+                g_web_show_request = 0;
                 wake_from_screen_off("web-preview");
                 load_config();
                 continue;
@@ -5935,7 +6072,7 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            wait_for_events(40);
+            wait_for_events(g_low_power ? 120 : 40);
         }
     }
 

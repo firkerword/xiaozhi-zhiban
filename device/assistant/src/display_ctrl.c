@@ -17,6 +17,8 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <sys/mman.h>
+#include <stdint.h>
 
 #define BL_BASE       "/sys/class/backlight/owl_backlight/"
 #define BL_POWER      BL_BASE "bl_power"
@@ -24,6 +26,12 @@
 #define KEY_BL_PATH   "/sys/class/input/input2/bl_onoff"
 
 #define POLL_INTERVAL_MS 500
+
+#define FB_DEV_PATH   "/dev/fb0"
+#define FB_PAN_PATH   "/sys/class/graphics/fb0/pan"
+#define FB_W          480
+#define FB_H          800
+#define FB_PAGE_BYTES (FB_W * FB_H * 2)
 
 /* 平台库：退出/重置/禁止原厂系统屏保（launcher 屏保态会停止刷新画面/字幕） */
 extern int systime_exit_screensaver(void);
@@ -72,7 +80,7 @@ static int write_sysfs(const char *path, const char *val)
     return n > 0 ? 0 : -1;
 }
 
-static void wake_launcher_screensaver(void)
+static void wake_launcher_screensaver(int keep_panel_off)
 {
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) return;
@@ -87,12 +95,23 @@ static void wake_launcher_screensaver(void)
     struct { int cmd, seq, client_fd, payload_size; } h = {0x2c30, 0, 0, 0};
     if (write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h)) {
         close(fd);
-        usleep(100000);
+        if (keep_panel_off) {
+            /* launcher may re-enable panel power while exiting its screensaver;
+             * keep it dark until launcher finishes redrawing the idle frame */
+            for (int i = 0; i < 20; i++) {
+                write_sysfs(BL_POWER, "1");
+                usleep(5000);
+            }
+        } else {
+            usleep(100000);
+        }
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd >= 0 && connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
             h.cmd = 0x2c2e;
             (void)write(fd, &h, sizeof(h));
         }
+        if (keep_panel_off)
+            write_sysfs(BL_POWER, "1");
     }
     if (fd >= 0) close(fd);
 }
@@ -121,6 +140,129 @@ static int read_bl_power(void)
     if (n <= 0)
         return -1;
     return (c == '0') ? 0 : 1;
+}
+
+static int fb_visible_page(void)
+{
+    int fd = open(FB_PAN_PATH, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    char b[32] = {0};
+    int n = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    if (n <= 0)
+        return -1;
+    char *c = strchr(b, ',');
+    if (!c)
+        return -1;
+    return atoi(c + 1) >= FB_H ? 1 : 0;
+}
+
+static int fb_visible_avg(int page, int avg[3])
+{
+    int fd = open(FB_DEV_PATH, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    size_t total = (size_t)FB_PAGE_BYTES * 2;
+    void *m = mmap(NULL, total, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED)
+        return -1;
+    if (page < 0 || page > 1) {
+        page = fb_visible_page();
+        if (page < 0)
+            page = 0;
+    }
+    const uint16_t *pg = (const uint16_t *)((const uint8_t *)m + (size_t)page * FB_PAGE_BYTES);
+    long sr = 0, sg = 0, sb = 0, cnt = 0;
+    for (int i = 0; i < FB_W * FB_H; i += 64) {
+        uint16_t v = pg[i];
+        sr += ((v >> 11) & 31) * 255 / 31;
+        sg += ((v >> 5) & 63) * 255 / 63;
+        sb += (v & 31) * 255 / 31;
+        cnt++;
+    }
+    munmap(m, total);
+    if (cnt == 0)
+        return -1;
+    avg[0] = (int)(sr / cnt);
+    avg[1] = (int)(sg / cnt);
+    avg[2] = (int)(sb / cnt);
+    return 0;
+}
+
+static int fb_avg_close(const int a[3], const int b[3], int tol)
+{
+    return abs(a[0] - b[0]) <= tol && abs(a[1] - b[1]) <= tol && abs(a[2] - b[2]) <= tol;
+}
+
+/* External screen-off (e.g. xclock clock timeout): on wake launcher first shows a stale
+ * restored frame or black while redrawing, so keep panel power off and wait for the
+ * visible page to become a stable non-black frame matching the pre-wake screen (eyes).
+ * The framebuffer is mapped once to keep the polling loop fast (3-5ms). */
+static void wait_launcher_frame_ready(const int ref[3], int have_ref)
+{
+    uint64_t start = now_ms();
+    int last[3] = { 0, 0, 0 };
+    int streak = 0;
+    int fd = open(FB_DEV_PATH, O_RDONLY);
+    size_t total = (size_t)FB_PAGE_BYTES * 2;
+    void *m = MAP_FAILED;
+    if (fd >= 0) {
+        m = mmap(NULL, total, PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+    }
+    while (now_ms() - start < 650) {
+        write_sysfs(BL_POWER, "1");
+        int page = fb_visible_page();
+        int avg[3] = { 0, 0, 0 };
+        int good = 0;
+        if (page >= 0 && m != MAP_FAILED) {
+            const uint16_t *pg = (const uint16_t *)((const uint8_t *)m + (size_t)page * FB_PAGE_BYTES);
+            long sr = 0, sg = 0, sb = 0, cnt = 0;
+            for (int i = 0; i < FB_W * FB_H; i += 64) {
+                uint16_t v = pg[i];
+                sr += ((v >> 11) & 31) * 255 / 31;
+                sg += ((v >> 5) & 63) * 255 / 63;
+                sb += (v & 31) * 255 / 31;
+                cnt++;
+            }
+            if (cnt > 0) {
+                avg[0] = (int)(sr / cnt);
+                avg[1] = (int)(sg / cnt);
+                avg[2] = (int)(sb / cnt);
+                int lum = (avg[0] + avg[1] + avg[2]) / 3;
+                if (have_ref && fb_avg_close(avg, ref, 18))
+                    good = (lum > 8);
+                else
+                    good = (lum > 10 && lum < 60);
+                if (good) {
+                    if (streak > 0 && fb_avg_close(avg, last, 6))
+                        streak++;
+                    else
+                        streak = 1;
+                    last[0] = avg[0];
+                    last[1] = avg[1];
+                    last[2] = avg[2];
+                } else {
+                    streak = 0;
+                }
+                if (streak >= 3)
+                    break;
+            } else {
+                streak = 0;
+            }
+        } else {
+            streak = 0;
+        }
+        usleep(5000);
+    }
+    if (m != MAP_FAILED)
+        munmap(m, total);
+    write_sysfs(BL_POWER, "1");
+    uint64_t waited = now_ms() - start;
+    if (waited > 250)
+        PLOG_I("DISP", "wake frame wait %llums (streak=%d)", (unsigned long long)waited, streak);
 }
 
 static void screen_off_apply(void)
@@ -235,18 +377,35 @@ void display_ctrl_note_activity(void)
 void display_ctrl_wake_display(const char *reason)
 {
     const char *why = reason ? reason : "voice";
-    int was_off = g_dc.screen_off || (read_bl_power() == 1);
+    int bl_off = (read_bl_power() == 1);
+    int was_off = g_dc.screen_off || bl_off;
+    int extern_off = (!g_dc.screen_off && bl_off);
+    int ref[3] = { 0, 0, 0 };
+    int have_ref = 0;
+    if (extern_off) {
+        int page = fb_visible_page();
+        if (page >= 0 && fb_visible_avg(page, ref) == 0)
+            have_ref = 1;
+    }
     g_dc.last_activity_ms = now_ms();
-    /* 语音唤醒/播报：无论是否曾由 MCP 手动息屏，都恢复屏幕和按键背光 */
     g_dc.manual_off = 0;
-    if (g_dc.screen_off)
-        screen_on_restore(why);
-    else if (read_bl_power() == 1)
-        screen_force_on_external(why);
-    else
-        write_sysfs(KEY_BL_PATH, "1");
     if (was_off)
-        wake_launcher_screensaver();
+        wake_launcher_screensaver(extern_off);
+    if (g_dc.screen_off) {
+        screen_on_restore(why);
+    } else if (extern_off) {
+        wait_launcher_frame_ready(have_ref ? ref : NULL, have_ref);
+        write_sysfs(BL_POWER, "1");
+        screen_force_on_external(why);
+        if (read_bl_power() == 0)
+            write_sysfs(KEY_BL_PATH, "1");
+    } else if (read_bl_power() == 1) {
+        screen_force_on_external(why);
+        if (read_bl_power() == 0)
+            write_sysfs(KEY_BL_PATH, "1");
+    } else {
+        write_sysfs(KEY_BL_PATH, "1");
+    }
     int sr = systime_exit_screensaver();
     if (sr != 0)
         PLOG_D("DISP", "exit_screensaver(%s) ret=%d", why, sr);

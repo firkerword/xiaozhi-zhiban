@@ -448,6 +448,9 @@ static void subtitle_typing_tick(void)
 #define BOT_PUSH_DISABLE_CFG "/var/upgrade/.boot_push_disable"
 
 /* boot_push_tick 内用, main.c 前向引用(定义在下方) */
+static uint64_t g_wake_interrupt_ms = 0;
+static int g_wake_retry_pending = 0;
+
 extern app_context_t g_app;
 
 int boot_push_disable_enabled(void)
@@ -1458,6 +1461,14 @@ static void on_proto_disconnected(void *user_data)
     {
         PLOG_I("PROTO", "云端在 %s 状态断开, 结束会话",
                state_machine_get_state_name(state));
+        if (state == kStateSpeaking || state == kStateListening) {
+            uint64_t _now = get_time_ms();
+            if (g_wake_interrupt_ms && _now - g_wake_interrupt_ms < 3000) {
+                g_wake_interrupt_ms = 0;
+                g_wake_retry_pending = 1;
+                PLOG_I("PROTO", "wake interrupted then cloud closed, retry new session");
+            }
+        }
         state_machine_transition(&app->sm, kStateCleaning);
         return;
     }
@@ -1756,13 +1767,13 @@ static void *connect_thread_func(void *arg)
  *        （MSG_SAIR_* 系列为平台SDK定义的IPC消息ID）
  * @param msg_ptr 消息指针
  */
-/** Handle local sleep command: ask xclock to show clock UI */
-static void trigger_clock_show(void)
+/** POST a zero-length request to xclock HTTP API */
+static void trigger_xclock_post(const char *path, const char *tag)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
     {
-        PLOG_W("IPC", "sleep cmd: socket failed: %m");
+        PLOG_W("IPC", "%s: socket failed: %m", tag);
         return;
     }
     struct timeval tv;
@@ -1778,24 +1789,37 @@ static void trigger_clock_show(void)
     addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
     {
-        const char req[] = "POST /api/show HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
-        ssize_t n = send(fd, req, sizeof(req) - 1, 0);
+        char req[160];
+        int rlen = snprintf(req, sizeof(req),
+            "POST %s HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            path);
+        ssize_t n = (rlen > 0) ? send(fd, req, (size_t)rlen, 0) : -1;
         if (n > 0)
         {
             char resp[64];
             (void)recv(fd, resp, sizeof(resp), 0);
-            PLOG_I("IPC", "sleep cmd: requested xclock clock UI");
+            PLOG_I("IPC", "%s: requested xclock %s", tag, path);
         }
         else
         {
-            PLOG_W("IPC", "sleep cmd: xclock send failed: %m");
+            PLOG_W("IPC", "%s: xclock send failed: %m", tag);
         }
     }
     else
     {
-        PLOG_W("IPC", "sleep cmd: connect xclock:8090 failed: %m");
+        PLOG_W("IPC", "%s: connect xclock:8090 failed: %m", tag);
     }
     close(fd);
+}
+
+static void trigger_clock_show(void)
+{
+    trigger_xclock_post("/api/show", "standby cmd");
+}
+
+static void trigger_screen_off(void)
+{
+    trigger_xclock_post("/api/sleep", "sleep cmd");
 }
 
 static void proc_sys_msg(void *msg_ptr)
@@ -1855,11 +1879,18 @@ static void proc_sys_msg(void *msg_ptr)
         const char *cmd_word = (msg[1] == 0x200) ? (const char *)(msg + 2) : "";
         if (cmd_word[0])
         {
-            if (strcmp(cmd_word, "xiu mian") == 0)
+            if (strcmp(cmd_word, "dai ji") == 0)
             {
-                PLOG_I("IPC", "voice cmd: sleep -> enter standby clock");
+                PLOG_I("IPC", "voice cmd: standby -> show clock");
                 g_app.last_wakeup_ms = get_time_ms();
                 trigger_clock_show();
+                break;
+            }
+            if (strcmp(cmd_word, "xiu mian") == 0)
+            {
+                PLOG_I("IPC", "voice cmd: sleep -> screen off");
+                g_app.last_wakeup_ms = get_time_ms();
+                trigger_screen_off();
                 break;
             }
             if (mcp_handler_try_voice_command(&g_app.mcp, cmd_word))
@@ -2534,6 +2565,8 @@ static void process_pending_wakeup(app_context_t *app)
     if (state == kStateSpeaking)
     {
         PLOG_I("WAKEUP", "Speaking 中检测到用户打断!");
+        g_wake_interrupt_ms = get_time_ms();
+        display_ctrl_wake_display("voice-interrupt");
         app->ignore_tts_audio = 1;
         app->player.aborted = true;
         audio_player_stop(&app->player);
@@ -2552,8 +2585,11 @@ static void process_pending_wakeup(app_context_t *app)
             /* abort 网络在途期间云端可能已开新 TTS 流(用户实录: 字幕有新回复
              * 但音频被 abort 掐断). abort 后重发 listen start 令服务器明确回到
              * 监听态, 新语音/新回复链路即刻重建, 避免竞态误伤. */
-            protocol_handler_send_start_listening(&app->proto,
-                app->listening_mode == LISTENING_MODE_REALTIME ? "realtime" : "auto");
+            /* Realtime mode skips start_listening in on_state_changed for Speaking->Listening,
+             * so send it here; auto mode sends once from on_state_changed to avoid duplicate
+             * listen start frames that make the cloud close the WebSocket. */
+            if (app->listening_mode == LISTENING_MODE_REALTIME)
+                protocol_handler_send_start_listening(&app->proto, "realtime");
         }
         broadcast_sair_awake(app->pending_wakeup_type);
         if (app->recorder_initialized && app->precache_enabled
@@ -2595,6 +2631,8 @@ static void process_pending_wakeup(app_context_t *app)
     }
 
     /* 开始新会话 */
+    g_wake_interrupt_ms = 0;
+    g_wake_retry_pending = 0;
     app->last_wakeup_ms = now;
     app->in_session = 1;
     app->session_start_ms = now;
@@ -3539,6 +3577,15 @@ int main(int argc, char *argv[])
             if (cur == kStateCleaning)
             {
                 state_machine_transition(&app->sm, kStateIdle);
+            }
+            if (g_wake_retry_pending) {
+                g_wake_retry_pending = 0;
+                if (app->ota_config_received && config_manager_check_wifi()) {
+                    app->last_cleaning_end_time_ms = 0;
+                    app->pending_wakeup = 1;
+                    app->pending_wakeup_type = 0;
+                    process_pending_wakeup(app);
+                }
             }
         }
 

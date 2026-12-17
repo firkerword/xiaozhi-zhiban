@@ -510,8 +510,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
           var styleList = Array.isArray(eyes.styles) ? eyes.styles : [];
           var packs = [
             {id:'', name:'原厂动画', desc:'系统默认表情'},
-            {id:'karen', name:'凯伦像素眼', desc:'18 种情绪像素眼'}
+            {id:'karen', name:'凯伦像素眼', desc:'18 种情绪像素眼'},
+            {id:'oled', name:'OLED 灵动大眼', desc:'18 种情绪平滑矢量大眼'}
           ];
+          packs = packs.filter(function(pk){ return pk.id === '' || styleList.indexOf(pk.id) >= 0; });
+          styleList.forEach(function(sid){ if(sid && !packs.some(function(pk){ return pk.id === sid; })) packs.push({id:sid, name:sid, desc:sid}); });
           var packHtml = packs.map(function(pk){
             var has = pk.id === '' || styleList.indexOf(pk.id) >= 0;
             var on = curStyle === pk.id;
@@ -522,7 +525,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
               '<div style="display:flex;justify-content:space-between;align-items:center;gap:4px;margin-bottom:4px"><b style="font-size:12px">'+esc(pk.name)+'</b>'+(on?pill('当前','ok'):(has?pill('可用','muted'):pill('未安装','warn')))+'</div>' +
               '<div class="hint" style="margin-bottom:6px">'+esc(pk.desc)+'</div>'+btn+'</div>';
           }).join('');
-          var curName = curStyle === 'karen' ? '凯伦像素眼' : '原厂动画';
+          var curName = curStyle === 'karen' ? '凯伦像素眼' : (curStyle === 'oled' ? 'OLED 灵动大眼' : '原厂动画');
           extra = '<div class="detail">当前风格：<b>'+esc(curName)+'</b> · 已挂载 '+esc(eyes.mounted != null ? eyes.mounted : '--')+' 个文件' + (eyes.merged ? ' · 目录合并生效' : '') + '</div>' +
             '<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin:8px 0">'+packHtml+'</div>';
         }
