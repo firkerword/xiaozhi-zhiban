@@ -5130,35 +5130,6 @@ static void web_handle_client(int cfd)
         web_api_config(cfd, body ? body : "");
         return;
     }
-    if (!strcmp(method, "POST") && !strcmp(target, "/api/message")) {
-        char text[512] = {0}, from[64] = {0};
-        json_flat_str(body ? body : "", "text", text, sizeof(text));
-        json_flat_str(body ? body : "", "from", from, sizeof(from));
-        if (!text[0]) {
-            web_send_json(cfd, "400 Bad Request", "{\"ok\":false,\"error\":\"text required\"}");
-            return;
-        }
-        strncpy(g_family_msg_text, text, sizeof(g_family_msg_text) - 1);
-        g_family_msg_text[sizeof(g_family_msg_text) - 1] = '\0';
-        strncpy(g_family_msg_from, from, sizeof(g_family_msg_from) - 1);
-        g_family_msg_from[sizeof(g_family_msg_from) - 1] = '\0';
-        g_message_request = 1;
-        save_last_message();
-        web_send_json(cfd, "200 OK", "{\"ok\":true}");
-        return;
-    }
-    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/message/open")) {
-        if (!g_family_msg_text[0]) {
-            load_last_message();
-            if (!g_family_msg_text[0]) {
-                strncpy(g_family_msg_from, "系统", sizeof(g_family_msg_from) - 1);
-                strncpy(g_family_msg_text, "暂无留言，请通过小智控制台或设备网页发送家庭留言", sizeof(g_family_msg_text) - 1);
-            }
-        }
-        g_message_request = 1;
-        web_send_json(cfd, "200 OK", "{\"ok\":true}");
-        return;
-    }
     if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/settings/open")) {
         g_settings_request = 1;
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
@@ -5467,20 +5438,6 @@ int main(int argc, char **argv)
                 g_settings_request = 0;
                 log_msg("enter settings failed (%d)", r);
             }
-        }
-        if (g_message_request && g_sair_idle && !sair_active &&
-            (g_state == ST_NORMAL || g_state == ST_CLOCK || g_state == ST_SCREEN_OFF)) {
-            int r = enter_message();
-            if (r == 0) {
-                g_message_request = 0;
-                continue;
-            }
-            if (r == -2) {
-                msleep(200);
-                continue;
-            }
-            g_message_request = 0;
-            log_msg("enter message failed (%d)", r);
         }
         if (g_sleep_request) {
             if (!sair_active && g_sair_idle) {
