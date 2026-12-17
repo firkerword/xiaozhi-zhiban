@@ -38,6 +38,7 @@
 #define MAX_STYLES     32
 #define MAX_LINE       192
 #define MAX_PATH_BUF   512
+#define MAX_STYLE_FILES 192
 
 /* Zig 交叉编译会把 sscanf 引用改写成 glibc 的 __isoc99_sscanf，
  * 而设备 uClibc 只有 vsscanf/sscanf；这里提供兼容转发。 */
@@ -269,11 +270,12 @@ static int read_mounted_list(char entries[][MAX_LINE], int max_entries)
     return count;
 }
 
-static void write_mounted_marker(void)
+static void write_mounted_list(char (*entries)[MAX_LINE], int count)
 {
     FILE *f = fopen(MOUNTED_LIST, "w");
     if (!f) return;
-    fprintf(f, "%s\n%s\n", SWF_TARGET, EYES_ORIG);
+    for (int i = 0; i < count; i++)
+        fprintf(f, "%s\n", entries[i]);
     fclose(f);
 }
 
@@ -283,8 +285,13 @@ static void clear_mounted_marker(void)
     if (f) fclose(f);
 }
 
+/* legacy compatibility for unused old overlay helpers */
+static void write_mounted_marker(void)
+{
+    clear_mounted_marker();
+}
+
 #define APPLIED_LIST   "/tmp/xwplug_eyes_applied.list"
-#define MAX_STYLE_FILES 192
 
 static int is_mounted(const char *target)
 {
@@ -311,16 +318,37 @@ static int is_mounted(const char *target)
 /* 覆盖挂载是否仍处于生效状态 */
 static int overlay_is_active(void)
 {
-    char entries[16][MAX_LINE];
-    int n = read_mounted_list(entries, 16);
-    for (int i = 0; i < n; i++) {
-        if (strcmp(entries[i], SWF_TARGET) == 0) return 1;
+    if (is_mounted(SWF_TARGET) || is_mounted(EYES_ORIG)) return 1;
+    FILE *f = fopen(MOUNTED_LIST, "r");
+    if (!f) return 0;
+    char line[MAX_LINE];
+    int active = 0;
+    size_t plen = strlen(SWF_TARGET);
+    while (fgets(line, sizeof(line), f)) {
+        trim(line);
+        if (strncmp(line, SWF_TARGET, plen) != 0) continue;
+        if (line[plen] != '/' && line[plen] != '\0') continue;
+        if (is_mounted(line)) { active = 1; break; }
     }
-    if (is_mounted(EYES_ORIG)) {
-        struct stat st;
-        if (stat(EYES_MERGED, &st) == 0 && S_ISDIR(st.st_mode)) return 1;
+    fclose(f);
+    return active;
+}
+
+static int count_mounted_targets(void)
+{
+    FILE *f = fopen(MOUNTED_LIST, "r");
+    if (!f) return 0;
+    char line[MAX_LINE];
+    int count = 0;
+    size_t plen = strlen(SWF_TARGET);
+    while (fgets(line, sizeof(line), f)) {
+        trim(line);
+        if (strncmp(line, SWF_TARGET, plen) != 0) continue;
+        if (line[plen] != '/') continue;
+        if (is_mounted(line)) count++;
     }
-    return 0;
+    fclose(f);
+    return count;
 }
 
 static int read_applied_list(char (*entries)[MAX_LINE], int max_entries)
@@ -482,6 +510,32 @@ static int ensure_overlay(char *err, int err_size)
 }
 
 /* 应用风格：在已挂载的合并目录内原子替换文件，不卸载/重建挂载点，避免运行中的 UI 读到空目录 */
+static void unmount_all_swf(void)
+{
+    FILE *f = fopen(MOUNTED_LIST, "r");
+    if (f) {
+        char line[MAX_LINE];
+        while (fgets(line, sizeof(line), f)) {
+            trim(line);
+            if (!line[0]) continue;
+            if (strcmp(line, SWF_TARGET) == 0 ||
+                strcmp(line, EYES_ORIG) == 0 ||
+                strncmp(line, SWF_TARGET "/", strlen(SWF_TARGET) + 1) == 0) {
+                umount_target(line);
+            }
+        }
+        fclose(f);
+    }
+    if (is_mounted(SWF_TARGET)) umount_target(SWF_TARGET);
+    if (is_mounted(EYES_ORIG)) umount_target(EYES_ORIG);
+    remove_tree(EYES_MERGED);
+    rmdir(EYES_ORIG);
+    clear_mounted_marker();
+}
+
+/* Apply a style with per-file bind mounts from vfat directly onto existing
+ * original SWF files. This avoids mirroring the whole SWF dir into tmpfs
+ * (saves ~0.45MB RAM) and avoids touching original files. */
 static int mount_style(const char *style, char *err, int err_size)
 {
     if (err && err_size > 0) err[0] = '\0';
@@ -500,36 +554,37 @@ static int mount_style(const char *style, char *err, int err_size)
             return -1;
         }
     }
-    if (ensure_overlay(err, err_size) != 0) return -1;
-
-    char prev[MAX_STYLE_FILES][MAX_LINE];
-    int prevn = read_applied_list(prev, MAX_STYLE_FILES);
-    if (prevn == 0) {
-        char active[64] = "";
-        if (read_active_style(active, sizeof(active)) == 0 && active[0] &&
-            valid_style_name(active) && strcmp(active, style) != 0) {
-            prevn = read_style_targets(active, prev, MAX_STYLE_FILES);
-        }
-    }
-    for (int i = 0; i < prevn; i++) {
-        if (!style_has_target(targets, count, prev[i])) {
-            if (restore_original_path(prev[i]) != 0) {
-                snprintf(err, err_size, "restore failed: %s", prev[i]);
-                return -1;
-            }
-        }
-    }
+    unmount_all_swf();
+    char mounted[MAX_STYLE_FILES][MAX_LINE];
+    int mcount = 0;
+    int skipped = 0;
     for (int i = 0; i < count; i++) {
         char src[MAX_PATH_BUF], dst[MAX_PATH_BUF];
+        struct stat st;
         snprintf(src, sizeof(src), "%s/%s/%s", EYES_ROOT, style, targets[i]);
-        snprintf(dst, sizeof(dst), "%s/%s", EYES_MERGED, targets[i]);
-        if (ensure_parent_dirs(dst) != 0 || copy_file_atomic(src, dst) != 0) {
-            snprintf(err, err_size, "copy failed: %s", targets[i]);
+        snprintf(dst, sizeof(dst), "%s/%s", SWF_TARGET, targets[i]);
+        if (stat(dst, &st) != 0) {
+            /* Original root has no such alias file (e.g. root touch_*.swf);
+             * skip without creating tmpfs copies. */
+            skipped++;
+            continue;
+        }
+        if (bind_mount(src, dst) != 0) {
+            snprintf(err, err_size, "bind failed: %s", targets[i]);
+            for (int j = 0; j < mcount; j++) umount_target(mounted[j]);
+            clear_mounted_marker();
             return -1;
         }
+        snprintf(mounted[mcount], MAX_LINE, "%s", dst);
+        mcount++;
     }
+    if (mcount <= 0) {
+        snprintf(err, err_size, "no original SWF target mounted");
+        return -1;
+    }
+    write_mounted_list(mounted, mcount);
     write_applied_list(targets, count);
-    return count;
+    return mcount;
 }
 
 static int max_entries_for_style(const char *style)
@@ -561,12 +616,10 @@ static void list_styles(char *resp, int resp_size)
     APPEND_PRINTF(buf, pos, sizeof(buf), "]");
     char active[64] = "";
     read_active_style(active, sizeof(active));
-    int mounted = 0;
-    if (active[0] && overlay_is_active())
-        mounted = max_entries_for_style(active);
+    int mounted = active[0] ? count_mounted_targets() : 0;
     snprintf(resp, resp_size,
              "{\"ok\":true,\"style\":\"%s\",\"mounted\":%d,\"merged\":%s,\"styles\":%s}",
-             active, mounted, (active[0] && overlay_is_active()) ? "true" : "false", buf);
+             active, mounted, (active[0] && mounted > 0) ? "true" : "false", buf);
 }
 
 static int apply_style(const char *style, char *resp, int resp_size)
@@ -604,34 +657,7 @@ static int apply_style(const char *style, char *resp, int resp_size)
 
 static int reset_style(char *resp, int resp_size)
 {
-    char active[64] = "";
-    read_active_style(active, sizeof(active));
-    char prev[MAX_STYLE_FILES][MAX_LINE];
-    int prevn = read_applied_list(prev, MAX_STYLE_FILES);
-    if (prevn == 0 && active[0] && valid_style_name(active))
-        prevn = read_style_targets(active, prev, MAX_STYLE_FILES);
-    int errors = 0;
-    if (prevn > 0 && overlay_is_active()) {
-        char err[200] = "";
-        if (ensure_overlay(err, sizeof(err)) != 0) {
-            char e[256];
-            int j = 0;
-            for (const char *p = err; *p && j < (int)sizeof(e) - 2; p++) {
-                if (*p == '"' || *p == '\\') e[j++] = '\\';
-                e[j++] = *p;
-            }
-            e[j] = '\0';
-            snprintf(resp, resp_size, "{\"ok\":false,\"error\":\"%s\"}", e);
-            return 500;
-        }
-        for (int i = 0; i < prevn; i++) {
-            if (restore_original_path(prev[i]) != 0) errors++;
-        }
-    }
-    if (errors) {
-        snprintf(resp, resp_size, "{\"ok\":false,\"error\":\"restore original failed: %d\"}", errors);
-        return 500;
-    }
+    unmount_all_swf();
     write_applied_list(NULL, 0);
     write_active_style("");
     snprintf(resp, resp_size, "{\"ok\":true,\"style\":\"\",\"mounted\":0,\"merged\":false}");
