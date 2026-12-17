@@ -537,6 +537,16 @@ def main():
     if mp3.exists():
         upload_file(transport, mp3, UPGRADE + "/use_limit_exhausted.mp3", 644, args.dry_run)
 
+    # 2b. battery voice reminders (low battery / full charge)
+    batt_dir = ROOT / "device" / "battery_reminder"
+    bp = batt_dir / "prebuilt" / "batt_prompt"
+    if bp.exists():
+        upload_file(transport, bp, UPGRADE + "/batt_prompt", 755, args.dry_run)
+    for wav_name in ("battery_low.wav", "battery_full.wav"):
+        wp = batt_dir / wav_name
+        if wp.exists():
+            upload_file(transport, wp, UPGRADE + "/" + wav_name, 644, args.dry_run)
+
     # 3. wakecfg
     wk = ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg"
     if wk.exists():

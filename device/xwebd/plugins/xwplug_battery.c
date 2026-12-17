@@ -19,6 +19,7 @@
 #include "xwplug_common.h"
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 
 #define BATT_SYS "/sys/class/power_supply/battery"
@@ -31,6 +32,11 @@
 #define LOWBAT_LOG      "/var/upgrade/lowbattery.log"
 #define SAIR_CMD_PATH   "/tmp/sair_cmd.json"
 #define EST_FULL_MAH    2864  /* 实测等效满容(2026-08-30 定容) */
+#define PROMPT_BIN      "/var/upgrade/batt_prompt"
+#define REMINDER_LOG    "/var/upgrade/battery_reminder.log"
+#define REMINDER_LOW_CAP 20      /* 放电且电量 <=20% 提醒充电 */
+#define REMINDER_LOW_VOLT_UV 3550000 /* 放电且电压 <=3.55V 提醒充电 */
+#define REMINDER_LOW_COOLDOWN_SEC (10 * 60) /* 持续低电每 10 分钟提醒一次 */
 
 static int node_int(const char *path)
 {
@@ -200,6 +206,123 @@ static void install_poweroff_guard(void)
     close(fd);
 }
 
+/* ---- 低电量 / 充满电语音提醒 ---- */
+
+typedef struct {
+    int low_streak;
+    int full_streak;
+    int full_notified;
+    int last_low_ts;
+} reminder_state_t;
+
+static void reminder_log_line(const char *msg)
+{
+    int fd = open(REMINDER_LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    char line[256];
+    int len = snprintf(line, sizeof(line), "%ld %s\n", (long)time(NULL), msg);
+    if (len > 0) write(fd, line, len);
+    close(fd);
+}
+
+static void play_reminder(const char *kind)
+{
+    if (access(PROMPT_BIN, X_OK) != 0) {
+        reminder_log_line("batt_prompt missing, skip");
+        return;
+    }
+    pid_t pid = fork();
+    if (pid < 0) return;
+    if (pid == 0) {
+        pid_t p2 = fork();
+        if (p2 == 0) {
+            int logfd = open(REMINDER_LOG, O_WRONLY | O_CREAT | O_APPEND, 0644);
+            if (logfd >= 0) { dup2(logfd, 1); dup2(logfd, 2); close(logfd); }
+            execl(PROMPT_BIN, "batt_prompt", kind, (char *)NULL);
+            _exit(127);
+        }
+        _exit(0);
+    }
+    waitpid(pid, NULL, 0); /* 只回收第一层子进程，播放 helper 由 init 回收 */
+}
+
+static void reminder_state_init(reminder_state_t *st)
+{
+    memset(st, 0, sizeof(*st));
+    st->full_notified = xwplug_conf_get("battery", "full_notified", 0);
+    st->last_low_ts = xwplug_conf_get("battery", "last_low_ts", 0);
+}
+
+static void battery_reminder_once(reminder_state_t *st)
+{
+    int volt = node_int(BATT_SYS "/voltage_now");
+    int cur = node_int(BATT_SYS "/current_now");
+    int cap = node_int(BATT_SYS "/capacity");
+    char status[32] = {0};
+    node_str(BATT_SYS "/status", status, sizeof(status));
+    int usb_on = node_int("/sys/class/power_supply/atc260x-usb/online");
+    int wall_on = node_int("/sys/class/power_supply/atc260x-wall/online");
+    int plugged = (usb_on > 0 || wall_on > 0);
+    long now = (long)time(NULL);
+    if (volt < 0 && cap < 0) return;
+
+    /* 低电量提醒：未插电，电量 <=20% 或电压 <=3.55V，连续 2 个采样周期确认 */
+    int low_cond = 0;
+    if (!plugged) {
+        if (cap >= 0 && cap <= REMINDER_LOW_CAP) low_cond = 1;
+        if (volt > 0 && volt <= REMINDER_LOW_VOLT_UV) low_cond = 1;
+    }
+    if (low_cond) {
+        if (st->low_streak < 2) st->low_streak++;
+    } else {
+        st->low_streak = 0;
+    }
+    if (plugged && st->last_low_ts != 0) {
+        st->last_low_ts = 0;
+        xwplug_conf_set("battery", "last_low_ts", 0);
+    }
+    if (st->low_streak >= 2) {
+        if (st->last_low_ts == 0 || now - st->last_low_ts >= REMINDER_LOW_COOLDOWN_SEC) {
+            char msg[160];
+            snprintf(msg, sizeof(msg), "LOW v=%d i=%d cap=%d -> play low prompt", volt, cur, cap);
+            reminder_log_line(msg);
+            play_reminder("low");
+            st->last_low_ts = (int)now;
+            xwplug_conf_set("battery", "last_low_ts", (int)now);
+            st->low_streak = 0;
+        }
+    }
+
+    /* 充满提醒：插电且状态 Full 或 (100% 且电流接近 0)，连续 2 个周期确认；每轮充电只提醒一次 */
+    int full_cond = 0;
+    if (plugged) {
+        int abs_cur = cur < 0 ? -cur : cur;
+        if (strcasecmp(status, "Full") == 0) full_cond = 1;
+        if (cap >= 100 && abs_cur <= 50000) full_cond = 1;
+    }
+    if (full_cond) {
+        if (st->full_streak < 2) st->full_streak++;
+    } else {
+        st->full_streak = 0;
+    }
+    if (plugged && st->full_streak >= 2 && !st->full_notified) {
+        char msg[160];
+        snprintf(msg, sizeof(msg), "FULL v=%d i=%d cap=%d status=%s -> play full prompt", volt, cur, cap, status);
+        reminder_log_line(msg);
+        play_reminder("full");
+        st->full_notified = 1;
+        xwplug_conf_set("battery", "full_notified", 1);
+        st->full_streak = 0;
+    }
+    if (!plugged && st->full_notified) {
+        st->full_notified = 0;
+        xwplug_conf_set("battery", "full_notified", 0);
+    } else if (plugged && !full_cond && cap > 0 && cap < 99 && st->full_notified) {
+        st->full_notified = 0;
+        xwplug_conf_set("battery", "full_notified", 0);
+    }
+}
+
 /* ---- 后台采集子进程: 30s 循环, charge_log 每 2 轮写一次 ---- */
 
 static void sampler_child(void)
@@ -212,9 +335,12 @@ static void sampler_child(void)
     int last_flagged = -1;
     int low_streak = 0, fired = 0, fired_rounds = 0;
     int cycle = 0;
+    reminder_state_t rst;
+    reminder_state_init(&rst);
     while (1) {
         battery_guard_once(&last_flagged);
         lowbattery_guard_once(&low_streak, &fired, &fired_rounds);
+        battery_reminder_once(&rst);
         if (++cycle % 2 == 1) charge_log_once(); /* 60s 一点 */
         sleep(30);
     }
