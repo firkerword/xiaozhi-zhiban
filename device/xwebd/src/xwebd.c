@@ -2216,6 +2216,23 @@ static const route_t g_routes[] = {
 
 /* ===== 上传处理 ===== */
 
+static void ensure_upload_dirs(const char *path)
+{
+    char buf[PATH_MAX];
+    snprintf(buf, sizeof(buf), "%s", path);
+    char *slash = strrchr(buf, '/');
+    if (!slash || slash == buf) return;
+    *slash = '\0';
+    for (char *p = buf + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            mkdir(buf, 0755);
+            *p = '/';
+        }
+    }
+    mkdir(buf, 0755);
+}
+
 static void do_upload_child(int client_fd, const char *boundary, int content_length,
                            const char *body_read, int body_read_len) {
     xlog_close();
@@ -2324,6 +2341,7 @@ static void do_upload_child(int client_fd, const char *boundary, int content_len
         send_error(client_fd, 400, "Invalid destination path");
         _exit(1);
     }
+    ensure_upload_dirs(resolved);
 
     if (rename(tmp_path, resolved) != 0) {
         remove(tmp_path);
@@ -2386,6 +2404,7 @@ static void do_upload_raw_child(int client_fd, const char *filename, int content
         send_error(client_fd, 400, "Invalid destination path");
         _exit(1);
     }
+    ensure_upload_dirs(resolved);
 
     if (rename(tmp_path, resolved) != 0) {
         remove(tmp_path);

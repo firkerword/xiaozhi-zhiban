@@ -69,6 +69,14 @@
   .field{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--muted)}
   .field input,.field select{background:rgba(5,10,18,.72);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px 12px;font-size:14px;outline:none}
   .field input:focus,.field select:focus{border-color:rgba(75,227,255,.55)}
+  .switch-field{display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(5,10,18,.72);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;color:var(--text);cursor:pointer;min-height:42px}
+  .switch{appearance:none;width:42px;height:22px;border-radius:999px;background:#26364f;border:1px solid var(--line);position:relative;cursor:pointer;transition:.15s;flex:0 0 auto;margin:0;padding:0}
+  .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#c8d6e8;transition:.15s}
+  .switch:checked{background:linear-gradient(135deg,#36b8f5,#6f7fff);border-color:transparent}
+  .switch:checked::after{left:22px;background:#fff}
+  .field .switch{padding:0;border-radius:999px}
+  .bright-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px;padding-top:16px;border-top:1px dashed rgba(143,166,196,.22)}
+  @media (max-width:620px){.bright-pair{grid-template-columns:1fr}}
   .settings-actions{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
 </style>
 </head>
@@ -104,16 +112,10 @@
         <input id="cfgHome" type="number" min="300" max="5000" step="100">
       </label>
       <label class="field">待机时钟功能
-        <select id="cfgEnabled">
-          <option value="1">开启</option>
-          <option value="0">关闭</option>
-        </select>
+        <span class="switch-field"><span>自动进入待机时钟</span><input id="cfgEnabled" class="switch" type="checkbox" checked></span>
       </label>
       <label class="field">低电量省电
-        <select id="cfgPowerSave">
-          <option value="1">开启</option>
-          <option value="0">关闭</option>
-        </select>
+        <span class="switch-field"><span>低电量时省电显示</span><input id="cfgPowerSave" class="switch" type="checkbox" checked></span>
       </label>
       <label class="field">省电电量阈值（%）
         <input id="cfgPowerPct" type="number" min="5" max="50">
@@ -122,21 +124,23 @@
         <input id="cfgPowerClock" type="number" min="2" max="45">
       </label>
     </div>
-    <div style="margin-top:18px;padding-top:16px;border-top:1px dashed rgba(143,166,196,.22)">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <span style="font-size:13px;font-weight:700">省电模式亮度</span>
-        <b id="powerBrightPct" style="color:#5ad6ff;font-size:14px">--%</b>
+    <div class="bright-pair">
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <span style="font-size:13px;font-weight:700">省电模式亮度</span>
+          <b id="powerBrightPct" style="color:#5ad6ff;font-size:14px">--%</b>
+        </div>
+        <input id="cfgPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:#5ad6ff">
+        <div class="meta" style="margin-top:6px">低电量省电时背光上限（1–100%），保存后生效</div>
       </div>
-      <input id="cfgPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:#5ad6ff">
-      <div class="meta" style="margin-top:6px">低电量省电时使用的背光亮度（1–100%，100% 为满亮度），保存时间设置后生效</div>
-    </div>
-    <div style="margin-top:18px;padding-top:16px;border-top:1px dashed rgba(143,166,196,.22)">
-      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
-        <span style="font-size:13px;font-weight:700">屏幕亮度</span>
-        <b id="brightPct" style="color:#5ad6ff;font-size:14px">--%</b>
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+          <span style="font-size:13px;font-weight:700">屏幕亮度</span>
+          <b id="brightPct" style="color:#5ad6ff;font-size:14px">--%</b>
+        </div>
+        <input id="cfgBrightness" type="range" min="1" max="100" step="1" value="44" style="width:100%;accent-color:#5ad6ff">
+        <div class="meta" style="margin-top:6px">拖动即时调整设备背光（1–100%）</div>
       </div>
-      <input id="cfgBrightness" type="range" min="1" max="100" step="1" value="44" style="width:100%;accent-color:#5ad6ff">
-      <div class="meta" style="margin-top:6px">拖动滑块即时调整设备背光（1–100%）</div>
     </div>
     <div class="settings-actions">
       <button class="btn primary" id="btnSaveCfg">保存时间设置</button>
@@ -214,8 +218,8 @@ function render(){
   if($('cfgClock')) $('cfgClock').value = state.clock_sec ?? 30;
   if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = state.voice_end_sec ?? 10;
   if($('cfgHome')) $('cfgHome').value = state.home_longpress_ms ?? 1500;
-  if($('cfgEnabled')) $('cfgEnabled').value = String(state.enabled ?? 1);
-  if($('cfgPowerSave')) $('cfgPowerSave').value = String(state.power_save ?? 1);
+  if($('cfgEnabled')) $('cfgEnabled').checked = Number(state.enabled ?? 1) !== 0;
+  if($('cfgPowerSave')) $('cfgPowerSave').checked = Number(state.power_save ?? 1) !== 0;
   if($('cfgPowerPct')) $('cfgPowerPct').value = state.power_save_pct ?? 20;
   const powerBrightRaw = Number(state.power_save_bright ?? 200);
   const powerBrightPct = Math.max(1, Math.min(100, Math.round(powerBrightRaw / 9)));
@@ -282,8 +286,8 @@ async function saveConfig(){
     clock_sec: Number($('cfgClock').value),
     voice_end_sec: Number($('cfgVoiceEnd').value),
     home_longpress_ms: Number($('cfgHome').value),
-    enabled: Number($('cfgEnabled').value),
-    power_save: Number($('cfgPowerSave').value),
+    enabled: $('cfgEnabled').checked ? 1 : 0,
+    power_save: $('cfgPowerSave').checked ? 1 : 0,
     power_save_pct: Number($('cfgPowerPct').value),
     power_save_bright: Math.max(10, Math.min(900, Math.round(Number($('cfgPowerBright').value) * 9))),
     power_save_clock_sec: Number($('cfgPowerClock').value)

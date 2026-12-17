@@ -35,6 +35,20 @@
       "sticker_packs_count": 2
     },
     {
+      "id": "eyes-emo",
+      "name": "经典 emo 表情包",
+      "version": "1.0.0",
+      "type": "sticker_pack",
+      "description": "经典 emo 表情包：18 张独立 PNG 表情（256×256），可安装到设备作为表情资源包；也可在凯伦像素眼风格包预览中查看。",
+      "manifest": "eyes-emo/manifest.json",
+      "plugin_name": "stickers-emo",
+      "style_id": "emo",
+      "files_count": 18,
+      "size": 16425,
+      "stickers_count": 18,
+      "sticker_packs_count": 1
+    },
+    {
       "id": "battery",
       "name": "电池守护",
       "version": "1.0.0",

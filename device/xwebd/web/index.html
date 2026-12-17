@@ -90,6 +90,17 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#c8d6e8;transition:.15s}
 .switch:checked{background:linear-gradient(135deg,#36b8f5,#6f7fff);border-color:transparent}
 .switch:checked::after{left:22px;background:#fff}
+.field .switch{padding:0;border-radius:999px}
+.switch-field{display:flex;align-items:center;justify-content:space-between;gap:9px;background:rgba(6,11,21,.75);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px;color:var(--txt);cursor:pointer;min-height:37px}
+.bright-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px;padding-top:14px;border-top:1px dashed rgba(143,166,196,.22)}
+@media (max-width:620px){.bright-pair{grid-template-columns:1fr}}
+.plugin-settings{display:flex;flex-direction:column;gap:6px}
+.set-row{display:flex;align-items:center;justify-content:space-between;gap:9px;font-size:12px;color:var(--dim)}
+.set-row input[type=range]{flex:1;min-width:0;accent-color:var(--accent)}
+.set-row output{min-width:38px;text-align:right;font-weight:800;color:var(--txt)}
+.set-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+.set-grid .field input{background:rgba(6,11,21,.75);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:7px 9px;font-size:12.5px;outline:none;min-width:0}
+@media (max-width:520px){.set-grid{grid-template-columns:1fr}}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(18px);opacity:0;pointer-events:none;background:#17233a;border:1px solid #2c4266;color:#e8f1ff;padding:10px 15px;border-radius:12px;font-size:13px;transition:.2s;z-index:99;box-shadow:0 12px 30px rgba(0,0,0,.45);max-width:90vw;text-align:center}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .loading{padding:26px 10px;text-align:center;color:var(--dim);font-size:13px}
@@ -158,20 +169,22 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         <label class="field">时钟显示时长（秒）<input id="clkClock" type="number" min="2" max="45"></label>
         <label class="field">语音结束回时钟（秒）<input id="clkVoiceEnd" type="number" min="1" max="120"></label>
         <label class="field">长按 HOME 唤出（毫秒）<input id="clkHome" type="number" min="300" max="5000" step="100"></label>
-        <label class="field">待机时钟功能<select id="clkEnabled"><option value="1">开启</option><option value="0">关闭</option></select></label>
-        <label class="field">低电量省电<select id="clkPowerSave"><option value="1">开启</option><option value="0">关闭</option></select></label>
+        <label class="field">待机时钟功能<span class="switch-field"><span>自动进入待机时钟</span><input id="clkEnabled" class="switch" type="checkbox" checked></span></label>
+        <label class="field">低电量省电<span class="switch-field"><span>低电量时省电显示</span><input id="clkPowerSave" class="switch" type="checkbox" checked></span></label>
         <label class="field">省电电量阈值（%）<input id="clkPowerPct" type="number" min="5" max="50"></label>
         <label class="field">省电显示时长（秒）<input id="clkPowerClock" type="number" min="2" max="45"></label>
       </div>
-      <div style="margin-top:16px;padding-top:14px;border-top:1px dashed rgba(143,166,196,.22)">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">省电模式亮度</span><b id="powerBrightPct" style="color:var(--accent);font-size:14px">--%</b></div>
-        <input id="clkPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:var(--accent)">
-        <div class="hint" style="margin-top:6px">低电量省电时使用的背光亮度（1–100%，100% 为满亮度），随「保存时间设置」写入</div>
-      </div>
-      <div style="margin-top:16px;padding-top:14px;border-top:1px dashed rgba(143,166,196,.22)">
-        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">屏幕亮度</span><b id="brightPct" style="color:var(--accent);font-size:14px">--%</b></div>
-        <input id="cfgBrightness" type="range" min="1" max="100" step="1" value="44" style="width:100%;accent-color:var(--accent)">
-        <div class="hint" style="margin-top:6px">拖动滑块即时调整设备背光（1–100%）</div>
+      <div class="bright-pair">
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">省电模式亮度</span><b id="powerBrightPct" style="color:var(--accent);font-size:14px">--%</b></div>
+          <input id="clkPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:var(--accent)">
+          <div class="hint" style="margin-top:6px">低电量省电时背光上限（1–100%），随「保存时间设置」写入</div>
+        </div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">屏幕亮度</span><b id="brightPct" style="color:var(--accent);font-size:14px">--%</b></div>
+          <input id="cfgBrightness" type="range" min="1" max="100" step="1" value="44" style="width:100%;accent-color:var(--accent)">
+          <div class="hint" style="margin-top:6px">拖动即时调整设备背光（1–100%）</div>
+        </div>
       </div>
       <div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnClockSave" type="button">保存时间设置</button></div>
     </div>
@@ -217,7 +230,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     battery:['电池守护','电池采样记录、电压/电流估算与低电关机守护'],
     demo:['框架演示','插件框架演示与崩溃隔离测试'],
     files:['文件管理','设备文件浏览、下载、上传与清理'],
-    lights:['灯控管理','屏幕背光、呼吸灯与按键背光控制'],
+    lights:['灯控管理','屏幕亮度/持久化、呼吸灯与按键背光控制（卡片内可直接调整）'],
     procs:['进程管理','设备进程清单查看与启停控制'],
     usb:['USB 模式','USB 存储模式查询与重选'],
     wakecfg:['唤醒词设置','远程读取/修改主唤醒词、自定义唤醒词与阈值'],
@@ -327,8 +340,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     sv('clkClock', d.clock_sec != null ? d.clock_sec : 30);
     sv('clkVoiceEnd', d.voice_end_sec != null ? d.voice_end_sec : 20);
     sv('clkHome', d.home_longpress_ms != null ? d.home_longpress_ms : 1600);
-    sv('clkEnabled', String(d.enabled != null ? d.enabled : 1));
-    sv('clkPowerSave', String(d.power_save != null ? d.power_save : 1));
+    var ce = $('clkEnabled'); if(ce) ce.checked = Number(d.enabled != null ? d.enabled : 1) !== 0;
+    var cp = $('clkPowerSave'); if(cp) cp.checked = Number(d.power_save != null ? d.power_save : 1) !== 0;
     sv('clkPowerPct', d.power_save_pct != null ? d.power_save_pct : 20);
     var pbRaw = Number(d.power_save_bright != null ? d.power_save_bright : 200);
     var pbPct = Math.max(1, Math.min(100, Math.round(pbRaw / 9)));
@@ -342,7 +355,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       await getJson(CLOCK + '/api/config', jsonOpts('POST', {
         idle_sec:Number($('clkIdle').value), clock_sec:Number($('clkClock').value),
         voice_end_sec:Number($('clkVoiceEnd').value), home_longpress_ms:Number($('clkHome').value),
-        enabled:Number($('clkEnabled').value), power_save:Number($('clkPowerSave').value),
+        enabled:$('clkEnabled').checked ? 1 : 0, power_save:$('clkPowerSave').checked ? 1 : 0,
         power_save_pct:Number($('clkPowerPct').value),
         power_save_bright:Math.max(10, Math.min(900, Math.round(Number($('clkPowerBright').value) * 9))),
         power_save_clock_sec:Number($('clkPowerClock').value)
@@ -410,10 +423,18 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     var instBox = $('pluginsInstalled'), repoBox = $('pluginsRepo');
     instBox.innerHTML = '<div class="loading">加载已安装插件…</div>';
     repoBox.innerHTML = '<div class="loading">加载插件仓库…</div>';
-    var installed = [], eyes = null;
+    var installed = [], eyes = null, svcs = {}, bl = {}, wake = {}, batt = {};
     try{
-      var rs = await Promise.all([getJson('/api/plugins'), getJson('/api/plugin/eyes/status').catch(function(){ return null; })]);
+      var rs = await Promise.all([
+        getJson('/api/plugins'),
+        getJson('/api/plugin/eyes/status').catch(function(){ return null; }),
+        getJson('/api/services').catch(function(){ return {}; }),
+        getJson('/api/backlight').catch(function(){ return {}; }),
+        getJson('/api/plugin/wakecfg/config').catch(function(){ return {}; }),
+        getJson('/api/plugin/battery/status').catch(function(){ return {}; })
+      ]);
       installed = rs[0].plugins || []; eyes = rs[1];
+      svcs = rs[2] || {}; bl = rs[3] || {}; wake = rs[4] || {}; batt = rs[5] || {};
     }catch(e){ instBox.innerHTML = '<div class="err">读取插件失败：' + esc(e.message) + '</div>'; return; }
     var installedMap = {}; installed.forEach(function(p){ installedMap[p.name] = p; });
     var html = '<div class="card-head"><h2>已安装插件</h2><span class="hint">xwebd 插件网关 · 共 ' + installed.length + ' 个</span></div>';
@@ -426,6 +447,37 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         if(p.name === 'eyes' && eyes){
           extra = '<div class="detail">当前风格：<b>'+esc(eyes.style || '原厂')+'</b> · 已挂载 '+esc(eyes.mounted != null ? eyes.mounted : '--')+' 个文件' + (eyes.merged ? ' · 目录合并生效' : '') + '</div>' +
             '<div class="pactions"><button class="btn sm primary" data-eyes-apply="karen" type="button">应用凯伦风格</button><button class="btn sm" data-eyes-reset="1" type="button">恢复原厂动画</button></div>';
+        }
+        if(p.name === 'lights'){
+          var blRaw = Number(bl.brightness != null ? bl.brightness : 400);
+          var blPct = Math.max(1, Math.min(100, Math.round(blRaw / 9)));
+          var persistOn = Number(bl.enable || 0) === 1;
+          var ledOn = !!(svcs.led && svcs.led.enabled);
+          var keyOn = !!(svcs.key_backlight && svcs.key_backlight.enabled === true);
+          extra = '<div class="detail plugin-settings">' +
+            '<div class="set-row"><span>屏幕亮度</span><input id="plgBlSlider" type="range" min="1" max="100" step="1" value="'+blPct+'"><output id="plgBlOut">'+blPct+'%</output></div>' +
+            '<div class="set-row"><span>持久生效</span><input id="plgBlPersist" class="switch" type="checkbox"'+(persistOn?' checked':'')+'></div>' +
+            '<div class="set-row"><span>呼吸灯</span><input id="plgLed" class="switch" type="checkbox"'+(ledOn?' checked':'')+'></div>' +
+            '<div class="set-row"><span>按键背光</span><input id="plgKeyBl" class="switch" type="checkbox"'+(keyOn?' checked':'')+'></div>' +
+            '</div>';
+        }
+        if(p.name === 'wakecfg' && wake && wake.main_word !== undefined){
+          extra += '<div class="detail plugin-settings"><div class="set-grid">' +
+            '<label class="field">主唤醒词<input id="plgWakeMain" type="text" value="'+esc(wake.main_word||'')+'"></label>' +
+            '<label class="field">主阈值<input id="plgWakeMainTh" type="text" value="'+esc(wake.main_thresh||'')+'"></label>' +
+            '<label class="field">自定义唤醒词<input id="plgWakeCustom" type="text" value="'+esc(wake.custom_words||'')+'"></label>' +
+            '<label class="field">自定义阈值<input id="plgWakeCustomTh" type="text" value="'+esc(wake.custom_thresh||'')+'"></label>' +
+            '</div><div class="actions"><button class="btn sm primary" id="plgWakeSave" type="button">保存唤醒词</button><span class="hint">重启设备后生效</span></div></div>';
+        }
+        if(p.name === 'battery' && batt && batt.voltage_uv > 0){
+          var v = (Number(batt.voltage_uv)/1000000).toFixed(2) + ' V';
+          var cur = (Math.abs(Number(batt.current_ua||0))/1000).toFixed(0) + ' mA';
+          extra += '<div class="detail plugin-settings">' +
+            '<div class="set-row"><span>电池电压</span><b>'+esc(v)+'</b></div>' +
+            '<div class="set-row"><span>电流</span><b>'+esc(cur)+'</b></div>' +
+            '<div class="set-row"><span>电量</span><b>'+esc(batt.capacity != null ? batt.capacity : '--')+'%'+(batt.charging?' · 充电中':'')+'</b></div>' +
+            (batt.est_full_mah > 0 ? '<div class="set-row"><span>估算容量</span><b>'+esc(batt.est_full_mah)+' mAh</b></div>' : '') +
+            '</div>';
         }
         return '<div class="plugin-card"><h3>'+esc(meta[0])+' <span class="pid">'+esc(p.name)+'</span> '+st+'</h3>' +
           '<div class="pmeta">'+esc(meta[1])+'</div>' +
@@ -456,6 +508,53 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       catch(e){ btnBusy(b, false, '恢复原厂动画'); toast('恢复失败：'+e.message); }
     });});
 
+    var blSl = $('plgBlSlider'), blOut = $('plgBlOut');
+    if(blSl){
+      blSl.addEventListener('input', function(){ if(blOut) blOut.textContent = blSl.value + '%'; });
+      blSl.addEventListener('change', async function(){
+        var pct = Math.max(1, Math.min(100, Number(blSl.value) || 1));
+        var val = Math.max(10, Math.min(900, Math.round(pct * 9)));
+        try{
+          var d = await getJson('/api/backlight', jsonOpts('PUT', {brightness:val}));
+          var shown = Math.max(1, Math.min(100, Math.round(Number(d.brightness != null ? d.brightness : val) / 9)));
+          blSl.value = shown; if(blOut) blOut.textContent = shown + '%';
+          toast('屏幕亮度已调整为 ' + shown + '%');
+        }catch(e){ toast('亮度调整失败：' + e.message); }
+      });
+    }
+    function onCheck(id, fn){ var el=$(id); if(el) el.addEventListener('change', fn); }
+    onCheck('plgBlPersist', async function(){
+      var el=$('plgBlPersist'), on=el.checked;
+      try{
+        var d = await getJson('/api/backlight', jsonOpts('PUT', {enable:on?1:0}));
+        if(blSl && d.brightness != null){
+          var shown = Math.max(1, Math.min(100, Math.round(Number(d.brightness) / 9)));
+          blSl.value = shown; if(blOut) blOut.textContent = shown + '%';
+        }
+        toast(on ? '已开启亮度持久化' : '已关闭亮度持久化');
+      }catch(e){ el.checked = !on; toast('设置失败：' + e.message); }
+    });
+    onCheck('plgLed', async function(){
+      var el=$('plgLed'), on=el.checked;
+      try{ await getJson('/api/services/toggle', jsonOpts('POST', {service:'led', action:on?'enable':'disable'})); toast((on?'已开启':'已关闭')+'呼吸灯'); }
+      catch(e){ el.checked = !on; toast('设置失败：' + e.message); }
+    });
+    onCheck('plgKeyBl', async function(){
+      var el=$('plgKeyBl'), on=el.checked;
+      try{ await getJson('/api/services/toggle', jsonOpts('POST', {service:'key_backlight', action:on?'enable':'disable'})); toast((on?'已开启':'已关闭')+'按键背光'); }
+      catch(e){ el.checked = !on; toast('设置失败：' + e.message); }
+    });
+    bind('plgWakeSave', async function(){
+      var b=$('plgWakeSave'); btnBusy(b, true, '保存中…');
+      try{
+        await getJson('/api/plugin/wakecfg/config', jsonOpts('POST', {
+          main_word:($('plgWakeMain').value||'').trim(), main_thresh:($('plgWakeMainTh').value||'').trim(),
+          custom_words:($('plgWakeCustom').value||'').trim(), custom_thresh:($('plgWakeCustomTh').value||'').trim()
+        }));
+        btnBusy(b, false, '保存唤醒词'); toast('唤醒词已保存，重启设备后生效');
+      }catch(e){ btnBusy(b, false, '保存唤醒词'); toast('保存失败：' + e.message); }
+    });
+
     try{
       var bust = '?ts=' + Date.now();
       var idx = await getJson(REPO + 'index.json' + bust);
@@ -466,12 +565,13 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       }));
       state.repo = {plugins:plugins, manifests:manifests};
       var rhtml = '<div class="card-head"><h2>插件仓库 · 可安装</h2><div class="actions"><span class="hint">'+esc(idx.repo || 'firkerword/xiaozhi-zhiban')+' · '+esc(idx.updated || '')+'</span><button class="btn sm" id="repoReload" type="button">刷新插件源</button></div></div>' +
-        '<div class="banner info">插件仓库直连 GitHub raw：支持 xwplug 与表情包风格包在线安装/更新，36 张表情包（2 组）可展开预览。</div>';
+        '<div class="banner info">插件仓库直连 GitHub raw：支持 xwplug、表情包风格包与独立表情包资源包在线安装/更新；凯伦像素眼 + 经典 emo 表情包（共 36 张，2 组）可展开预览或单独安装 emo 表情包。</div>';
       rhtml += '<div class="plugin-grid">' + plugins.map(function(p){
         var mf = manifests[p.id] || {};
         var inst = !!installedMap[p.plugin_name || p.id];
-        var tags = ['v' + (p.version || '--'), p.type === 'eyes_style' ? '表情包风格包' : 'xwplug 插件'];
-        if(p.files_count) tags.push(p.files_count + ' 个动画');
+        var typeLabel = p.type === 'eyes_style' ? '表情包风格包' : (p.type === 'sticker_pack' ? '表情包资源包' : 'xwplug 插件');
+        var tags = ['v' + (p.version || '--'), typeLabel];
+        if(p.files_count) tags.push(p.files_count + (p.type === 'sticker_pack' ? ' 张表情' : ' 个动画'));
         if(p.stickers_count) tags.push(p.stickers_count + ' 张表情包');
         if(p.sticker_packs_count) tags.push(p.sticker_packs_count + ' 组表情包');
         if(p.size) tags.push(fmtSize(p.size));
@@ -481,16 +581,17 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         packs.forEach(function(pack){
           var list = pack.stickers || []; if(!list.length) return;
           sh += '<details class="detail"><summary style="cursor:pointer;font-weight:700;color:var(--accent)">' + esc(pack.name || '表情包') + ' · ' + list.length + ' 张预览</summary><div class="stickers">' +
-            list.map(function(s){
-              var fn = String(s.path || '').split('/').pop(); var label = fn.replace(/\.[^.]+$/, '');
-              var url = REPO + p.id + '/' + s.path;
+            list.map(function(st){
+              var fn = String(st.path || '').split('/').pop(); var label = fn.replace(/\.[^.]+$/, '');
+              var url = REPO + p.id + '/' + st.path;
               return '<div class="sticker"><img loading="lazy" alt="'+esc(label)+'" src="'+url+'"><span>'+esc(label)+'</span></div>';
             }).join('') + '</div></details>';
         });
+        var btnLabel = p.type === 'sticker_pack' ? '安装表情包' : (inst ? '更新 / 重新安装' : '安装到设备');
         return '<div class="plugin-card"><h3>'+esc(p.name || p.id)+' '+(inst?pill('已安装','ok'):pill('未安装','muted'))+'</h3>' +
           '<div class="tags">'+tags.map(function(t){return '<span class="pill muted">'+esc(t)+'</span>';}).join('')+'</div>' +
           '<div class="pmeta">'+esc(p.description || mf.description || '')+'</div>' + sh +
-          '<div class="pactions"><button class="btn sm primary" data-repo-install="'+esc(p.id)+'" type="button">'+(inst?'更新 / 重新安装':'安装到设备')+'</button></div></div>';
+          '<div class="pactions"><button class="btn sm primary" data-repo-install="'+esc(p.id)+'" type="button">'+btnLabel+'</button></div></div>';
       }).join('') + '</div>';
       repoBox.innerHTML = rhtml;
       bind('repoReload', function(){ state.repo = null; loadPlugins(); });
@@ -528,6 +629,24 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         await uploadRaw(styleRoot + '/files.list', listText, 'text/plain; charset=utf-8');
         await getJson('/api/plugin/eyes/apply', jsonOpts('POST', {style:styleId}));
         toast('安装完成：' + (p.name || id) + '（' + (uploaded+1) + ' 个文件，已应用 ' + styleId + '）');
+      }else if(p.type === 'sticker_pack'){
+        var rootDir = mf.install_root || ('stickers/' + (mf.style_id || id));
+        var sfiles = mf.files || [];
+        if(!sfiles.length && Array.isArray(mf.sticker_packs)){
+          mf.sticker_packs.forEach(function(pk){ (pk.stickers||[]).forEach(function(st){ var fn=String(st.path||'').split('/').pop(); sfiles.push({path:st.path, target:fn}); }); });
+        }
+        var upCount = 0;
+        for(var j=0;j<sfiles.length;j++){
+          var sf = sfiles[j]; var starget = sf.target || String(sf.path||'').split('/').pop();
+          btn.textContent = '上传 ' + (j+1) + '/' + sfiles.length;
+          var resp3 = await fetch(REPO + id + '/' + sf.path + bust, {cache:'no-store'});
+          if(!resp3.ok) throw new Error(starget + ' 下载失败 HTTP ' + resp3.status);
+          await uploadRaw(rootDir + '/' + starget, await resp3.arrayBuffer());
+          upCount++;
+        }
+        var slist = sfiles.map(function(f){ return f.target || String(f.path||'').split('/').pop(); }).join('\n') + '\n';
+        await uploadRaw(rootDir + '/files.list', slist, 'text/plain; charset=utf-8');
+        toast('安装完成：' + (p.name || id) + '（' + upCount + ' 张表情包）');
       }else{
         var resp2 = await fetch(REPO + p.file + bust, {cache:'no-store'});
         if(!resp2.ok) throw new Error('插件下载失败 HTTP ' + resp2.status);
@@ -580,7 +699,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
               '<label class="field">监听模式<select id="asstMode"><option value="autostop"'+(cfg.listening_mode==='realtime'?'':' selected')+'>AutoStop 一问一答</option><option value="realtime"'+(cfg.listening_mode==='realtime'?' selected':'')+'>Realtime 实时打断</option></select></label>' +
               '<label class="field">AEC 回声消除<select id="asstAec"><option value="local"'+(cfg.aec_mode==='cloud'?'':' selected')+'>本地 AEC</option><option value="cloud"'+(cfg.aec_mode==='cloud'?' selected':'')+'>云端 AEC</option></select></label>' +
               '<label class="field">Sair 日志级别<select id="asstLog">'+['DEBUG','INFO','WARN','ERROR'].map(function(lv){return '<option value="'+lv+'"'+((cfg.log_level||'INFO')===lv?' selected':'')+'>'+lv+'</option>';}).join('')+'</select></label>' +
-              '<label class="field">开机推送<select id="asstBootPush"><option value="0"'+(!cfg.boot_push_disable?' selected':'')+'>开启</option><option value="1"'+(cfg.boot_push_disable?' selected':'')+'>禁用</option></select></label>' +
+              '<label class="field">开机推送<span class="switch-field"><span>启用开机推送</span><input id="asstBootPush" class="switch" type="checkbox"'+(!cfg.boot_push_disable?' checked':'')+'></span></label>' +
               '<label class="field">监听超时（秒）<input id="asstListen" type="number" min="5" max="120" value="'+esc(Math.round((cfg.listen_timeout||30000)/1000))+'"></label>' +
               '<label class="field">会话超时（秒）<input id="asstSession" type="number" min="30" max="1800" value="'+esc(Math.round((cfg.session_timeout||300000)/1000))+'"></label>' +
               '<label class="field">唤醒冷却（秒）<input id="asstCooldown" type="number" min="1" max="30" value="'+esc(Math.round((cfg.wakeup_cooldown||3000)/1000))+'"></label>' +
@@ -589,7 +708,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
               '<label class="field">DNS 缓存（分钟）<input id="asstDns" type="number" min="0" max="1440" value="'+esc(cfg.dns_cache_ttl_min != null ? cfg.dns_cache_ttl_min : 30)+'"></label>' +
               '<label class="field">自定义 WS 地址<input id="asstCustomWs" type="text" value="'+esc(svcs.custom_ws_url || '')+'" placeholder="'+(cfg.ws_url ? '留空使用官方默认：'+esc(cfg.ws_url) : '留空恢复官方默认')+'"></label>' +
               '<label class="field">MCP 接入点（留空保持）<input id="asstMcp" type="password" value="" placeholder="'+(mcpSet?'已配置，留空保持不变':'未配置，可粘贴新的 MCP 地址')+'" autocomplete="new-password"></label>' +
-              '<label class="field">音频预缓存<select id="asstPrecache"><option value="1"'+(precacheOn?' selected':'')+'>开启</option><option value="0"'+(!precacheOn?' selected':'')+'>关闭</option></select></label>' +
+              '<label class="field">音频预缓存<span class="switch-field"><span>开启语音预缓存</span><input id="asstPrecache" class="switch" type="checkbox"'+(precacheOn?' checked':'')+'></span></label>' +
             '</div>' +
             '<div class="field" style="margin-top:12px">音量<div class="range"><input id="asstVol" type="range" min="0" max="40" step="2" value="'+esc(vol)+'"><output id="asstVolOut">'+esc(vol)+'</output></div></div>' +
             '<div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnAsstSave" type="button">保存助手设置</button></div>' +
@@ -597,10 +716,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         '</div>' +
         '<div class="card"><div class="card-head"><h2>每日使用时长限制</h2><span class="hint">'+esc(limitStat)+'</span></div>' +
           '<div class="form-grid">' +
-            '<label class="field">启用限制<select id="ulEnable"><option value="0"'+(!ul.enable?' selected':'')+'>关闭</option><option value="1"'+(ul.enable?' selected':'')+'>开启</option></select></label>' +
+            '<label class="field">启用限制<span class="switch-field"><span>启用每日时长限制</span><input id="ulEnable" class="switch" type="checkbox"'+(ul.enable?' checked':'')+'></span></label>' +
             '<label class="field">每日上限（分钟）<input id="ulMinutes" type="number" min="1" max="1440" value="'+esc(ul.minutes||60)+'"></label>' +
-            '<label class="field">允许延迟工具<select id="ulDelay"><option value="0"'+(!ul.delay_tool?' selected':'')+'>关闭</option><option value="1"'+(ul.delay_tool?' selected':'')+'>开启</option></select></label>' +
-            '<label class="field">定时时段生效<select id="ulSched"><option value="0"'+(!sched.enable?' selected':'')+'>关闭</option><option value="1"'+(sched.enable?' selected':'')+'>开启</option></select></label>' +
+            '<label class="field">允许延迟工具<span class="switch-field"><span>允许延迟工具</span><input id="ulDelay" class="switch" type="checkbox"'+(ul.delay_tool?' checked':'')+'></span></label>' +
+            '<label class="field">定时时段生效<span class="switch-field"><span>仅在时段内限制</span><input id="ulSched" class="switch" type="checkbox"'+(sched.enable?' checked':'')+'></span></label>' +
           '</div>' +
           '<div class="field" style="margin-top:12px">生效星期<div style="padding-top:4px">'+dayHtml+'</div></div>' +
           '<label class="field" style="margin-top:12px">生效时间段（逗号分隔，如 1600-2000,2100-2200）<input id="ulSpans" type="text" value="'+esc(sched.spans||'')+'" placeholder="1600-2000,2100-2200"></label>' +
@@ -625,7 +744,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         try{
           var payload = {
             listening_mode:$('asstMode').value, aec_mode:$('asstAec').value, log_level:$('asstLog').value,
-            boot_push_disable:Number($('asstBootPush').value), volume:Number($('asstVol').value),
+            boot_push_disable:$('asstBootPush').checked ? 0 : 1, volume:Number($('asstVol').value),
             listen_timeout:Number($('asstListen').value)*1000, session_timeout:Number($('asstSession').value)*1000,
             wakeup_cooldown:Number($('asstCooldown').value)*1000, ws_ping_interval:Number($('asstPing').value)*1000,
             screen_off_idle_sec:Number($('asstScreenOff').value), dns_cache_ttl_min:Number($('asstDns').value),
@@ -633,7 +752,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
           };
           var mcpVal = ($('asstMcp').value||'').trim(); if(mcpVal) payload.mcp_endpoint = mcpVal;
           await getJson('/api/assistant/config', jsonOpts('PUT', payload));
-          var wantPre = $('asstPrecache').value === '1';
+          var wantPre = $('asstPrecache').checked;
           if(wantPre !== precacheOn) await getJson('/api/services/toggle', jsonOpts('POST', {service:'audio_precache', action: wantPre?'enable':'disable'}));
           btnBusy(btn, false, '保存助手设置');
           toast('助手设置已保存'); loadAssistant();
@@ -643,11 +762,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         var btn = $('btnUlSave'); btnBusy(btn, true, '保存中…');
         var mask = 0; box.querySelectorAll('.asst-day').forEach(function(cb){ if(cb.checked) mask |= Number(cb.value); });
         var spans = ($('ulSpans').value||'').trim().replace(/\s+/g,'');
-        var spansField = [$('ulSched').value, mask].concat(spans ? spans.split(',') : []).join(',');
+        var spansField = [$('ulSched').checked ? 1 : 0, mask].concat(spans ? spans.split(',') : []).join(',');
         try{
           await getJson('/api/assistant/config', jsonOpts('PUT', {
-            use_limit_enable:Number($('ulEnable').value), use_limit_minutes:Number($('ulMinutes').value),
-            use_limit_delay_tool:Number($('ulDelay').value), use_limit_spans:spansField
+            use_limit_enable:$('ulEnable').checked ? 1 : 0, use_limit_minutes:Number($('ulMinutes').value),
+            use_limit_delay_tool:$('ulDelay').checked ? 1 : 0, use_limit_spans:spansField
           }));
           btnBusy(btn, false, '保存时长限制');
           toast('每日使用时长限制已保存'); loadAssistant();

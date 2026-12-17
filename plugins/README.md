@@ -26,6 +26,10 @@ plugins/
 - `chat/`：家庭聊天设备端 UI / 桥接
 - `eyes-neon/`、`eyes-neko/` 等眼睛风格
 
+## 表情包资源包
+
+- `eyes-emo/`：独立「经典 emo 表情包」资源包（18 张 PNG），`type=sticker_pack`，可单独安装到设备 `/var/upgrade/stickers/emo/`；`eyes-karen/` 仍保留两组共 36 张预览。
+
 ## 内置插件（可重新安装）
 
 以下内置插件已随插件仓库 `index.json` 发布，设备上被删除或卸载后可在控制台「插件」页或 `:8080` 插件仓库中一键装回：
