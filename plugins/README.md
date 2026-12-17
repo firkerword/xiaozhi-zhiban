@@ -97,7 +97,7 @@ curl http://<设备IP>:8080/api/plugin/eyes/status
 - 重启后 `xwplug-eyes` 会按 `/var/upgrade/xwplug_eyes.conf` 自动恢复，失败不影响原厂动画；`reset` 会把已覆盖文件恢复为原厂符号链接/移除补充文件。
 - 对话表情：`sair` 4.2.8 将 LLM `emotion` 映射为中文 `sentiment` 通过 `0x23A` 广播，wiki 播放 `sentiment/*.swf`，因此对话中表情会随情绪变化。
 - 凯伦像素眼：去掉所有嘴巴，仅保留 9x10 像素眼（PX=14，单眼 158×176，左右对称居中），18 种情绪像素化重绘。
-- OLED 表情包：完整移植 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 的 128×64 SH1106 EyeDrawer 与 18 种 FaceExpression（Normal / Angry / Glee / Happy / Sad / Worried / Focused / Annoyed / Surprised / Skeptic / Frustrated / Unimpressed / Sleepy / Suspicious / Squint / Furious / Scared / Awe），黑底纯白圆角几何眼，按每像素 6×6 放大到 800×480，并用水平行程矩形生成 SWF。
+- OLED 表情包：完整移植 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 的 128×64 SH1106 EyeDrawer 与 18 种 FaceExpression（Normal / Angry / Glee / Happy / Sad / Worried / Focused / Annoyed / Surprised / Skeptic / Frustrated / Unimpressed / Sleepy / Suspicious / Squint / Furious / Scared / Awe），黑底纯白圆角几何眼；用单多边形矢量 SWF 形状绘制（每个文件仅 2 个 DefineShape，无锯齿），通过 PlaceObject 矩阵动画实现呼吸、眨眼及默认表情的视线移动，播放轻量不卡顿。
 - `plugins/eyes-karen/stickers/` 与 `stickers-oled/` 各提供 18 张 PNG 预览。
 
 ## 编译 wakecfg 插件
