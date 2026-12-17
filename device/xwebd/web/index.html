@@ -461,16 +461,25 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   /* ---------- 插件 ---------- */
   function latin1Header(s){ return unescape(encodeURIComponent(String(s))); }
   async function uploadRaw(relName, body, ctype){
-    var r = await fetch('/api/upload', {method:'POST', headers:{'Content-Type':ctype||'application/octet-stream','X-Filename':latin1Header(relName)}, body:body});
-    var t = await r.text(); var j={}; try{ j = t ? JSON.parse(t) : {}; }catch(e){ j={error:t}; }
-    if(!r.ok || j.error) throw new Error(j.error || ('上传失败 HTTP ' + r.status));
-    return j;
+    var lastErr = null;
+    for(var attempt = 0; attempt < 3; attempt++){
+      var r = await fetch('/api/upload', {method:'POST', headers:{'Content-Type':ctype||'application/octet-stream','X-Filename':latin1Header(relName)}, body:body});
+      var t = await r.text(); var j={}; try{ j = t ? JSON.parse(t) : {}; }catch(e){ j={error:t}; }
+      if(r.ok && !j.error) return j;
+      lastErr = new Error(j.error || ('上传失败 HTTP ' + r.status));
+      if(attempt < 2 && /upload in progress/i.test(lastErr.message)){
+        await new Promise(function(res){ setTimeout(res, 350); });
+        continue;
+      }
+      break;
+    }
+    throw lastErr || new Error('上传失败');
   }
   async function loadPlugins(){
     var instBox = $('pluginsInstalled'), repoBox = $('pluginsRepo');
     instBox.innerHTML = '<div class="loading">加载已安装插件…</div>';
     repoBox.innerHTML = '<div class="loading">加载插件仓库…</div>';
-    var installed = [], eyes = null, svcs = {}, bl = {}, wake = {}, batt = {}, bcfg = {};
+    var installed = [], eyes = null, svcs = {}, bl = {}, wake = {}, batt = {}, bcfg = {}, emoFiles = [];
     try{
       var rs = await Promise.all([
         getJson('/api/plugins'),
@@ -479,10 +488,12 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         getJson('/api/backlight').catch(function(){ return {}; }),
         getJson('/api/plugin/wakecfg/config').catch(function(){ return {}; }),
         getJson('/api/plugin/battery/status').catch(function(){ return {}; }),
-        getJson('/api/plugin/battery/config').catch(function(){ return {}; })
+        getJson('/api/plugin/battery/config').catch(function(){ return {}; }),
+        getJson('/api/files?path=/var/upgrade/stickers/emo').catch(function(){ return {files:[]}; })
       ]);
       installed = rs[0].plugins || []; eyes = rs[1];
       svcs = rs[2] || {}; bl = rs[3] || {}; wake = rs[4] || {}; batt = rs[5] || {}; bcfg = rs[6] || {};
+      emoFiles = (rs[7] && rs[7].files) ? rs[7].files : [];
     }catch(e){ instBox.innerHTML = '<div class="err">读取插件失败：' + esc(e.message) + '</div>'; return; }
     var installedMap = {}; installed.forEach(function(p){ installedMap[p.name] = p; });
     var html = '<div class="card-head"><h2>已安装插件</h2><span class="hint">xwebd 插件网关 · 共 ' + installed.length + ' 个</span></div>';
@@ -657,9 +668,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       state.repo = {plugins:plugins, manifests:manifests};
       var rhtml = '<div class="card-head"><h2>插件仓库 · 可安装</h2><div class="actions"><span class="hint">'+esc(idx.repo || 'firkerword/xiaozhi-zhiban')+' · '+esc(idx.updated || '')+'</span><button class="btn sm" id="repoReload" type="button">刷新插件源</button></div></div>' +
         '<div class="banner info">插件仓库直连 GitHub raw：支持 xwplug、表情包风格包与独立表情包资源包在线安装/更新；凯伦像素眼 + 经典 emo 表情包（共 36 张，2 组）可展开预览或单独安装 emo 表情包。</div>';
+      var emoInstalled = emoFiles.some(function(f){ return f && f.name === 'files.list'; }) && emoFiles.length >= 19;
       rhtml += '<div class="plugin-grid">' + plugins.map(function(p){
         var mf = manifests[p.id] || {};
-        var inst = !!installedMap[p.plugin_name || p.id];
+        var inst = p.type === 'sticker_pack' ? emoInstalled : !!installedMap[p.plugin_name || p.id];
         var typeLabel = p.type === 'eyes_style' ? '表情包风格包' : (p.type === 'sticker_pack' ? '表情包资源包' : 'xwplug 插件');
         var tags = ['v' + (p.version || '--'), typeLabel];
         if(p.files_count) tags.push(p.files_count + (p.type === 'sticker_pack' ? ' 张表情' : ' 个动画'));
@@ -678,7 +690,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
               return '<div class="sticker"><img loading="lazy" alt="'+esc(label)+'" src="'+url+'"><span>'+esc(label)+'</span></div>';
             }).join('') + '</div></details>';
         });
-        var btnLabel = p.type === 'sticker_pack' ? '安装表情包' : (inst ? '更新 / 重新安装' : '安装到设备');
+        var btnLabel = p.type === 'sticker_pack' ? (inst ? '重新安装表情包' : '安装表情包') : (inst ? '更新 / 重新安装' : '安装到设备');
         return '<div class="plugin-card"><h3>'+esc(p.name || p.id)+' '+(inst?pill('已安装','ok'):pill('未安装','muted'))+'</h3>' +
           '<div class="tags">'+tags.map(function(t){return '<span class="pill muted">'+esc(t)+'</span>';}).join('')+'</div>' +
           '<div class="pmeta">'+esc(p.description || mf.description || '')+'</div>' + sh +
