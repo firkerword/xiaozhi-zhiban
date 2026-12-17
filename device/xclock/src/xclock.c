@@ -14,6 +14,7 @@
 #include <string.h>
 #include <strings.h>
 #include <stdint.h>
+#include <math.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <errno.h>
@@ -3019,36 +3020,96 @@ static int ui_pt_in(int x, int y, int rx, int ry, int rw, int rh)
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
 
-#define SET_ROW_Y0 58
+#define SET_ROW_X 28
+#define SET_ROW_Y0 70
+#define SET_ROW_W 744
 #define SET_ROW_H 40
-#define SET_ROW_STEP 44
+#define SET_ROW_STEP 45
+
+static void ui_fill_round_rect(int x, int y, int w, int h, int r, uint16_t c)
+{
+    if (w <= 0 || h <= 0) return;
+    if (r < 0) r = 0;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    for (int yy = 0; yy < h; yy++) {
+        int inset = 0;
+        if (yy < r) {
+            int dy = r - yy - 1;
+            inset = r - (int)(sqrtf((float)(r * r - dy * dy)) + 0.5f);
+        } else if (yy >= h - r) {
+            int dy = yy - (h - r);
+            inset = r - (int)(sqrtf((float)(r * r - dy * dy)) + 0.5f);
+        }
+        if (inset < 0) inset = 0;
+        ui_fill_rect(x + inset, y + yy, w - inset * 2, 1, c);
+    }
+}
+
+static void ui_round_panel(int x, int y, int w, int h, int r, uint16_t fill, uint16_t border)
+{
+    ui_fill_round_rect(x, y, w, h, r, border);
+    ui_fill_round_rect(x + 2, y + 2, w - 4, h - 4, r > 2 ? r - 2 : 1, fill);
+}
+
+static void ui_fill_circle(int cx, int cy, int r, uint16_t c)
+{
+    for (int dy = -r; dy <= r; dy++) {
+        int dx = (int)(sqrtf((float)(r * r - dy * dy)) + 0.5f);
+        ui_fill_rect(cx - dx, cy + dy, dx * 2 + 1, 1, c);
+    }
+}
 
 static void render_settings_page(void)
 {
     if (!g_page) return;
-    uint16_t c_bg = RGB565(6, 10, 20);
-    uint16_t c_row = RGB565(16, 26, 44);
-    uint16_t c_line = RGB565(38, 58, 88);
-    uint16_t c_txt = RGB565(232, 242, 255);
-    uint16_t c_dim = RGB565(150, 175, 205);
-    uint16_t c_accent = RGB565(80, 200, 255);
-    uint16_t c_btn = RGB565(28, 66, 112);
-    uint16_t c_btn_line = RGB565(80, 150, 220);
+    uint16_t c_bg = RGB565(8, 13, 24);
+    uint16_t c_bg2 = RGB565(13, 22, 39);
+    uint16_t c_card = RGB565(21, 32, 51);
+    uint16_t c_card_sel = RGB565(30, 47, 74);
+    uint16_t c_line = RGB565(43, 61, 90);
+    uint16_t c_txt = RGB565(238, 246, 255);
+    uint16_t c_dim = RGB565(145, 166, 196);
+    uint16_t c_val = RGB565(205, 220, 240);
+    uint16_t c_accent = RGB565(90, 214, 255);
+    uint16_t c_mint = RGB565(74, 230, 180);
+    uint16_t c_btn = RGB565(37, 58, 88);
+    uint16_t c_btn_line = RGB565(72, 104, 148);
+    uint16_t c_plus = RGB565(36, 84, 124);
+    uint16_t c_plus_line = RGB565(96, 170, 220);
+    uint16_t c_on = RGB565(52, 199, 155);
+    uint16_t c_off = RGB565(64, 78, 102);
 
     ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
-    ui_fill_rect(0, 0, LS_W, 4, c_accent);
-    ui_draw_text(28, 12, "时钟设置", 30, c_accent);
-    ui_draw_text(226, 22, "触摸点按 / HOME 切换 / 音量± 调整 / BACK 保存返回", 16, c_dim);
+    ui_fill_rect(0, 0, LS_W, 96, c_bg2);
+    ui_fill_rect(0, 95, LS_W, 1, c_line);
+
+    /* 小钟表图标 */
+    ui_fill_circle(46, 40, 15, RGB565(26, 48, 78));
+    ui_fill_circle(46, 40, 12, c_bg2);
+    ui_fill_rect(45, 31, 2, 10, c_accent);
+    ui_fill_rect(46, 39, 8, 2, c_accent);
+
+    ui_draw_text(76, 16, "时钟设置", 28, c_txt);
+    ui_draw_text(76, 51, "点击 +/- 调整 · 点其他区域默认加 / 切换 · BACK 保存返回", 15, c_dim);
+
+    ui_round_panel(636, 22, 136, 36, 12, RGB565(20, 42, 68), c_line);
+    ui_draw_text_centered(704, 31, "待机时钟", 16, c_accent);
 
     static const char *labels[7] = {
-        "时钟风格", "无操作进入时钟", "时钟显示时长", "语音结束回时钟", "长按 HOME 唤出", "待机时钟功能", "低电量省电"
+        "时钟风格", "无操作进入时钟", "时钟显示时长", "语音结束回时钟", "长按 HOME 唤出", "待机时钟开关", "低电量省电"
     };
     char val[64];
+
     for (int i = 0; i < 7; i++) {
         int y = SET_ROW_Y0 + i * SET_ROW_STEP;
-        ui_fill_rect(20, y, 760, SET_ROW_H, c_row);
-        ui_frame_rect(20, y, 760, SET_ROW_H, i == g_settings_sel ? c_accent : c_line);
-        ui_draw_text(40, y + 9, labels[i], 20, c_dim);
+        int sel = (i == g_settings_sel);
+        ui_round_panel(SET_ROW_X, y, SET_ROW_W, SET_ROW_H, 11,
+                       sel ? c_card_sel : c_card, sel ? c_accent : c_line);
+        if (sel)
+            ui_fill_round_rect(SET_ROW_X + 3, y + 8, 5, SET_ROW_H - 16, 2, c_accent);
+
+        ui_draw_text(54, y + 9, labels[i], 19, sel ? c_txt : c_dim);
 
         if (i == 0) {
             snprintf(val, sizeof(val), "%s", g_themes[g_set_cfg.style].name);
@@ -3065,29 +3126,42 @@ static void render_settings_page(void)
         } else {
             snprintf(val, sizeof(val), "%s", g_set_cfg.power_save ? "开启" : "关闭");
         }
-        ui_draw_text_centered(390, y + 9, val, 20, c_txt);
+        ui_draw_text_centered(404, y + 9, val, 19, sel ? c_txt : c_val);
 
         if (i == 5 || i == 6) {
-            ui_fill_rect(520, y + 4, 112, 32, c_btn);
-            ui_frame_rect(520, y + 4, 112, 32, c_btn_line);
-            ui_draw_text_centered(576, y + 10, "切换", 18, c_txt);
+            int on = (i == 5) ? g_set_cfg.enabled : g_set_cfg.power_save;
+            ui_fill_round_rect(572, y + 8, 62, 24, 12, on ? c_on : c_off);
+            int knob_x = on ? (572 + 62 - 12) : (572 + 12);
+            ui_fill_circle(knob_x, y + 20, 9, c_txt);
+            ui_draw_text(648, y + 10, on ? "开" : "关", 17, on ? c_mint : c_dim);
         } else {
-            ui_fill_rect(510, y + 4, 46, 32, c_btn);
-            ui_frame_rect(510, y + 4, 46, 32, c_btn_line);
-            ui_fill_rect(570, y + 4, 46, 32, c_btn);
-            ui_frame_rect(570, y + 4, 46, 32, c_btn_line);
-            ui_draw_text_centered(533, y + 10, i == 0 ? "<" : "-", 20, c_txt);
-            ui_draw_text_centered(593, y + 10, i == 0 ? ">" : "+", 20, c_txt);
+            /* 左侧减号按钮、右侧加号按钮；点击行内其他任何位置默认加 */
+            ui_round_panel(530, y + 4, 48, 32, 9, c_btn, c_btn_line);
+            ui_draw_text_centered(554, y + 8, "-", 23, c_txt);
+            ui_round_panel(590, y + 4, 48, 32, 9, c_plus, c_plus_line);
+            ui_draw_text_centered(614, y + 8, "+", 23, c_txt);
         }
     }
 
     /* 底部按钮 */
-    ui_fill_rect(430, 398, 150, 48, RGB565(45, 55, 75));
-    ui_frame_rect(430, 398, 150, 48, g_settings_sel == 7 ? c_accent : RGB565(90, 105, 130));
-    ui_draw_text_centered(505, 410, "取消", 22, c_txt);
-    ui_fill_rect(596, 398, 180, 48, RGB565(24, 110, 180));
-    ui_frame_rect(596, 398, 180, 48, g_settings_sel == 8 ? RGB565(255, 210, 120) : c_accent);
-    ui_draw_text_centered(686, 410, "保存并返回", 22, c_txt);
+    int by = 400;
+    if (g_settings_sel == 7) {
+        ui_fill_round_rect(432, by, 150, 46, 12, c_accent);
+        ui_fill_round_rect(434, by + 2, 146, 42, 10, RGB565(35, 45, 62));
+    } else {
+        ui_round_panel(432, by, 150, 46, 12, RGB565(35, 45, 62), c_line);
+    }
+    ui_draw_text_centered(507, by + 10, "取消", 21, c_txt);
+
+    if (g_settings_sel == 8) {
+        ui_fill_round_rect(596, by, 180, 46, 12, RGB565(255, 214, 130));
+        ui_fill_round_rect(598, by + 2, 176, 42, 10, RGB565(26, 112, 190));
+    } else {
+        ui_fill_round_rect(596, by, 180, 46, 12, RGB565(26, 112, 190));
+    }
+    ui_draw_text_centered(686, by + 10, "保存并返回", 21, c_txt);
+
+    ui_draw_text(34, 415, "HOME 下一项", 14, RGB565(104, 124, 152));
 }
 
 static void render_settings_ui(void)
@@ -3120,7 +3194,7 @@ static void settings_finish(int save)
                                       1, g_themes[style_i].id,
                                       1, g_set_cfg.power_save, g_set_cfg.power_save_pct,
                                       g_set_cfg.power_save_bright, g_set_cfg.power_save_clock_sec,
-                                     0, NULL);
+                                      0, NULL);
         log_msg("settings saved rc=%d: ENABLE=%d IDLE=%d CLOCK=%d VOICE=%d HOME=%d STYLE=%s",
                 rc, g_set_cfg.enabled, g_set_cfg.idle_sec, g_set_cfg.clock_sec,
                 g_set_cfg.voice_end_sec, g_set_cfg.home_longpress_ms, g_themes[style_i].id);
@@ -3166,26 +3240,30 @@ static void settings_adjust(int i, int dir)
 static void settings_handle_tap(int x, int y)
 {
     g_settings_last_touch_ms = mono_ms();
-    if (y >= 372) {
-        if (x < 590) settings_finish(0);
+
+    /* 底部取消/保存区域 */
+    if (y >= 392) {
+        if (x < 588) settings_finish(0);
         else settings_finish(1);
         return;
     }
-    int row = -1, best = 999;
-    for (int i = 0; i < 7; i++) {
-        int cy = SET_ROW_Y0 + i * SET_ROW_STEP + SET_ROW_H / 2;
-        int d = y - cy;
-        if (d < 0) d = -d;
-        if (d < best) { best = d; row = i; }
-    }
-    if (row < 0 || best > 24 || x < 10 || x >= 790)
-        return;
+
+    /* 7 行设置项：行内任意区域都可点击 */
+    if (y < SET_ROW_Y0 || y >= SET_ROW_Y0 + SET_ROW_STEP * 7) return;
+    if (x < 8 || x >= LS_W - 8) return;
+    int row = (y - SET_ROW_Y0) / SET_ROW_STEP;
+    if (row < 0 || row > 6) return;
     g_settings_sel = row;
+
     if (row >= 5) {
+        /* 开关项：点击行内任何位置都切换 */
         settings_adjust(row, 1);
     } else {
+        /* 仅点击明确的减号按钮才减小，其余区域（含加号、数值、标签）默认加 */
         int dir = 1;
-        if (x >= 500 && x < 565) dir = -1;
+        int ry = SET_ROW_Y0 + row * SET_ROW_STEP;
+        if (ui_pt_in(x, y, 530, ry + 4, 48, 32))
+            dir = -1;
         settings_adjust(row, dir);
     }
     render_settings_ui();
@@ -4382,16 +4460,14 @@ static int json_append(char *buf, size_t cap, int pos, const char *fmt, ...)
 static void web_api_styles(int fd)
 {
     char out[4096];
-    char chat_esc[384];
-    json_escape_basic(g_cfg.chat_url, chat_esc, sizeof(chat_esc));
     int pos = 0;
     pos = json_append(out, sizeof(out), pos,
                       "{\"ok\":true,\"current\":\"%s\",\"enabled\":%d,\"idle_sec\":%d,"
                       "\"clock_sec\":%d,\"voice_end_sec\":%d,\"home_longpress_ms\":%d,"
-                      "\"utc_offset\":%d,\"chat_url\":\"%s\",\"styles\":[",
+                      "\"utc_offset\":%d,\"styles\":[",
                       g_themes[g_cfg.style].id, g_cfg.enabled, g_cfg.idle_sec,
                       g_cfg.clock_sec, g_cfg.voice_end_sec, g_cfg.home_longpress_ms,
-                      g_cfg.utc_offset, chat_esc);
+                      g_cfg.utc_offset);
     for (int i = 0; i < STYLE_COUNT; i++) {
         char name[128], desc[256];
         json_escape_basic(g_themes[i].name, name, sizeof(name));
@@ -4580,18 +4656,15 @@ static void web_api_config(int fd, const char *body)
         return;
     }
     char resp[1024];
-    char chat_esc[384];
-    json_escape_basic(g_cfg.chat_url, chat_esc, sizeof(chat_esc));
     snprintf(resp, sizeof(resp),
              "{\"ok\":true,\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,"
              "\"voice_end_sec\":%d,\"home_longpress_ms\":%d,"
              "\"power_save\":%d,\"power_save_pct\":%d,"
-             "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
-             "\"chat_url\":\"%s\"}",
+             "\"power_save_bright\":%d,\"power_save_clock_sec\":%d}",
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec,
              g_cfg.voice_end_sec, g_cfg.home_longpress_ms,
              g_cfg.power_save, g_cfg.power_save_pct,
-             g_cfg.power_save_bright, g_cfg.power_save_clock_sec, chat_esc);
+             g_cfg.power_save_bright, g_cfg.power_save_clock_sec);
     log_msg("web config saved: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d VOICE_END_SEC=%d HOME_LONGPRESS_MS=%d",
             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec, g_cfg.home_longpress_ms);
     web_send_json(fd, "200 OK", resp);
@@ -4731,31 +4804,6 @@ static void web_handle_client(int cfd)
             }
         }
         g_message_request = 1;
-        web_send_json(cfd, "200 OK", "{\"ok\":true}");
-        return;
-    }
-    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/chat/open")) {
-        g_chat_request = 1;
-        web_send_json(cfd, "200 OK", "{\"ok\":true}");
-        return;
-    }
-    if (!strcmp(method, "POST") && !strcmp(target, "/api/chat/send")) {
-        char text[512] = {0};
-        json_flat_str(body ? body : "", "text", text, sizeof(text));
-        if (!text[0]) {
-            web_send_json(cfd, "400 Bad Request", "{\"ok\":false,\"error\":\"text required\"}");
-            return;
-        }
-        if (chat_send_text(text) != 0) {
-            char err[200];
-            json_escape_basic(g_chat_error, err, sizeof(err));
-            char resp[320];
-            snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}", err);
-            if (g_state == ST_CHAT) render_chat_ui();
-            web_send_json(cfd, "502 Bad Gateway", resp);
-            return;
-        }
-        if (g_state == ST_CHAT) render_chat_ui();
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
         return;
     }
@@ -5082,22 +5130,6 @@ int main(int argc, char **argv)
             g_message_request = 0;
             log_msg("enter message failed (%d)", r);
         }
-        if (g_chat_request && g_sair_idle && !sair_active &&
-            (g_state == ST_NORMAL || g_state == ST_CLOCK || g_state == ST_SETTINGS ||
-             g_state == ST_MESSAGE || g_state == ST_SCREEN_OFF)) {
-            int r = enter_chat();
-            if (r == 0) {
-                g_chat_request = 0;
-                continue;
-            }
-            if (r == -2) {
-                msleep(200);
-                continue;
-            }
-            g_chat_request = 0;
-            log_msg("enter chat failed (%d)", r);
-        }
-
         if (g_sleep_request) {
             if (!sair_active && g_sair_idle) {
                 if (g_state == ST_NORMAL) {
