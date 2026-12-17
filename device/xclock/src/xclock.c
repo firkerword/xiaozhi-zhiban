@@ -2040,16 +2040,15 @@ static void draw_pixel_cat_scene(const clock_theme_t *th, uint64_t phase_ms)
     for (int c = 12; c <= 17; c++) draw_pixel_block(x + c * cell, y + 6 * cell, cell, cell, col);
     for (int c = 13; c <= 16; c++) draw_pixel_block(x + c * cell, y + 7 * cell, cell, cell, col);
 
-    /* 尾巴：向后飘动 */
-    static const signed char tail[4][4][2] = {
-        { {2,5}, {1,5}, {0,5}, {-1,-1} },
-        { {2,5}, {1,5}, {1,4}, {0,4} },
-        { {2,5}, {1,5}, {1,6}, {0,6} },
-        { {2,5}, {1,5}, {0,5}, {-1,-1} },
+    /* 尾巴：根部略粗，向上弯曲并随步伐轻摆 */
+    static const signed char tail[4][6][2] = {
+        { {2,5}, {2,6}, {1,5}, {1,4}, {0,4}, {0,3} },
+        { {2,5}, {2,6}, {1,5}, {1,4}, {1,3}, {0,3} },
+        { {2,5}, {2,6}, {1,5}, {1,4}, {1,3}, {2,3} },
+        { {2,5}, {2,6}, {1,5}, {1,4}, {1,3}, {0,3} },
     };
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 6; i++) {
         int tx = tail[frame][i][0], ty = tail[frame][i][1];
-        if (tx < 0) continue;
         draw_pixel_block(x + tx * cell, y + ty * cell, cell, cell, col);
     }
 
