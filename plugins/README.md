@@ -28,8 +28,8 @@ plugins/
 
 ## 表情包
 
-- 仓库只有一个入口 `eyes-karen/`：写入 `/var/upgrade/eyes/karen/` 的 60 个 SWF 风格文件，控制台在「原厂动画 / 凯伦像素眼」之间切换。
-- `eyes-karen/stickers/` 提供 18 张 PNG 预览；`tools/gen_karen.py` 为风格生成脚本；经典 emo 风格包已删除。
+- 仓库只有一个入口 `eyes-karen/`：写入 `/var/upgrade/eyes/karen/` 与 `/var/upgrade/eyes/oled/` 两套各 60 个 SWF 风格文件，控制台在「原厂动画 / 凯伦像素眼 / OLED 表情」之间切换。
+- `eyes-karen/stickers/`（凯伦像素眼）与 `stickers-oled/`（原生 OLED 几何眼）各提供 18 张 PNG 预览；生成脚本为 `tools/gen_karen.py`、`tools/gen_oled.py`（移植自 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 的 EyeDrawer/FaceExpression）；经典 emo 风格包已删除。
 
 ## 内置插件（可重新安装）
 
@@ -70,10 +70,10 @@ POST http://<设备IP>:8080/api/plugin/wakecfg/config
 
 设备自带网页 `http://<设备IP>:8090/` 已内置「唤醒词设置」入口，手机在同一局域网可直接打开使用，不依赖 HA。
 
-## 眼睛风格插件（eyes-karen 1.7.0，凯伦像素眼表情包）
+## 眼睛风格插件（eyes-karen 1.8.0，凯伦像素眼 + OLED 表情包）
 
 - 管理插件：`xwplug-eyes`（源码 `device/xwebd/plugins/xwplug_eyes.c`），安装为 `/var/upgrade/plugins/xwplug-eyes`
-- 风格目录：`/var/upgrade/eyes/karen/`，含 `files.list` 与 60 个 SWF 文件（根目录 / `cmd_emotion` / `sentiment` / `gsensor` / `idle` / 根目录触摸与头晕别名）；manifest `styles` 数组列出文件，安装器逐个上传。
+- 风格目录：`/var/upgrade/eyes/karen/` 与 `/var/upgrade/eyes/oled/`，各含 `files.list` 与 60 个 SWF 文件（根目录 / `cmd_emotion` / `sentiment` / `gsensor` / `idle` / 根目录触摸与头晕别名）；manifest `styles` 数组列出两套文件，安装器逐个上传。
 - 安装步骤（无 HA）：
 
 ```sh
@@ -84,10 +84,11 @@ curl -X POST http://<设备IP>:8080/api/plugins/install \
   -d '{"name":"eyes","path":"/var/upgrade/xwplug-eyes"}'
 ```
 
-- 切换/恢复（原厂动画 / 凯伦像素眼）：
+- 切换/恢复（原厂动画 / 凯伦像素眼 / OLED 表情）：
 
 ```sh
 curl -X POST http://<设备IP>:8080/api/plugin/eyes/apply -H 'Content-Type: application/json' -d '{"style":"karen"}'
+curl -X POST http://<设备IP>:8080/api/plugin/eyes/apply -H 'Content-Type: application/json' -d '{"style":"oled"}'
 curl -X POST http://<设备IP>:8080/api/plugin/eyes/reset
 curl http://<设备IP>:8080/api/plugin/eyes/status
 ```
@@ -95,8 +96,9 @@ curl http://<设备IP>:8080/api/plugin/eyes/status
 - 覆盖方式：插件把原厂 `/usr/local/resource/swf/` bind mount 到 `/tmp/eyes_orig`，在 `/tmp/eyes_merged` 建立目录镜像（原文件用符号链接），首次挂载后保持覆盖挂载常驻；切换/恢复只在镜像目录内做原子替换（写入临时文件后 `rename`），绝不卸载或删除正在使用的挂载目录，避免 launcher/wiki 读到空目录导致唤醒无对话界面、暗屏、卡屏。不修改只读系统分区，支持补齐原厂根目录缺失的 `touch_face_cute.swf`、`touch_face_angery.swf`、`touch_forehead.swf`、`dizziness.swf`、`fear.swf`、`hit_mouth.swf`。
 - 重启后 `xwplug-eyes` 会按 `/var/upgrade/xwplug_eyes.conf` 自动恢复，失败不影响原厂动画；`reset` 会把已覆盖文件恢复为原厂符号链接/移除补充文件。
 - 对话表情：`sair` 4.2.8 将 LLM `emotion` 映射为中文 `sentiment` 通过 `0x23A` 广播，wiki 播放 `sentiment/*.swf`，因此对话中表情会随情绪变化。
-- 凯伦像素眼：去掉所有嘴巴，仅保留 9x10 像素眼（PX=14，单眼 158×176，左右对称居中），18 种情绪参考 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 重绘。
-- `plugins/eyes-karen/stickers/` 提供 18 张同名 PNG 预览。
+- 凯伦像素眼：去掉所有嘴巴，仅保留 9x10 像素眼（PX=14，单眼 158×176，左右对称居中），18 种情绪像素化重绘。
+- OLED 表情包：完整移植 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 的 128×64 SH1106 EyeDrawer 与 18 种 FaceExpression（Normal / Angry / Glee / Happy / Sad / Worried / Focused / Annoyed / Surprised / Skeptic / Frustrated / Unimpressed / Sleepy / Suspicious / Squint / Furious / Scared / Awe），黑底纯白圆角几何眼，按每像素 6×6 放大到 800×480，并用水平行程矩形生成 SWF。
+- `plugins/eyes-karen/stickers/` 与 `stickers-oled/` 各提供 18 张 PNG 预览。
 
 ## 编译 wakecfg 插件
 
