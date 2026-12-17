@@ -294,6 +294,7 @@ static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
 static int g_prev_sair_active = 0;
 static uint64_t g_voice_end_ms = 0;
+static uint64_t g_manual_dismiss_ms = 0;
 
 /* 配置热重载 */
 static time_t g_cfg_mtime = 0;
@@ -5548,12 +5549,14 @@ int main(int argc, char **argv)
                     if (access("/tmp/sair_manual_exit", F_OK) == 0) {
                         unlink("/tmp/sair_manual_exit");
                         g_voice_end_ms = 0; /* manual HOME/BACK exit: keep desktop, do not jump to clock */
+                        g_manual_dismiss_ms = now + 800; /* wiki exit animation finishes ~0.6s later; dismiss launcher idle eyes with HOME */
                         log_msg("manual key exit: stay on launcher desktop");
                     } else {
                         g_voice_end_ms = now;
                     }
                 } else if (active) {
                     g_voice_end_ms = 0;
+                    g_manual_dismiss_ms = 0;
                 }
                 g_prev_sair_active = active;
                 g_sair_idle = idle;
@@ -5624,7 +5627,15 @@ int main(int argc, char **argv)
 
         if (g_state == ST_NORMAL) {
             if (input_event || sair_active) g_last_activity_ms = now;
-            if (input_event) g_voice_end_ms = 0;
+            if (input_event) {
+                g_voice_end_ms = 0;
+                g_manual_dismiss_ms = 0;
+            }
+            if (g_manual_dismiss_ms && now >= g_manual_dismiss_ms) {
+                g_manual_dismiss_ms = 0;
+                log_msg("manual exit: inject HOME to dismiss launcher idle eyes");
+                inject_home_key(10);
+            }
             if (g_sim_wake) g_sim_wake = 0;
             /* ???????????? */
             if (g_swipe_clock_ready) {
