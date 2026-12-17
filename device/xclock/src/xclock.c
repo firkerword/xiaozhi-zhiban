@@ -3029,7 +3029,7 @@ static uint32_t fb_pair_sig(void)
  * exit screensaver via msg_server first, then inject a single HOME while launcher is still
  * SIGSTOPped, keep clock frame visible until launcher redraws menu, then restore old frame
  * only if launcher did not redraw. No double-HOME injection. */
-static void leave_clock_to_menu(const char *reason)
+static void leave_clock_to_menu(const char *reason, int send_home)
 {
     grab_inputs(0);
     int dummy = 0;
@@ -3053,12 +3053,11 @@ static void leave_clock_to_menu(const char *reason)
     g_back_short_release = 0;
 
     if (msg_server_send_cmd(0x2c30) == 0) {
-        /* ?? msg_server ????????? 0x173???????????? HOME */
         msleep(100);
         msg_server_send_cmd(0x2c2e);
         msleep(20);
-        inject_home_key(10);
-    } else {
+        if (send_home) inject_home_key(10);
+    } else if (send_home) {
         inject_home_key(10);
     }
     msleep(20);
@@ -5690,7 +5689,7 @@ int main(int argc, char **argv)
                 log_msg("clock tap x=%d y=%d", tx, ty);
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
-                leave_clock_to_menu("input");
+                leave_clock_to_menu("input", 1);
                 load_config();
                 continue;
             }
@@ -5699,7 +5698,8 @@ int main(int argc, char **argv)
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 int fwd_wake = (key_code == GOODIX_KEY_WAKE);
-                leave_clock_to_menu("input");
+                /* ????????? HOME??? HOME+????????? */
+                leave_clock_to_menu("input", fwd_wake ? 0 : 1);
                 if (fwd_wake) {
                     /* ?????????????????????? launcher?
                      * ???????????????/???? */
