@@ -1,0 +1,233 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>智伴设备控制台 · xwebd</title>
+<style>
+:root{--bg:#070c16;--panel:#101b2f;--panel2:#14223a;--line:#223451;--txt:#eef6ff;--dim:#8fa6c4;--accent:#5ad6ff;--mint:#4ae6b4;--ok:#34d399;--warn:#fbbf24;--bad:#f87171}
+*{box-sizing:border-box}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}
+body{min-height:100vh;background:radial-gradient(800px 420px at 10% -10%,rgba(40,190,220,.16),transparent 60%),radial-gradient(700px 420px at 100% 0%,rgba(124,140,255,.13),transparent 55%),var(--bg)}
+.wrap{max-width:1060px;margin:0 auto;padding:20px 14px 36px}
+.top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:16px}
+.brand{display:flex;align-items:center;gap:11px}
+.mark{width:38px;height:38px;border-radius:12px;background:linear-gradient(145deg,rgba(90,214,255,.2),rgba(124,140,255,.16));border:1px solid rgba(90,214,255,.35);display:grid;place-items:center;font-size:20px}
+.title{font-size:19px;font-weight:800;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sub{font-size:11.5px;color:var(--dim);margin-top:3px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--bad);box-shadow:0 0 10px rgba(248,113,113,.7)}
+.dot.on{background:var(--ok);box-shadow:0 0 10px rgba(52,211,153,.8)}
+.btn{appearance:none;border:1px solid var(--line);background:var(--panel2);color:var(--txt);border-radius:11px;padding:9px 13px;font-size:13px;font-weight:650;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:6px;transition:.15s}
+.btn:hover{border-color:rgba(90,214,255,.55);background:#1a2c48}
+.btn.primary{border:none;background:linear-gradient(135deg,#36b8f5,#6f7fff);color:#fff;box-shadow:0 8px 22px rgba(66,140,255,.28)}
+.btn.sm{padding:6px 10px;font-size:12px;border-radius:9px}
+.pill{display:inline-flex;align-items:center;font-size:11px;font-weight:750;padding:3px 8px;border-radius:999px;border:1px solid transparent;line-height:1.35;white-space:nowrap}
+.pill.ok{color:#86efac;background:rgba(52,211,153,.13);border-color:rgba(52,211,153,.35)}
+.pill.bad{color:#fca5a5;background:rgba(248,113,113,.12);border-color:rgba(248,113,113,.35)}
+.pill.warn{color:#fde68a;background:rgba(251,191,36,.12);border-color:rgba(251,191,36,.3)}
+.pill.info{color:#bae6fd;background:rgba(90,214,255,.12);border-color:rgba(90,214,255,.32)}
+.pill.muted{color:var(--dim);background:rgba(143,166,196,.1);border-color:rgba(143,166,196,.25)}
+.stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:14px}
+@media (max-width:850px){.stats{grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media (max-width:520px){.stats{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.stat{background:linear-gradient(180deg,rgba(22,38,63,.92),rgba(14,24,42,.92));border:1px solid var(--line);border-radius:14px;padding:11px 12px;min-width:0}
+.stat .k{font-size:11.5px;color:var(--dim);margin-bottom:5px}
+.stat .v{font-size:15px;font-weight:800;line-height:1.35;word-break:break-word;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.card{background:linear-gradient(180deg,rgba(20,34,58,.94),rgba(14,24,42,.94));border:1px solid var(--line);border-radius:16px;padding:15px;margin-bottom:14px;box-shadow:0 1px 0 rgba(255,255,255,.03)}
+.card-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:11px;flex-wrap:wrap}
+.card-head h2{margin:0;font-size:15.5px;font-weight:800}
+.hint{font-size:12px;color:var(--dim)}
+.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(165px,1fr));gap:11px}
+.style{appearance:none;text-align:left;color:var(--txt);background:linear-gradient(180deg,rgba(24,40,66,.96),rgba(14,24,42,.96));border:1px solid var(--line);border-radius:13px;padding:7px;cursor:pointer;position:relative;transition:.15s}
+.style:hover{border-color:rgba(90,214,255,.6);transform:translateY(-2px)}
+.style.active{border-color:var(--accent);box-shadow:0 0 0 2px rgba(90,214,255,.26)}
+.style img{width:100%;display:block;border-radius:9px;aspect-ratio:5/3;object-fit:cover;background:#000}
+.style .nm{font-size:13px;font-weight:800;margin:7px 2px 2px}
+.style .ds{font-size:11px;color:var(--dim);margin:0 2px 2px;line-height:1.4;min-height:30px}
+.badge{position:absolute;top:12px;right:12px;background:linear-gradient(135deg,#5ad6ff,#7c8cff);color:#06111f;font-size:10px;font-weight:850;padding:3px 8px;border-radius:999px}
+.two{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}
+@media (max-width:720px){.two{grid-template-columns:1fr}}
+.diag{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:7px}
+.diag li{display:flex;justify-content:space-between;gap:10px;font-size:12px;color:var(--dim);padding-bottom:7px;border-bottom:1px dashed rgba(143,166,196,.16)}
+.diag li:last-child{border-bottom:none;padding-bottom:0}
+.diag b{text-align:right;color:var(--txt)}
+.diag b.ok{color:#86efac}.diag b.bad{color:#fca5a5}
+.plug{display:flex;flex-wrap:wrap;gap:7px}
+.plug span{font-size:12px;padding:5px 9px;border-radius:9px;background:rgba(10,18,32,.5);border:1px solid var(--line);display:inline-flex;align-items:center;gap:6px}
+.toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(18px);opacity:0;pointer-events:none;background:#17233a;border:1px solid #2c4266;color:#e8f1ff;padding:10px 15px;border-radius:12px;font-size:13px;transition:.2s;z-index:99;box-shadow:0 12px 30px rgba(0,0,0,.45)}
+.toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
+.foot{margin-top:18px;font-size:11px;color:#516685;text-align:center;line-height:1.7}
+.err{font-size:12px;color:#fca5a5;padding:8px 0}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="brand">
+      <div class="mark">🤖</div>
+      <div>
+        <div class="title"><span class="dot" id="dot"></span>智伴设备控制台</div>
+        <div class="sub" id="sub">正在读取设备状态…</div>
+      </div>
+    </div>
+    <div class="actions">
+      <button class="btn sm" id="btnRefresh" type="button">刷新状态</button>
+      <button class="btn sm primary" id="btnShow" type="button">立即显示时钟</button>
+    </div>
+  </div>
+
+  <div class="stats" id="stats"></div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>快捷入口</h2>
+      <span class="hint">不依赖 Home Assistant，手机/电脑同一局域网可直接使用</span>
+    </div>
+    <div class="actions" id="links"></div>
+  </div>
+
+  <div class="card">
+    <div class="card-head">
+      <h2>待机时钟风格</h2>
+      <span class="hint" id="styleHint">点击卡片切换风格</span>
+    </div>
+    <div class="grid" id="styles"><div class="hint">加载时钟风格…</div></div>
+  </div>
+
+  <div class="two">
+    <div class="card">
+      <div class="card-head"><h2>设备自检</h2><span class="hint" id="diagSum">--</span></div>
+      <ul class="diag" id="diag"></ul>
+    </div>
+    <div class="card">
+      <div class="card-head"><h2>已安装插件</h2><span class="hint" id="plugSum">--</span></div>
+      <div class="plug" id="plugins"></div>
+      <div class="hint" style="margin-top:12px;line-height:1.65">微聊：<a id="wxLink" href="#" style="color:var(--accent);text-decoration:none">打开本地微聊网页</a><br>时钟：<a id="clockLink" href="#" style="color:var(--accent);text-decoration:none">打开时钟风格中心</a></div>
+    </div>
+  </div>
+
+  <div class="foot" id="foot">智伴 1X · xwebd 设备控制台</div>
+</div>
+<div class="toast" id="toast"></div>
+<script>
+(function(){
+  'use strict';
+  var HOST = location.hostname;
+  var CLOCK = 'http://' + HOST + ':8090';
+  var WX = 'http://' + HOST + ':8095';
+  function $(id){ return document.getElementById(id); }
+  function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
+  function toast(m){ var t=$('toast'); t.textContent=m; t.classList.add('show'); clearTimeout(window.__tt); window.__tt=setTimeout(function(){t.classList.remove('show');},2200); }
+  function fmtUp(s){ s=Number(s||0); var d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60); return d?d+'天 '+h+'小时':(h?h+'小时 '+m+'分':m+'分钟'); }
+  function fmtMB(kb){ return (Math.round(Number(kb||0)/1024*10)/10)+' MB'; }
+  function pill(t,c){ return '<span class="pill '+c+'">'+esc(t)+'</span>'; }
+  async function getJson(url){
+    var r = await fetch(url,{cache:'no-store'});
+    var text = await r.text();
+    try{ return JSON.parse(text); }catch(e){ return {error:text || ('HTTP '+r.status)}; }
+  }
+  async function loadSystem(){
+    try{
+      var sys = await getJson('/api/system');
+      var ver = await getJson('/api/version');
+      if(sys.error) throw new Error(sys.error);
+      $('dot').classList.add('on');
+      $('sub').textContent = '设备在线 · ' + (sys.wifi_ip || HOST) + ' · xwebd v' + (ver.version || '--');
+      var items = [
+        ['设备型号', sys.model || '--'],
+        ['CPU', sys.cpu || '--'],
+        ['CPU 占用', (sys.cpu_usage != null ? sys.cpu_usage + '%' : '--')],
+        ['运行时间', fmtUp(sys.uptime_s)],
+        ['内存可用', fmtMB(sys.mem_free_kb) + ' / ' + fmtMB(sys.mem_total_kb)],
+        ['存储可用', fmtMB(sys.disk_free_kb) + ' / ' + fmtMB(sys.disk_total_kb)],
+        ['电量', (sys.battery_cap != null ? sys.battery_cap + '%' : '--')],
+        ['WiFi', sys.wifi_connected ? pill('已连接','ok') : pill('未连接','bad')],
+        ['语音助手', sys.assistant_running ? ('运行中 ' + (sys.assistant_version || '')) : (sys.assistant_installed ? '未运行' : '未安装')],
+        ['内核', (sys.kernel || '--').split(' ').slice(0,3).join(' ')]
+      ];
+      $('stats').innerHTML = items.map(function(x){
+        return '<div class="stat"><div class="k">'+esc(x[0])+'</div><div class="v">'+ (typeof x[1] === 'string' && x[1].indexOf('<span') === 0 ? x[1] : esc(x[1])) +'</div></div>';
+      }).join('');
+      $('foot').textContent = '智伴 1X · xwebd v' + (ver.version || '--') + ' · ' + (sys.model || '');
+    }catch(e){
+      $('dot').classList.remove('on');
+      $('sub').textContent = '设备状态读取失败：' + e.message;
+      $('stats').innerHTML = '<div class="err" style="grid-column:1/-1">设备状态读取失败：' + esc(e.message) + '</div>';
+    }
+  }
+  async function loadDiagPlugins(){
+    try{
+      var d = await getJson('/api/diag');
+      $('diagSum').textContent = d.summary || '';
+      var items = d.items || [];
+      $('diag').innerHTML = items.length ? items.map(function(it){
+        return '<li><span>'+esc(it.name)+'</span><b class="'+(it.ok?'ok':'bad')+'">'+esc(it.message || (it.ok?'正常':'异常'))+'</b></li>';
+      }).join('') : '<li><span>暂无自检数据</span></li>';
+    }catch(e){ $('diag').innerHTML = '<li><span>读取失败</span><b class="bad">'+esc(e.message)+'</b></li>'; }
+    try{
+      var p = await getJson('/api/plugins');
+      var list = p.plugins || [];
+      $('plugSum').textContent = '共 ' + list.length + ' 个';
+      $('plugins').innerHTML = list.length ? list.map(function(x){
+        return '<span>'+esc(x.name)+' '+pill(x.online ? '运行中' : (x.disabled ? '已停用' : '离线'), x.online ? 'ok' : 'warn')+'</span>';
+      }).join('') : '<span class="hint">暂无插件</span>';
+    }catch(e){ $('plugins').innerHTML = '<span class="hint">插件列表读取失败</span>'; }
+  }
+  async function loadStyles(){
+    try{
+      var d = await getJson(CLOCK + '/api/styles');
+      if(d.error || !d.styles) throw new Error(d.error || '无风格数据');
+      var cur = d.current || '';
+      $('styleHint').textContent = '点击卡片切换风格 · 当前：' + ((d.styles.filter(function(s){return s.id===cur;})[0]||{}).name || cur);
+      $('styles').innerHTML = '';
+      d.styles.forEach(function(s){
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'style' + (s.id === cur ? ' active' : '');
+        b.innerHTML = (s.id === cur ? '<span class="badge">当前</span>' : '') +
+          '<img loading="lazy" src="'+CLOCK+'/previews/'+encodeURIComponent(s.id)+'.png" alt="'+esc(s.name)+'">' +
+          '<div class="nm">'+esc(s.name)+'</div><div class="ds">'+esc(s.desc || '')+'</div>';
+        b.onclick = function(){ switchStyle(s.id, s.name); };
+        $('styles').appendChild(b);
+      });
+    }catch(e){
+      $('styleHint').textContent = '时钟服务未连接';
+      $('styles').innerHTML = '<div class="err" style="grid-column:1/-1">无法读取时钟风格：' + esc(e.message) + '（可直接打开 :8090 风格中心）</div>';
+    }
+  }
+  var busy = false;
+  async function switchStyle(id, name){
+    if(busy) return; busy = true;
+    try{
+      var r = await fetch(CLOCK + '/api/style', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({style:id})});
+      var d = await r.json();
+      if(!r.ok || d.ok === false) throw new Error(d.error || '切换失败');
+      toast('已切换：' + (name || id));
+      await loadStyles();
+    }catch(e){ toast('切换失败：' + e.message); }
+    finally{ busy = false; }
+  }
+  async function showClock(){
+    if(busy) return; busy = true; $('btnShow').disabled = true;
+    try{
+      var r = await fetch(CLOCK + '/api/show', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'});
+      var d = await r.json();
+      if(!r.ok || d.ok === false) throw new Error(d.error || '显示失败');
+      toast('已发送显示时钟指令');
+    }catch(e){ toast('显示失败：' + e.message); }
+    finally{ busy = false; $('btnShow').disabled = false; }
+  }
+  $('links').innerHTML =
+    '<a class="btn sm" href="' + CLOCK + '/" target="_blank" rel="noopener">时钟风格中心 :8090</a>' +
+    '<a class="btn sm" href="' + WX + '/" target="_blank" rel="noopener">本地微聊 :8095</a>';
+  $('clockLink').href = CLOCK + '/';
+  $('wxLink').href = WX + '/';
+  $('btnRefresh').onclick = function(){ loadSystem(); loadDiagPlugins(); loadStyles(); toast('已刷新'); };
+  $('btnShow').onclick = showClock;
+  loadSystem(); loadDiagPlugins(); loadStyles();
+  setInterval(function(){ if(!document.hidden){ loadSystem(); loadDiagPlugins(); } }, 5000);
+})();
+</script>
+</body>
+</html>

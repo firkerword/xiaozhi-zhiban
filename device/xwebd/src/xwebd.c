@@ -15,6 +15,7 @@
  */
 #include "xwebd_config.h"
 #include "plugin_gateway.h"
+#include "xwebd_web.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2167,7 +2168,14 @@ static int handle_post_self_update(int fd, const char *body, const char *query) 
     return 0;
 }
 
+static int handle_get_index(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    return send_response(fd, 200, "text/html; charset=utf-8", XWEBD_INDEX_HTML, (int)(sizeof(XWEBD_INDEX_HTML) - 1));
+}
+
 static const route_t g_routes[] = {
+    {"GET",    "/",                        handle_get_index},
+    {"GET",    "/index.html",               handle_get_index},
     {"GET",    "/api/ping",                handle_get_ping},
     {"GET",    "/api/version",             handle_get_version},
     {"GET",    "/api/config",              handle_get_config},
