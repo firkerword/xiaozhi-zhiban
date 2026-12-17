@@ -51,14 +51,14 @@
     {
       "id": "battery",
       "name": "电池守护",
-      "version": "1.1.0",
+      "version": "1.1.1",
       "type": "xwplug",
       "description": "电池采样记录、电压/电流估算与低电关机守护；支持低电量语音提醒充电与充满电语音提醒（电池守护内置插件）",
       "manifest": "builtin/battery.json",
       "file": "builtin/xwplug-battery",
       "plugin_name": "battery",
-      "size": 58732,
-      "sha256": "03e20e437f2d9ebe759de7e73664521c2c2fca85b57ae737cfb756d578bcaca8"
+      "size": 60420,
+      "sha256": "3d341ed734b92d3956ce60cbb427df5efb15f51fe86de0e98555a6e4d3b3489a"
     },
     {
       "id": "demo",

@@ -458,7 +458,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     var instBox = $('pluginsInstalled'), repoBox = $('pluginsRepo');
     instBox.innerHTML = '<div class="loading">加载已安装插件…</div>';
     repoBox.innerHTML = '<div class="loading">加载插件仓库…</div>';
-    var installed = [], eyes = null, svcs = {}, bl = {}, wake = {}, batt = {};
+    var installed = [], eyes = null, svcs = {}, bl = {}, wake = {}, batt = {}, bcfg = {};
     try{
       var rs = await Promise.all([
         getJson('/api/plugins'),
@@ -466,10 +466,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         getJson('/api/services').catch(function(){ return {}; }),
         getJson('/api/backlight').catch(function(){ return {}; }),
         getJson('/api/plugin/wakecfg/config').catch(function(){ return {}; }),
-        getJson('/api/plugin/battery/status').catch(function(){ return {}; })
+        getJson('/api/plugin/battery/status').catch(function(){ return {}; }),
+        getJson('/api/plugin/battery/config').catch(function(){ return {}; })
       ]);
       installed = rs[0].plugins || []; eyes = rs[1];
-      svcs = rs[2] || {}; bl = rs[3] || {}; wake = rs[4] || {}; batt = rs[5] || {};
+      svcs = rs[2] || {}; bl = rs[3] || {}; wake = rs[4] || {}; batt = rs[5] || {}; bcfg = rs[6] || {};
     }catch(e){ instBox.innerHTML = '<div class="err">读取插件失败：' + esc(e.message) + '</div>'; return; }
     var installedMap = {}; installed.forEach(function(p){ installedMap[p.name] = p; });
     var html = '<div class="card-head"><h2>已安装插件</h2><span class="hint">xwebd 插件网关 · 共 ' + installed.length + ' 个</span></div>';
@@ -507,17 +508,23 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         if(p.name === 'battery' && batt && batt.voltage_uv > 0){
           var v = (Number(batt.voltage_uv)/1000000).toFixed(2) + ' V';
           var cur = (Math.abs(Number(batt.current_ua||0))/1000).toFixed(0) + ' mA';
+          var fullPromptOn = Number(bcfg.full_prompt_enable != null ? bcfg.full_prompt_enable : 1) !== 0;
           extra += '<div class="detail plugin-settings">' +
             '<div class="set-row"><span>电池电压</span><b>'+esc(v)+'</b></div>' +
             '<div class="set-row"><span>电流</span><b>'+esc(cur)+'</b></div>' +
             '<div class="set-row"><span>电量</span><b>'+esc(batt.capacity != null ? batt.capacity : '--')+'%'+(batt.charging?' · 充电中':'')+'</b></div>' +
             (batt.est_full_mah > 0 ? '<div class="set-row"><span>估算容量</span><b>'+esc(batt.est_full_mah)+' mAh</b></div>' : '') +
+            '<div class="set-row"><span>满电提示音</span><input id="plgBattFullPrompt" class="switch" type="checkbox"'+(fullPromptOn?' checked':'')+'></div>' +
             '</div>';
         }
+        var extraBtns = '';
+        if(p.name === 'demo') extraBtns += '<button class="btn sm primary" data-demo-test="1" type="button">测试</button>';
+        if(p.name === 'files') extraBtns += '<button class="btn sm primary" data-open-tab="files" type="button">进入</button>';
+        if(p.name === 'procs') extraBtns += '<button class="btn sm primary" data-open-tab="processes" type="button">进入</button>';
         return '<div class="plugin-card"><h3>'+esc(meta[0])+' <span class="pid">'+esc(p.name)+'</span> '+st+'</h3>' +
           '<div class="pmeta">'+esc(meta[1])+'</div>' +
           '<div class="tags">'+(p.pid?'<span class="pill muted">PID '+esc(p.pid)+'</span>':'')+(p.mem_kb?'<span class="pill muted">'+esc(p.mem_kb)+' KB</span>':'')+(p.restarts?'<span class="pill warn">重启 '+esc(p.restarts)+' 次</span>':'')+'</div>' + extra +
-          '<div class="pactions"><button class="btn sm" data-plugin-restart="'+esc(p.name)+'" type="button">重启</button><button class="btn sm danger" data-plugin-remove="'+esc(p.name)+'" type="button">卸载</button></div></div>';
+          '<div class="pactions">'+extraBtns+'<button class="btn sm" data-plugin-restart="'+esc(p.name)+'" type="button">重启</button><button class="btn sm danger" data-plugin-remove="'+esc(p.name)+'" type="button">卸载</button></div></div>';
       }).join('') + '</div>';
     }
     instBox.innerHTML = html;
@@ -541,6 +548,14 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       if(!confirm('确定恢复原厂动画？将卸载当前像素眼风格挂载。')) return; btnBusy(b, true, '恢复中…');
       try{ await getJson('/api/plugin/eyes/reset', jsonOpts('POST', {})); toast('已恢复原厂动画'); loadPlugins(); }
       catch(e){ btnBusy(b, false, '恢复原厂动画'); toast('恢复失败：'+e.message); }
+    });});
+    instBox.querySelectorAll('[data-open-tab]').forEach(function(b){ b.addEventListener('click', function(){
+      setTab(b.getAttribute('data-open-tab'));
+    });});
+    instBox.querySelectorAll('[data-demo-test]').forEach(function(b){ b.addEventListener('click', async function(){
+      btnBusy(b, true, '测试中…');
+      try{ var d = await getJson('/api/plugin/demo/ping'); if(!d.ok) throw new Error('返回异常'); toast('框架演示测试通过：' + (d.plugin || 'demo')); btnBusy(b, false, '测试'); }
+      catch(e){ btnBusy(b, false, '测试'); toast('测试失败：' + e.message); }
     });});
 
     var blSl = $('plgBlSlider'), blOut = $('plgBlOut');
@@ -577,6 +592,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     onCheck('plgKeyBl', async function(){
       var el=$('plgKeyBl'), on=el.checked;
       try{ await getJson('/api/services/toggle', jsonOpts('POST', {service:'key_backlight', action:on?'enable':'disable'})); toast((on?'已开启':'已关闭')+'按键背光'); }
+      catch(e){ el.checked = !on; toast('设置失败：' + e.message); }
+    });
+    onCheck('plgBattFullPrompt', async function(){
+      var el=$('plgBattFullPrompt'), on=el.checked;
+      try{ await getJson('/api/plugin/battery/config', jsonOpts('POST', {full_prompt_enable:on?1:0})); toast(on?'已开启满电提示音':'已关闭满电提示音'); }
       catch(e){ el.checked = !on; toast('设置失败：' + e.message); }
     });
     bind('plgWakeSave', async function(){

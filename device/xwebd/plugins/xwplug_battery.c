@@ -305,7 +305,8 @@ static void battery_reminder_once(reminder_state_t *st)
     } else {
         st->full_streak = 0;
     }
-    if (plugged && st->full_streak >= 2 && !st->full_notified) {
+    int full_prompt_enable = xwplug_conf_get("battery", "full_prompt_enable", 1);
+    if (plugged && st->full_streak >= 2 && !st->full_notified && full_prompt_enable) {
         char msg[160];
         snprintf(msg, sizeof(msg), "FULL v=%d i=%d cap=%d status=%s -> play full prompt", volt, cur, cap, status);
         reminder_log_line(msg);
@@ -361,6 +362,21 @@ int plug_init(void)
 
 int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
 {
+    if (strcmp(req->path, "/config") == 0 && strcmp(req->method, "GET") == 0) {
+        int full_en = xwplug_conf_get("battery", "full_prompt_enable", 1);
+        snprintf(resp, resp_size, "{\"full_prompt_enable\":%d}", full_en);
+        return 200;
+    }
+    if (strcmp(req->path, "/config") == 0 && strcmp(req->method, "POST") == 0) {
+        int v = xwplug_json_int(req->body, "full_prompt_enable", -1);
+        if (v != 0 && v != 1) {
+            snprintf(resp, resp_size, "{\"error\":\"full_prompt_enable must be 0/1\"}");
+            return 400;
+        }
+        xwplug_conf_set("battery", "full_prompt_enable", v);
+        snprintf(resp, resp_size, "{\"ok\":true,\"full_prompt_enable\":%d}", v);
+        return 200;
+    }
     if (strcmp(req->path, "/status") == 0 && strcmp(req->method, "GET") == 0) {
         int volt = node_int(BATT_SYS "/voltage_now");
         int cur = node_int(BATT_SYS "/current_now");
