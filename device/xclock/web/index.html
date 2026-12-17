@@ -147,6 +147,29 @@
     </div>
   </section>
 
+  <section class="settings" id="wakeCfgSection">
+    <h2>唤醒词设置</h2>
+    <div class="settings-grid">
+      <label class="field">主唤醒词（拼音，空格分隔）
+        <input id="wakeMainWord" type="text" maxlength="63" placeholder="zhi ban zhi ban">
+      </label>
+      <label class="field">主唤醒词阈值（0-1）
+        <input id="wakeMainThresh" type="number" min="0" max="1" step="0.01" placeholder="0.28">
+      </label>
+      <label class="field">自定义唤醒词（逗号分隔，可留空）
+        <input id="wakeCustomWords" type="text" maxlength="127" placeholder="xiao zhi xiao zhi,ni hao xiao zhi">
+      </label>
+      <label class="field">自定义阈值（逗号分隔，与词一一对应）
+        <input id="wakeCustomThresh" type="text" maxlength="63" placeholder="0.34,0.36">
+      </label>
+    </div>
+    <div class="settings-actions">
+      <button class="btn primary" id="btnSaveWake">保存唤醒词</button>
+      <button class="btn" id="btnReloadWake">重新读取</button>
+      <span class="meta" id="wakeStatus">需要安装 wakecfg 插件；修改后重启设备生效</span>
+    </div>
+  </section>
+
   <div class="grid" id="grid"></div>
 
   <footer>
@@ -303,7 +326,77 @@ async function sendMessage(){
 }
 $('btnSendMsg').addEventListener('click', sendMessage);
 
+/* 唤醒词插件（xwplug-wakecfg）配置：直接访问同设备 xwebd :8080 */
+const WAKE_API = location.protocol + '//' + location.hostname + ':8080/api/plugin/wakecfg/config';
+function wakeSetStatus(text, isErr){
+  const el = $('wakeStatus');
+  if(!el) return;
+  el.textContent = text;
+  el.style.color = isErr ? '#ffb3c0' : '';
+}
+async function loadWakeCfg(){
+  if(!$('wakeMainWord')) return;
+  try{
+    const r = await fetch(WAKE_API, { cache: 'no-store' });
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok || d.ok === false){
+      if(r.status === 404 || r.status === 503){
+        wakeSetStatus('未安装 wakecfg 插件（请在插件中心安装后刷新）', true);
+      }else{
+        wakeSetStatus('读取失败：' + (d.error || ('HTTP ' + r.status)), true);
+      }
+      return;
+    }
+    $('wakeMainWord').value = d.main_word || '';
+    $('wakeMainThresh').value = d.main_thresh || '';
+    $('wakeCustomWords').value = d.custom_words || '';
+    $('wakeCustomThresh').value = d.custom_thresh || '';
+    wakeSetStatus('已读取当前配置；修改后需要重启设备生效');
+  }catch(e){
+    wakeSetStatus('无法连接 xwebd 或未安装 wakecfg 插件', true);
+  }
+}
+async function saveWakeCfg(){
+  if(busy) return;
+  const payload = {
+    main_word: ($('wakeMainWord').value || '').trim(),
+    main_thresh: ($('wakeMainThresh').value || '').trim(),
+    custom_words: ($('wakeCustomWords').value || '').trim(),
+    custom_thresh: ($('wakeCustomThresh').value || '').trim()
+  };
+  if(!payload.main_word || !payload.main_thresh){
+    toast('请填写主唤醒词和阈值', true);
+    return;
+  }
+  busy = true;
+  $('btnSaveWake').disabled = true;
+  try{
+    const r = await fetch(WAKE_API, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
+      body: JSON.stringify(payload)
+    });
+    const d = await r.json().catch(() => ({}));
+    if(!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
+    $('wakeMainWord').value = d.main_word || '';
+    $('wakeMainThresh').value = d.main_thresh || '';
+    $('wakeCustomWords').value = d.custom_words || '';
+    $('wakeCustomThresh').value = d.custom_thresh || '';
+    wakeSetStatus('保存成功，请重启设备使新唤醒词生效');
+    toast(d.restart_required ? '唤醒词已保存，请重启设备生效' : '配置已保存');
+  }catch(e){
+    wakeSetStatus('保存失败：' + e.message, true);
+    toast('保存失败：' + e.message, true);
+  }finally{
+    busy = false;
+    $('btnSaveWake').disabled = false;
+  }
+}
+if($('btnSaveWake')) $('btnSaveWake').addEventListener('click', saveWakeCfg);
+if($('btnReloadWake')) $('btnReloadWake').addEventListener('click', loadWakeCfg);
+
 fetchStyles();
+loadWakeCfg();
 </script>
 </body>
 </html>

@@ -19,8 +19,9 @@
   - 收藏 → 风格（下一款时钟风格）
 - **自动回滚保护**：新增菜单插件首次启动需实际点击确认，未确认或异常时下次启动自动回滚。
 - **小智控制台（独立仓库）**：Home Assistant 加载项，提供待机时钟、设备 Panel、家庭留言桥接、MQTT 发现和 MCP 服务。
+- **云端插件仓库 `plugins/`**：插件索引和预编译文件放在主仓库 `plugins/`，设备无需 HA 即可安装；已提供 `wakecfg` 唤醒词设置插件，设备网页 `http://<设备IP>:8090/` 内置「唤醒词设置」入口，修改后重启设备生效。
 
-详细模块文档见 `device/xclock/README.md`、`device/assistant/`、`device/xwebd/`。
+详细模块文档见 `device/xclock/README.md`、`device/assistant/`、`device/xwebd/`、`plugins/README.md`。
 
 ## 使用说明
 
@@ -251,6 +252,7 @@ cd device/xclock && bash build.sh
 ## 目录结构
 
 ```text
+plugins/            云端插件仓库（index.json + 插件预编译/清单）
 device/assistant/   sair 语音助手源码与预编译二进制
 device/xwebd/       xwebd 设备 Web 守护进程
 device/xclock/      待机时钟源码、素材、Web 与预编译二进制
@@ -262,6 +264,15 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 ```
 
 ## 更新记录
+
+### 2026-12-17
+
+**插件化与唤醒词远程设置**
+
+- 新增云端插件目录 `plugins/`（`index.json` + `manifest.json`），继续使用主仓库作为插件源；设备无 HA 也能通过 xwebd 插件网关安装/卸载。
+- 新增 `xwplug-wakecfg` 插件：远程读取/修改主唤醒词、自定义唤醒词与阈值，带拼音/阈值校验，修改后写入设备配置分区并提示重启生效。
+- 设备待机时钟网页 `:8090` 新增「唤醒词设置」卡片，手机在同一局域网可直接打开配置，不依赖 HA 或电脑 Panel。
+- 后续菜单插件、眼睛 SWF 样式、家庭聊天等按同一插件格式发布，大资源按需下载到 `/tmp` 或外置存储。
 
 ### 2026-12-16
 

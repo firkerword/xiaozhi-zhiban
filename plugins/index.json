@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "updated": "2026-12-17",
+  "repo": "firkerword/xiaozhi-zhiban",
+  "base_url": "https://raw.githubusercontent.com/firkerword/xiaozhi-zhiban/main/plugins/",
+  "plugins": [
+    {
+      "id": "wakecfg",
+      "name": "唤醒词设置",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "远程读取/修改唤醒词与阈值（设备网页 :8090 已内置入口）",
+      "manifest": "wakecfg/manifest.json",
+      "file": "wakecfg/xwplug-wakecfg",
+      "plugin_name": "wakecfg",
+      "size": 14952,
+      "sha256": "212bab95f3236d24334dbf00810c6a4e292ebbff4c4dfe63a3d0c0b6ff31f121"
+    }
+  ]
+}
