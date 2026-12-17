@@ -664,6 +664,37 @@ static int reset_style(char *resp, int resp_size)
     return 200;
 }
 
+static int delete_style(const char *style, char *resp, int resp_size)
+{
+    if (!valid_style_name(style)) {
+        snprintf(resp, resp_size, "{\"ok\":false,\"error\":\"invalid style\"}");
+        return 400;
+    }
+    char dir[MAX_PATH_BUF];
+    snprintf(dir, sizeof(dir), "%s/%s", EYES_ROOT, style);
+    struct stat st;
+    if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        snprintf(resp, resp_size, "{\"ok\":false,\"error\":\"style not installed\"}");
+        return 404;
+    }
+    char active[64] = "";
+    read_active_style(active, sizeof(active));
+    if (strcmp(active, style) == 0) {
+        /* ????????????? bind mount ????? */
+        unmount_all_swf();
+        write_applied_list(NULL, 0);
+        write_active_style("");
+    }
+    remove_tree(dir);
+    if (stat(dir, &st) == 0) {
+        snprintf(resp, resp_size, "{\"ok\":false,\"error\":\"remove style failed\"}");
+        return 500;
+    }
+    snprintf(resp, resp_size, "{\"ok\":true,\"removed\":\"%s\",\"style\":\"%s\"}", style,
+             (active[0] && strcmp(active, style) == 0) ? "" : active);
+    return 200;
+}
+
 int plug_init(void)
 {
     char style[64] = "";
@@ -702,6 +733,15 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         }
         trim(style);
         return apply_style(style, resp, resp_size);
+    }
+    if (strcmp(req->path, "/delete") == 0 && strcmp(req->method, "POST") == 0) {
+        char style[64];
+        if (xwplug_json_str(req->body, "style", style, sizeof(style)) != 0) {
+            snprintf(resp, resp_size, "{\"ok\":false,\"error\":\"style required\"}");
+            return 400;
+        }
+        trim(style);
+        return delete_style(style, resp, resp_size);
     }
     snprintf(resp, resp_size, "{\"error\":\"not found\",\"path\":\"%s\"}", req->path);
     return 404;
