@@ -55,6 +55,10 @@
 #define BL_BRIGHTNESS      BL_BASE "brightness"
 #define GOODIX_KEY_HOME    102
 #define GOODIX_KEY_BACK    30
+#define ENTER_TRIGGER_HOME_LONG    0
+#define ENTER_TRIGGER_HOME_DOUBLE  1
+#define ENTER_TRIGGER_BACK_LONG    2
+#define ENTER_TRIGGER_BACK_SHORT   3
 #define KEY_BL_PATH        "/sys/class/input/input2/bl_onoff"
 
 #define BATT_CAP_PATH      "/sys/class/power_supply/battery/capacity"
@@ -228,6 +232,7 @@ typedef struct {
     int clock_sec;
     int utc_offset;
     int home_longpress_ms;
+    int enter_trigger;         /* 0=长按HOME 1=双击HOME 2=长按返回 3=短按返回 */
     int voice_end_sec;
     style_id_t style;
     int power_save;
@@ -304,6 +309,12 @@ static int g_sleep_request = 0;
 static int g_home_down = 0;
 static uint64_t g_home_down_ms = 0;
 static int g_home_long_release = 0;
+static int g_home_double_release = 0;
+static uint64_t g_home_last_up_ms = 0;
+static int g_back_down = 0;
+static uint64_t g_back_down_ms = 0;
+static int g_back_long_release = 0;
+static int g_back_short_release = 0;
 
 /* 触摸输入 (goodix-ts ABS_MT_POSITION_X/Y + BTN_TOUCH) */
 static int g_touch_down = 0;
@@ -502,6 +513,7 @@ static void load_config(void)
     g_cfg.clock_sec = 30;
     g_cfg.utc_offset = 0; /* 设备系统时间本身是本地墙钟; 若系统时间为真 UTC 再配置偏移 */
     g_cfg.home_longpress_ms = 1500;
+    g_cfg.enter_trigger = ENTER_TRIGGER_HOME_LONG;
     g_cfg.voice_end_sec = 10;
     g_cfg.style = STYLE_FOREST;
     g_cfg.power_save = 1;
@@ -531,6 +543,7 @@ static void load_config(void)
         else if (!strcasecmp(k, "CLOCK_SEC")) g_cfg.clock_sec = atoi(p);
         else if (!strcasecmp(k, "UTC_OFFSET")) g_cfg.utc_offset = atoi(p);
         else if (!strcasecmp(k, "HOME_LONGPRESS_MS")) g_cfg.home_longpress_ms = atoi(p);
+        else if (!strcasecmp(k, "ENTER_TRIGGER")) g_cfg.enter_trigger = atoi(p);
         else if (!strcasecmp(k, "VOICE_END_SEC")) g_cfg.voice_end_sec = atoi(p);
         else if (!strcasecmp(k, "STYLE")) g_cfg.style = (style_id_t)parse_style_name(p);
         else if (!strcasecmp(k, "POWER_SAVE")) g_cfg.power_save = atoi(p) ? 1 : 0;
@@ -548,6 +561,8 @@ static void load_config(void)
     if (g_cfg.utc_offset > 14) g_cfg.utc_offset = 14;
     if (g_cfg.home_longpress_ms < 300) g_cfg.home_longpress_ms = 300;
     if (g_cfg.home_longpress_ms > 5000) g_cfg.home_longpress_ms = 5000;
+    if (g_cfg.enter_trigger < ENTER_TRIGGER_HOME_LONG || g_cfg.enter_trigger > ENTER_TRIGGER_BACK_SHORT)
+        g_cfg.enter_trigger = ENTER_TRIGGER_HOME_LONG;
     if (g_cfg.voice_end_sec < 1) g_cfg.voice_end_sec = 1;
     if (g_cfg.voice_end_sec > 120) g_cfg.voice_end_sec = 120;
     if (g_cfg.power_save_pct < 5) g_cfg.power_save_pct = 5;
@@ -561,9 +576,9 @@ static void load_config(void)
         g_cfg_mtime = st.st_mtime;
         g_cfg_size = st.st_size;
     }
-    log_msg("config loaded: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d UTC_OFFSET=%d HOME_LONGPRESS_MS=%d VOICE_END_SEC=%d STYLE=%s POWER_SAVE=%d/%d%%/%d/%ds CHAT_URL=%s",
+    log_msg("config loaded: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d UTC_OFFSET=%d HOME_LONGPRESS_MS=%d ENTER_TRIGGER=%d VOICE_END_SEC=%d STYLE=%s POWER_SAVE=%d/%d%%/%d/%ds CHAT_URL=%s",
             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.utc_offset, g_cfg.home_longpress_ms,
-            g_cfg.voice_end_sec, g_themes[g_cfg.style].id,
+            g_cfg.enter_trigger, g_cfg.voice_end_sec, g_themes[g_cfg.style].id,
             g_cfg.power_save, g_cfg.power_save_pct, g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
             g_cfg.chat_url[0] ? "configured" : "empty");
 }
@@ -942,20 +957,47 @@ static int drain_inputs(int *wake)
                         got = 1;
                     }
                 } else if (ev.code == GOODIX_KEY_HOME) {
+                    uint64_t now_ms = mono_ms();
                     if (ev.value == 1) {
                         got = 1;
                         g_key_input = 1;
                         g_last_key_code = ev.code;
                         g_home_down = 1;
-                        g_home_down_ms = mono_ms();
+                        g_home_down_ms = now_ms;
                         g_home_long_release = 0;
+                        if (g_cfg.enter_trigger == ENTER_TRIGGER_HOME_DOUBLE &&
+                            g_home_last_up_ms != 0 && now_ms - g_home_last_up_ms <= 450)
+                            g_home_double_release = 1;
                     } else if (ev.value == 0) {
-                        if (g_home_down && g_cfg.enabled) {
-                            uint64_t held = mono_ms() - g_home_down_ms;
+                        if (g_home_down && g_cfg.enabled &&
+                            g_cfg.enter_trigger == ENTER_TRIGGER_HOME_LONG) {
+                            uint64_t held = now_ms - g_home_down_ms;
                             if (held >= (uint64_t)g_cfg.home_longpress_ms)
                                 g_home_long_release = 1;
                         }
                         g_home_down = 0;
+                        g_home_last_up_ms = now_ms;
+                    }
+                } else if (ev.code == GOODIX_KEY_BACK) {
+                    uint64_t now_ms = mono_ms();
+                    if (ev.value == 1) {
+                        got = 1;
+                        g_key_input = 1;
+                        g_last_key_code = ev.code;
+                        g_back_down = 1;
+                        g_back_down_ms = now_ms;
+                        g_back_long_release = 0;
+                        g_back_short_release = 0;
+                    } else if (ev.value == 0) {
+                        if (g_back_down && g_cfg.enabled) {
+                            uint64_t held = now_ms - g_back_down_ms;
+                            if (g_cfg.enter_trigger == ENTER_TRIGGER_BACK_LONG &&
+                                held >= (uint64_t)g_cfg.home_longpress_ms)
+                                g_back_long_release = 1;
+                            else if (g_cfg.enter_trigger == ENTER_TRIGGER_BACK_SHORT && held <= 800)
+                                g_back_short_release = 1;
+                        }
+                        g_back_down = 0;
                     }
                 } else if (ev.value == 1) {
                     got = 1;
@@ -2887,6 +2929,11 @@ static int enter_clock(const char *reason)
         g_touch_down = 0;
         g_home_down = 0;
         g_home_long_release = 0;
+        g_home_double_release = 0;
+        g_home_last_up_ms = 0;
+        g_back_down = 0;
+        g_back_long_release = 0;
+        g_back_short_release = 0;
     }
 
     if (kill(pid, SIGSTOP) != 0) {
@@ -2989,6 +3036,11 @@ static void leave_clock_to_menu(const char *reason)
     g_last_key_code = 0;
     g_home_down = 0;
     g_home_long_release = 0;
+    g_home_double_release = 0;
+    g_home_last_up_ms = 0;
+    g_back_down = 0;
+    g_back_long_release = 0;
+    g_back_short_release = 0;
 
     if (msg_server_send_cmd(0x2c30) == 0) {
         /* ?? msg_server ????????? 0x173???????????? HOME */
@@ -3020,6 +3072,11 @@ static void leave_clock_to_menu(const char *reason)
         g_last_key_code = 0;
         g_home_down = 0;
         g_home_long_release = 0;
+        g_home_double_release = 0;
+        g_home_last_up_ms = 0;
+        g_back_down = 0;
+        g_back_long_release = 0;
+        g_back_short_release = 0;
         if (fb_pair_sig() != sig) {
             changed = 1;
             msleep(20);
@@ -3103,7 +3160,8 @@ static int config_update_fields(int has_enabled, int enabled,
                                 int has_style, const char *style_id,
                                 int has_power, int power_save, int power_pct,
                                 int power_bright, int power_clock,
-                                int has_chat, const char *chat_url)
+                                int has_chat, const char *chat_url,
+                                int has_trigger, int enter_trigger)
 {
     char buf[4096];
     int n = 0;
@@ -3121,6 +3179,7 @@ static int config_update_fields(int has_enabled, int enabled,
     int r_voice = !has_voice, r_home = !has_home, r_style = !has_style;
     int r_power = !has_power, r_ppct = !has_power, r_pbright = !has_power, r_pclock = !has_power;
     int r_chat = !has_chat;
+    int r_trigger = !has_trigger;
     char *save = NULL;
     char *line = strtok_r(buf, "\n", &save);
     while (line) {
@@ -3158,6 +3217,9 @@ static int config_update_fields(int has_enabled, int enabled,
         } else if (!r_chat && cfg_line_key(line, "CHAT_URL")) {
             o += snprintf(out + o, sizeof(out) - (size_t)o, "CHAT_URL=%s\n", chat_url ? chat_url : "");
             r_chat = wrote = 1;
+        } else if (!r_trigger && cfg_line_key(line, "ENTER_TRIGGER")) {
+            o += snprintf(out + o, sizeof(out) - (size_t)o, "ENTER_TRIGGER=%d\n", enter_trigger);
+            r_trigger = wrote = 1;
         }
         if (!wrote)
             o += snprintf(out + o, sizeof(out) - (size_t)o, "%s\n", line);
@@ -3176,6 +3238,7 @@ static int config_update_fields(int has_enabled, int enabled,
     if (!r_pbright && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE_BRIGHT=%d\n", power_bright);
     if (!r_pclock && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE_CLOCK_SEC=%d\n", power_clock);
     if (!r_chat && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "CHAT_URL=%s\n", chat_url ? chat_url : "");
+    if (!r_trigger && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "ENTER_TRIGGER=%d\n", enter_trigger);
     if (o < 0) o = 0;
     if (o >= (int)sizeof(out)) o = (int)sizeof(out) - 1;
 
@@ -3447,6 +3510,10 @@ static void render_settings_page(void)
     static const char *labels[7] = {
         "时钟风格", "无操作进入时钟", "时钟显示时长", "语音结束回时钟", "长按 HOME 唤出", "待机时钟开关", "低电量省电"
     };
+    const char *trigger_label = labels[4];
+    if (g_cfg.enter_trigger == ENTER_TRIGGER_HOME_DOUBLE) trigger_label = "双击 HOME 唤出";
+    else if (g_cfg.enter_trigger == ENTER_TRIGGER_BACK_LONG) trigger_label = "长按返回键唤出";
+    else if (g_cfg.enter_trigger == ENTER_TRIGGER_BACK_SHORT) trigger_label = "短按返回键唤出";
     char val[64];
 
     for (int i = 0; i < 7; i++) {
@@ -3457,7 +3524,7 @@ static void render_settings_page(void)
         if (sel)
             ui_fill_round_rect(SET_ROW_X + 3, y + 8, 5, SET_ROW_H - 16, 2, c_accent);
 
-        ui_draw_text(54, y + 9, labels[i], 19, sel ? c_txt : c_dim);
+        ui_draw_text(54, y + 9, (i == 4) ? trigger_label : labels[i], 19, sel ? c_txt : c_dim);
 
         if (i == 0) {
             snprintf(val, sizeof(val), "%s", g_themes[g_set_cfg.style].name);
@@ -3468,7 +3535,10 @@ static void render_settings_page(void)
         } else if (i == 3) {
             snprintf(val, sizeof(val), "%d 秒", g_set_cfg.voice_end_sec);
         } else if (i == 4) {
-            snprintf(val, sizeof(val), "%d 毫秒", g_set_cfg.home_longpress_ms);
+            if (g_cfg.enter_trigger == ENTER_TRIGGER_HOME_LONG || g_cfg.enter_trigger == ENTER_TRIGGER_BACK_LONG)
+                snprintf(val, sizeof(val), "%d 毫秒", g_set_cfg.home_longpress_ms);
+            else
+                snprintf(val, sizeof(val), "--");
         } else if (i == 5) {
             snprintf(val, sizeof(val), "%s", g_set_cfg.enabled ? "开启" : "关闭");
         } else {
@@ -3542,7 +3612,7 @@ static void settings_finish(int save)
                                       1, g_themes[style_i].id,
                                       1, g_set_cfg.power_save, g_set_cfg.power_save_pct,
                                       g_set_cfg.power_save_bright, g_set_cfg.power_save_clock_sec,
-                                      0, NULL);
+                                      0, NULL, 0, g_cfg.enter_trigger);
         log_msg("settings saved rc=%d: ENABLE=%d IDLE=%d CLOCK=%d VOICE=%d HOME=%d STYLE=%s",
                 rc, g_set_cfg.enabled, g_set_cfg.idle_sec, g_set_cfg.clock_sec,
                 g_set_cfg.voice_end_sec, g_set_cfg.home_longpress_ms, g_themes[style_i].id);
@@ -3798,7 +3868,7 @@ static int enter_message(void)
 
 static int config_set_style(style_id_t sid)
 {
-    return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0, 0, NULL);
+    return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0, 0, NULL, 0, g_cfg.enter_trigger);
 }
 
 static int send_all(int fd, const void *buf, size_t len)
@@ -4816,10 +4886,12 @@ static void web_api_styles(int fd)
     pos = json_append(out, sizeof(out), pos,
                       "{\"ok\":true,\"current\":\"%s\",\"enabled\":%d,\"idle_sec\":%d,"
                       "\"clock_sec\":%d,\"voice_end_sec\":%d,\"home_longpress_ms\":%d,"
+                      "\"enter_trigger\":%d,"
                       "\"utc_offset\":%d,\"power_save\":%d,\"power_save_pct\":%d,"
                       "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,\"styles\":[",
                       g_themes[g_cfg.style].id, g_cfg.enabled, g_cfg.idle_sec,
                       g_cfg.clock_sec, g_cfg.voice_end_sec, g_cfg.home_longpress_ms,
+                      g_cfg.enter_trigger,
                       g_cfg.utc_offset, g_cfg.power_save, g_cfg.power_save_pct,
                       g_cfg.power_save_bright, g_cfg.power_save_clock_sec);
     for (int i = 0; i < STYLE_COUNT; i++) {
@@ -4858,13 +4930,13 @@ static void web_api_status(int fd)
     snprintf(out, sizeof(out),
              "{\"ok\":true,\"online\":true,\"style\":\"%s\",\"style_name\":\"%s\","
              "\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,\"voice_end_sec\":%d,"
-             "\"home_longpress_ms\":%d,\"power_save\":%d,\"power_save_pct\":%d,"
+             "\"home_longpress_ms\":%d,\"enter_trigger\":%d,\"power_save\":%d,\"power_save_pct\":%d,"
              "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
              "\"state\":\"%s\",\"clock_active\":%d,\"screen_off\":%d,"
              "\"pct\":%d,\"charging\":%d,\"wifi\":%d}",
              g_themes[g_cfg.style].id, name,
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec,
-             g_cfg.home_longpress_ms, g_cfg.power_save, g_cfg.power_save_pct,
+             g_cfg.home_longpress_ms, g_cfg.enter_trigger, g_cfg.power_save, g_cfg.power_save_pct,
              g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
              state_id_name(g_state), g_state == ST_CLOCK ? 1 : 0, g_state == ST_SCREEN_OFF ? 1 : 0,
              pct, charging ? 1 : 0, wifi ? 1 : 0);
@@ -4934,7 +5006,7 @@ static int json_get_int_field(const char *body, const char *key, int *out)
 
 static void web_api_config(int fd, const char *body)
 {
-    int enabled = 0, idle = 0, clock = 0, voice = 0, home = 0;
+    int enabled = 0, idle = 0, clock = 0, voice = 0, home = 0, trigger = 0;
     int power_save = 0, power_pct = 0, power_bright = 0, power_clock = 0;
     char chat_url[192] = {0};
     int has_chat = 0;
@@ -4949,11 +5021,12 @@ static void web_api_config(int fd, const char *body)
     int has_clock = json_get_int_field(body, "clock_sec", &clock);
     int has_voice = json_get_int_field(body, "voice_end_sec", &voice);
     int has_home = json_get_int_field(body, "home_longpress_ms", &home);
+    int has_trigger = json_get_int_field(body, "enter_trigger", &trigger);
     int has_psave = json_get_int_field(body, "power_save", &power_save);
     int has_ppct = json_get_int_field(body, "power_save_pct", &power_pct);
     int has_pbright = json_get_int_field(body, "power_save_bright", &power_bright);
     int has_pclock = json_get_int_field(body, "power_save_clock_sec", &power_clock);
-    if (!has_en && !has_idle && !has_clock && !has_voice && !has_home &&
+    if (!has_en && !has_idle && !has_clock && !has_voice && !has_home && !has_trigger &&
         !has_psave && !has_ppct && !has_pbright && !has_pclock && !has_chat) {
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"no config fields\"}");
         return;
@@ -4998,6 +5071,10 @@ static void web_api_config(int fd, const char *body)
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"home_longpress_ms out of range 300-5000\"}");
         return;
     }
+    if (has_trigger && (trigger < ENTER_TRIGGER_HOME_LONG || trigger > ENTER_TRIGGER_BACK_SHORT)) {
+        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"enter_trigger out of range 0-3\"}");
+        return;
+    }
     int any_power = has_psave || has_ppct || has_pbright || has_pclock;
     if (config_update_fields(has_en, enabled, has_idle, idle, has_clock, clock,
                              has_voice, voice, has_home, home, 0, NULL,
@@ -5005,22 +5082,23 @@ static void web_api_config(int fd, const char *body)
                              has_ppct ? power_pct : g_cfg.power_save_pct,
                              has_pbright ? power_bright : g_cfg.power_save_bright,
                              has_pclock ? power_clock : g_cfg.power_save_clock_sec,
-                             has_chat, has_chat ? chat_url : g_cfg.chat_url) != 0) {
+                             has_chat, has_chat ? chat_url : g_cfg.chat_url,
+                             has_trigger, has_trigger ? trigger : g_cfg.enter_trigger) != 0) {
         web_send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save config failed\"}");
         return;
     }
     char resp[1024];
     snprintf(resp, sizeof(resp),
              "{\"ok\":true,\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,"
-             "\"voice_end_sec\":%d,\"home_longpress_ms\":%d,"
+             "\"voice_end_sec\":%d,\"home_longpress_ms\":%d,\"enter_trigger\":%d,"
              "\"power_save\":%d,\"power_save_pct\":%d,"
              "\"power_save_bright\":%d,\"power_save_clock_sec\":%d}",
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec,
-             g_cfg.voice_end_sec, g_cfg.home_longpress_ms,
+             g_cfg.voice_end_sec, g_cfg.home_longpress_ms, g_cfg.enter_trigger,
              g_cfg.power_save, g_cfg.power_save_pct,
              g_cfg.power_save_bright, g_cfg.power_save_clock_sec);
-    log_msg("web config saved: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d VOICE_END_SEC=%d HOME_LONGPRESS_MS=%d",
-            g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec, g_cfg.home_longpress_ms);
+    log_msg("web config saved: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d VOICE_END_SEC=%d HOME_LONGPRESS_MS=%d ENTER_TRIGGER=%d",
+            g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec, g_cfg.home_longpress_ms, g_cfg.enter_trigger);
     web_send_json(fd, "200 OK", resp);
 }
 
@@ -5458,6 +5536,11 @@ int main(int argc, char **argv)
                     g_last_key_code = 0;
                     g_home_down = 0;
                     g_home_long_release = 0;
+                    g_home_double_release = 0;
+                    g_home_last_up_ms = 0;
+                    g_back_down = 0;
+                    g_back_long_release = 0;
+                    g_back_short_release = 0;
                     set_backlight_off();
                     g_clock_front = -1;
                     g_state = ST_SCREEN_OFF;
@@ -5518,15 +5601,24 @@ int main(int argc, char **argv)
             }
 
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
-                if (g_home_long_release) {
+                const char *trigger_reason = NULL;
+                if (g_home_long_release) trigger_reason = "home-longpress";
+                else if (g_home_double_release) trigger_reason = "home-double";
+                else if (g_back_long_release) trigger_reason = "back-longpress";
+                else if (g_back_short_release) trigger_reason = "back-press";
+                if (trigger_reason) {
                     g_home_long_release = 0;
-                    int r = enter_clock("home-longpress");
+                    g_home_double_release = 0;
+                    g_back_long_release = 0;
+                    g_back_short_release = 0;
+                    int r = enter_clock(trigger_reason);
                     if (r == 0) {
                         g_home_down = 0;
+                        g_back_down = 0;
                         continue;
                     }
                     if (r == -2) {
-                        log_msg("launcher watchdog margin low, home-longpress canceled");
+                        log_msg("launcher watchdog margin low, %s canceled", trigger_reason);
                     } else {
                         log_msg("enter clock failed (%d), reset idle timer", r);
                     }
@@ -5554,6 +5646,9 @@ int main(int argc, char **argv)
             } else {
                 /* sair 活跃或时钟功能关闭时, 丢弃长按/预览标记 */
                 g_home_long_release = 0;
+                g_home_double_release = 0;
+                g_back_long_release = 0;
+                g_back_short_release = 0;
                 g_web_show_request = 0;
             }
             wait_for_events(200);

@@ -108,7 +108,15 @@
       <label class="field">语音结束回时钟（秒）
         <input id="cfgVoiceEnd" type="number" min="1" max="120">
       </label>
-      <label class="field">长按 HOME 唤出（毫秒）
+      <label class="field">进入时钟方式
+        <select id="cfgEnterTrigger">
+          <option value="0">长按 HOME</option>
+          <option value="1">双击 HOME</option>
+          <option value="2">长按返回键</option>
+          <option value="3">短按返回键</option>
+        </select>
+      </label>
+      <label class="field"><span id="cfgHomeLabel">长按 HOME 唤出（毫秒）</span>
         <input id="cfgHome" type="number" min="300" max="5000" step="100">
       </label>
       <label class="field">待机时钟功能
@@ -213,11 +221,16 @@ function render(){
   const curStyle = (state.styles || []).find(s => s.id === cur);
   $('curLabel').textContent = '当前风格：' + (curStyle ? curStyle.name : cur);
   $('dot').classList.remove('busy');
-  $('meta').innerHTML = `无操作 <b>${state.idle_sec ?? '-'}</b>s 进入 · 语音结束 <b>${state.voice_end_sec ?? '-'}</b>s 回时钟 · 显示 <b>${state.clock_sec ?? '-'}</b>s 息屏 · 长按 HOME <b>${((state.home_longpress_ms ?? 0)/1000).toFixed(1)}</b>s`;
+  const trigNames = ['长按 HOME', '双击 HOME', '长按返回键', '短按返回键'];
+  const trigMode = Number(state.enter_trigger ?? 0);
+  const trigLong = (trigMode === 0 || trigMode === 2);
+  $('meta').innerHTML = `无操作 <b>${state.idle_sec ?? '-'}</b>s 进入 · 语音结束 <b>${state.voice_end_sec ?? '-'}</b>s 回时钟 · 显示 <b>${state.clock_sec ?? '-'}</b>s 息屏 · 进入 <b>${trigNames[trigMode] || trigNames[0]}</b>${trigLong ? ' <b>' + ((state.home_longpress_ms ?? 0) / 1000).toFixed(1) + '</b>s' : ''}`;
   if($('cfgIdle')) $('cfgIdle').value = state.idle_sec ?? 30;
   if($('cfgClock')) $('cfgClock').value = state.clock_sec ?? 30;
   if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = state.voice_end_sec ?? 10;
+  if($('cfgEnterTrigger')) $('cfgEnterTrigger').value = String(trigMode);
   if($('cfgHome')) $('cfgHome').value = state.home_longpress_ms ?? 1500;
+  updateTriggerUi();
   if($('cfgEnabled')) $('cfgEnabled').checked = Number(state.enabled ?? 1) !== 0;
   if($('cfgPowerSave')) $('cfgPowerSave').checked = Number(state.power_save ?? 1) !== 0;
   if($('cfgPowerPct')) $('cfgPowerPct').value = state.power_save_pct ?? 20;
@@ -285,6 +298,7 @@ async function saveConfig(){
     idle_sec: Number($('cfgIdle').value),
     clock_sec: Number($('cfgClock').value),
     voice_end_sec: Number($('cfgVoiceEnd').value),
+    enter_trigger: Number($('cfgEnterTrigger').value),
     home_longpress_ms: Number($('cfgHome').value),
     enabled: $('cfgEnabled').checked ? 1 : 0,
     power_save: $('cfgPowerSave').checked ? 1 : 0,
@@ -316,6 +330,18 @@ async function saveConfig(){
 $('btnShow').addEventListener('click', showNow);
 $('btnRefresh').addEventListener('click', fetchStyles);
 $('btnSaveCfg').addEventListener('click', saveConfig);
+
+function updateTriggerUi(){
+  const sel = $('cfgEnterTrigger'), label = $('cfgHomeLabel'), home = $('cfgHome');
+  if(!sel) return;
+  const mode = Number(sel.value || 0);
+  const isLong = (mode === 0 || mode === 2);
+  if(label) label.textContent = mode === 2 ? '长按返回键时长（毫秒）' : (mode === 0 ? '长按 HOME 时长（毫秒）' : '长按时长（当前模式未使用）');
+  if(home) home.disabled = !isLong;
+  if(home && home.parentElement) home.parentElement.style.opacity = isLong ? '1' : '.55';
+}
+if($('cfgEnterTrigger')) $('cfgEnterTrigger').addEventListener('change', updateTriggerUi);
+updateTriggerUi();
 
 /* 省电模式亮度滑块 1–100%（100% = 满亮度 900） */
 (function initPowerBrightSlider(){
