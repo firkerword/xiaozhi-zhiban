@@ -291,6 +291,7 @@ static uint64_t g_cat_last_ms = 0;
 static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
 static int g_prev_sair_active = 0;
+static int g_sair_rise_pending = 0;
 static uint64_t g_voice_end_ms = 0;
 
 /* 配置热重载 */
@@ -5474,10 +5475,13 @@ int main(int argc, char **argv)
                 g_last_wd_refresh_ms = now;
                 launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
             }
-            if (now - g_last_screen_timer_reset_ms >= 10000) {
-                g_last_screen_timer_reset_ms = now;
-                msg_server_send_cmd(0x2c2e);
-            }
+        }
+        /* 正常待机也持续重置系统屏保计时，避免 launcher 先进入 idle_box 屏保；
+         * 待机统一由 xclock 接管，语音唤醒时才能先退出屏保再让 launcher 处理唤醒消息 */
+        if ((g_launcher_pid > 0 || g_state == ST_NORMAL) &&
+            now - g_last_screen_timer_reset_ms >= 10000) {
+            g_last_screen_timer_reset_ms = now;
+            msg_server_send_cmd(0x2c2e);
         }
 
         /* 每 200ms 读一次 sair 状态 */
@@ -5490,6 +5494,8 @@ int main(int argc, char **argv)
                     g_voice_end_ms = now;      /* 语音会话结束, 稍后自动回时钟 */
                 else if (active)
                     g_voice_end_ms = 0;
+                if (active && !g_prev_sair_active)
+                    g_sair_rise_pending = 1;
                 g_prev_sair_active = active;
                 g_sair_idle = idle;
             } else {
@@ -5558,6 +5564,23 @@ int main(int argc, char **argv)
         }
 
         if (g_state == ST_NORMAL) {
+            if (g_sair_rise_pending) {
+                g_sair_rise_pending = 0;
+                /* 语音唤醒上升沿：先退出 launcher idle_box 屏保并回桌面，
+                 * 等 sair 延迟广播 0x235 时 launcher 才能正常打开对话场景 */
+                if (msg_server_send_cmd(0x2c30) == 0) {
+                    msleep(100);
+                    msg_server_send_cmd(0x2c2e);
+                    msleep(20);
+                }
+                inject_home_key(10);
+                msleep(80);
+                /* 第二下 HOME 退出 launcher idle_box 待机眼睛动画回桌面菜单 */
+                inject_home_key(10);
+                msleep(20);
+                set_backlight_on();
+                g_last_activity_ms = mono_ms();
+            }
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) g_voice_end_ms = 0;
             if (g_sim_wake) g_sim_wake = 0;
@@ -5695,7 +5718,13 @@ int main(int argc, char **argv)
                 const char *why = sair_active ? "voice" : "signal";
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
-                leave_clock(0, 0, why);
+                /* 语音唤醒必须退出 launcher 屏保回桌面，避免 0x235 被 idle_box 吞掉 */
+                if (sair_active) {
+                    g_sair_rise_pending = 0;
+                    leave_clock_to_menu(why);
+                } else {
+                    leave_clock(0, 0, why);
+                }
                 load_config();
                 continue;
             }
@@ -5934,7 +5963,12 @@ int main(int argc, char **argv)
                         continue;
                     }
                 }
-                wake_from_screen_off(why);
+                if (sair_active) {
+                    g_sair_rise_pending = 0;
+                    leave_clock_to_menu(why);
+                } else {
+                    wake_from_screen_off(why);
+                }
                 load_config();
                 continue;
             }

@@ -2440,6 +2440,21 @@ static void check_timeouts(app_context_t *app)
  *        - Idle: 开始新会话
  * @param app 应用上下文指针
  */
+static void delay_ms_blocking(int ms)
+{
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    for (;;)
+    {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long elapsed = (now.tv_sec - start.tv_sec) * 1000L +
+                       (now.tv_nsec - start.tv_nsec) / 1000000L;
+        if (elapsed >= ms)
+            break;
+        poll(NULL, 0, (int)(ms - elapsed));
+    }
+}
+
 static void process_pending_wakeup(app_context_t *app)
 {
     /* 先判事件再进闸门: use_limit 拦截含播提示音副作用, 若放在 pending
@@ -2535,9 +2550,13 @@ static void process_pending_wakeup(app_context_t *app)
         PLOG_I("WAKEUP", "音频预缓存已启动, 唤醒后音频将被缓存");
     }
 
-    broadcast_sair_awake(app->pending_wakeup_type);
-
+    /* 先切到 Connecting: 写入状态文件并唤醒屏幕/退出时钟屏保,
+     * 等 xclock 恢复 launcher 桌面后再广播唤醒消息，避免 launcher
+     * 在待机屏保/idle_box 状态吞掉 0x235 导致无字幕、无回应 */
     state_machine_transition(&app->sm, kStateConnecting);
+    display_ctrl_wake_display("voice-wake");
+    delay_ms_blocking(800);
+    broadcast_sair_awake(app->pending_wakeup_type);
 }
 
 /**
@@ -3304,7 +3323,14 @@ int main(int argc, char *argv[])
         /* 处理各类挂起事件 */
         process_pending_wakeup(app);
         process_pending_key(app, &app->pending_key_exit, "BACK键退出", "user_key_exit");
-        process_pending_key(app, &app->pending_key_home, "HOME键", "user_key_home");
+        if (app->pending_key_home && app->in_session &&
+            get_time_ms() - app->last_wakeup_ms < 2500) {
+            /* xclock 在语音唤醒时注入 HOME 退出 launcher 屏保，忽略这段合成按键 */
+            PLOG_I("KEY", "唤醒窗口内忽略 HOME 键(自动退出屏保)");
+            app->pending_key_home = 0;
+        } else {
+            process_pending_key(app, &app->pending_key_home, "HOME键", "user_key_home");
+        }
 
         /* 字幕打字机推进 + 自动清屏 */
         subtitle_typing_tick();
