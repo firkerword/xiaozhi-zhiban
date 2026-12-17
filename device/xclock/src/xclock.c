@@ -5955,11 +5955,14 @@ int main(int argc, char **argv)
                 g_abs_tap_armed = 0;
                 g_abs_tap_ready = 0;
                 if (key_code == GOODIX_KEY_WAKE && user_input && !sair_active) {
-                    /* ???????????????????? launcher??????? */
+                    /* ????????????????/???? launcher ?
+                     * IDLE_BOX_SCREEN_OFF ?????????????????? */
                     log_msg("screen-off wake key=%d -> launcher wake", key_code);
+                    msg_server_send_cmd(0x2c30);
+                    msg_server_send_cmd(0x2c2e);
                     wake_from_screen_off("wake-key");
                     load_config();
-                    msleep(15);
+                    msleep(120);
                     inject_goodix_key(key_code, 40);
                     continue;
                 }
