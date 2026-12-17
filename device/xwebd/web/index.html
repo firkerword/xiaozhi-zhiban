@@ -711,7 +711,12 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         var before = 0;
         try{ var d0 = await getJson('/api/plugins'); var arr0 = d0.plugins || []; for(var i=0;i<arr0.length;i++){ if(arr0[i].name === 'demo'){ before = arr0[i].restarts || 0; break; } } }catch(e){}
         var t0 = Date.now();
-        try{ await fetch('/api/plugin/demo/crash', {cache:'no-store'}); }catch(e){}
+        try{
+          var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+          var tid = ctrl ? setTimeout(function(){ try{ ctrl.abort(); }catch(e){} }, 2500) : null;
+          await fetch('/api/plugin/demo/crash', {cache:'no-store', signal: ctrl ? ctrl.signal : undefined});
+          if(tid) clearTimeout(tid);
+        }catch(e){}
         var recovered = false, after = before;
         for(var k=0;k<24;k++){
           await sleep(500);
@@ -739,24 +744,30 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         state.demoBusy = true;
         var btn = instBox.querySelector('[data-demo-test]');
         if(btn) btnBusy(btn, true, '测试中…');
-        await runSafe(true);
-        await runCrash();
-        apply('online', await checkOnline());
-        summary(); stamp();
+        try{
+          await runSafe(true);
+          await runCrash();
+          apply('online', await checkOnline());
+          summary(); stamp();
+        }catch(e){
+          demoRes.crash = {ok:false, msg:'测试异常'};
+          setItem('crash', 'fail', '测试异常');
+          summary(); stamp();
+        }finally{
         state.demoBusy = false;
         if(btn) btnBusy(btn, false, '运行测试');
+        }
       }
       async function autoRefresh(){
         if(state.demoBusy || document.hidden || state.tab !== 'plugins') return;
         if(!$('demoTestPanel')) return;
         state.demoBusy = true;
-        await runSafe(false);
-        state.demoBusy = false;
+        try{ await runSafe(false); }catch(e){}finally{ state.demoBusy = false; }
       }
-      if(instBox.querySelector('[data-demo-test]')) instBox.querySelectorAll('[data-demo-test]').forEach(function(b){ b.addEventListener('click', function(){ runAll(); }); });
+      if(instBox.querySelector('[data-demo-test]')) instBox.querySelectorAll('[data-demo-test]').forEach(function(b){ b.addEventListener('click', function(){ state.demoBusy = false; runAll(); }); });
       renderRows();
       state.demoBusy = true;
-      runSafe(true).then(function(){ state.demoBusy = false; });
+      runSafe(true).catch(function(){}).then(function(){ state.demoBusy = false; });
       state.demoTimer = setInterval(autoRefresh, 10000);
     }
     initDemoTest(instBox);
