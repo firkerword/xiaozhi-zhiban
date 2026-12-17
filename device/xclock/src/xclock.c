@@ -3052,6 +3052,21 @@ static void leave_clock_to_menu(const char *reason, int send_home)
     g_back_long_release = 0;
     g_back_short_release = 0;
 
+    if (!send_home) {
+        /* ???????????????/??????? launcher ???????? */
+        msg_server_send_cmd(0x2c30);
+        msg_server_send_cmd(0x2c2e);
+        if (g_fb) memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+        fb_write_pan_page(g_launcher_fb_page);
+        g_clock_front = -1;
+        if (g_launcher_pid > 0) { kill(g_launcher_pid, SIGCONT); g_launcher_pid = 0; }
+        set_backlight_on();
+        g_state = ST_NORMAL;
+        g_last_activity_ms = mono_ms();
+        log_msg("leave CLOCK (%s) -> WAKE (fast)", reason);
+        return;
+    }
+
     if (msg_server_send_cmd(0x2c30) == 0) {
         msleep(100);
         msg_server_send_cmd(0x2c2e);
@@ -5703,7 +5718,7 @@ int main(int argc, char **argv)
                 if (fwd_wake) {
                     /* ?????????????????????? launcher?
                      * ???????????????/???? */
-                    msleep(80);
+                    msleep(15);
                     log_msg("forward wake key=%d to launcher after clock exit", key_code);
                     inject_goodix_key(key_code, 40);
                 }
@@ -5944,7 +5959,7 @@ int main(int argc, char **argv)
                     log_msg("screen-off wake key=%d -> launcher wake", key_code);
                     wake_from_screen_off("wake-key");
                     load_config();
-                    msleep(80);
+                    msleep(15);
                     inject_goodix_key(key_code, 40);
                     continue;
                 }
@@ -5966,7 +5981,7 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            wait_for_events(200);
+            wait_for_events(40);
         }
     }
 
