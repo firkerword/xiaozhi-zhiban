@@ -328,9 +328,10 @@ static int g_tap_x = 0;
 static int g_tap_y = 0;
 static int g_key_input = 0;
 static int g_last_key_code = 0;
-static uint64_t g_status_dbl_tap_ms = 0;
-static int g_status_dbl_tap_x = 0;
-static int g_status_dbl_tap_y = 0;
+static int g_swipe_clock_ready = 0;
+static int g_touch_start_x = -1;
+static int g_touch_start_y = -1;
+static uint64_t g_touch_start_ms = 0;
 static uint64_t g_touch_abs_ms = 0;
 static int g_settings_sel = 0;
 static int g_abs_tap_armed = 0;
@@ -855,6 +856,24 @@ static int msg_server_send_cmd(int cmd)
 
 
 
+static void touch_check_left_swipe(uint64_t now_ms)
+{
+    if (g_touch_start_x >= 0 && g_touch_start_y >= 0) {
+        int dx = g_touch_x - g_touch_start_x;
+        int dy = g_touch_y - g_touch_start_y;
+        uint64_t dur = now_ms - g_touch_start_ms;
+        if (g_touch_start_x <= 48 && dx >= 120 && abs(dy) <= 100 &&
+            dur <= 1200 && g_abs_fired) {
+            g_swipe_clock_ready = 1;
+            log_msg("left swipe detected: start=(%d,%d) end=(%d,%d) dx=%d dy=%d dur=%llums",
+                    g_touch_start_x, g_touch_start_y, g_touch_x, g_touch_y, dx, dy,
+                    (unsigned long long)dur);
+        }
+    }
+    g_touch_start_x = -1;
+    g_touch_start_y = -1;
+}
+
 static int drain_inputs(int *wake)
 {
     int got = 0;
@@ -879,7 +898,11 @@ static int drain_inputs(int *wake)
                         g_abs_have_xy = 0;
         g_abs_have_x = 0;
         g_abs_have_y = 0;
+                        g_touch_start_x = -1;
+                        g_touch_start_y = -1;
+                        g_touch_start_ms = mono_ms();
                     } else {
+                        touch_check_left_swipe(mono_ms());
                         if (g_touch_down && !g_abs_fired) {
                             uint64_t dur = mono_ms() - g_touch_down_ms;
                             if (dur < 2500) {
@@ -898,22 +921,27 @@ static int drain_inputs(int *wake)
                 } else if (ev.code == ABS_MT_POSITION_X) {
                     g_touch_abs_ms = mono_ms();
                     g_abs_tap_armed = 1;
-                    if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_x = 0; g_abs_have_y = 0; }
+                    if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_x = 0; g_abs_have_y = 0; g_touch_start_x = -1; g_touch_start_y = -1; g_touch_start_ms = mono_ms(); }
+                    int first_x = !g_abs_have_x;
                     g_abs_have_x = 1;
                     g_abs_have_xy = (g_abs_have_x && g_abs_have_y);
                     g_touch_x = ev.value;
                     if (g_touch_x < 0) g_touch_x = 0;
                     if (g_touch_x > LS_W - 1) g_touch_x = LS_W - 1;
+                    if (first_x && g_touch_start_x < 0) { g_touch_start_x = g_touch_x; g_touch_start_ms = mono_ms(); }
                 } else if (ev.code == ABS_MT_POSITION_Y) {
                     g_touch_abs_ms = mono_ms();
                     g_abs_tap_armed = 1;
-                    if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_x = 0; g_abs_have_y = 0; }
+                    if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_x = 0; g_abs_have_y = 0; g_touch_start_x = -1; g_touch_start_y = -1; g_touch_start_ms = mono_ms(); }
+                    int first_y = !g_abs_have_y;
                     g_abs_have_y = 1;
                     g_abs_have_xy = (g_abs_have_x && g_abs_have_y);
                     g_touch_y = ev.value;
                     if (g_touch_y < 0) g_touch_y = 0;
                     if (g_touch_y > LS_H - 1) g_touch_y = LS_H - 1;
+                    if (first_y && g_touch_start_y < 0) g_touch_start_y = g_touch_y;
                 } else if (ev.code == ABS_MT_TOUCH_MAJOR && ev.value == 0 && g_abs_active) {
+                    touch_check_left_swipe(mono_ms());
                     if (g_touch_down && !g_abs_fired) {
                         uint64_t dur = mono_ms() - g_touch_down_ms;
                         if (dur < 2500) {
@@ -950,6 +978,7 @@ static int drain_inputs(int *wake)
         g_abs_have_y = 0; }
                         got = 1;
                     } else if (ev.value == 0) {
+                        touch_check_left_swipe(mono_ms());
                         if (g_touch_down && !g_abs_fired) {
                             uint64_t dur = mono_ms() - g_touch_down_ms;
                             if (dur < 2500) {
@@ -5597,31 +5626,19 @@ int main(int argc, char **argv)
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) g_voice_end_ms = 0;
             if (g_sim_wake) g_sim_wake = 0;
-            /* ???????????????? */
-            if ((g_abs_tap_ready || g_tap_pending) && g_cfg.enabled && g_sair_idle && !sair_active) {
-                int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
-                int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
-                if (ty >= 0 && ty <= 90) {
-                    uint64_t tnow = mono_ms();
-                    if (g_status_dbl_tap_ms && tnow - g_status_dbl_tap_ms <= 600 &&
-                        abs(tx - g_status_dbl_tap_x) <= 200 && abs(ty - g_status_dbl_tap_y) <= 90) {
-                        g_status_dbl_tap_ms = 0;
-                        int gr = enter_clock("status-double-tap");
-                        if (gr == 0) {
-                            log_msg("status bar double-tap -> enter clock");
-                            g_tap_pending = 0;
-                            g_abs_tap_ready = 0;
-                            g_abs_tap_armed = 0;
-                            continue;
-                        }
-                        if (gr != -2) log_msg("status double-tap enter clock failed (%d)", gr);
-                    } else {
-                        g_status_dbl_tap_ms = tnow;
-                        g_status_dbl_tap_x = tx;
-                        g_status_dbl_tap_y = ty;
+            /* ???????????? */
+            if (g_swipe_clock_ready) {
+                g_swipe_clock_ready = 0;
+                if (g_cfg.enabled && g_sair_idle && !sair_active) {
+                    int sr = enter_clock("swipe-left-edge");
+                    if (sr == 0) {
+                        log_msg("left-edge swipe -> enter clock");
+                        g_tap_pending = 0;
+                        g_abs_tap_ready = 0;
+                        g_abs_tap_armed = 0;
+                        continue;
                     }
-                } else {
-                    g_status_dbl_tap_ms = 0;
+                    if (sr != -2) log_msg("swipe enter clock failed (%d)", sr);
                 }
             }
             g_tap_pending = 0;
