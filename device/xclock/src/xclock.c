@@ -1992,6 +1992,11 @@ static void draw_pixel_cat_face(const clock_theme_t *th, uint64_t phase_ms)
             draw_pixel_block(x0 + c * cell, y0 + r * cell, cell, cell, th->col_time);
         }
     }
+    /* 两侧各两根方块胡须（上排齐脸边，下排随脸颊收窄） */
+    draw_pixel_block(x0 - 2 * cell, y0 + 5 * cell, 2 * cell, cell, th->col_time);
+    draw_pixel_block(x0 + 11 * cell, y0 + 5 * cell, 2 * cell, cell, th->col_time);
+    draw_pixel_block(x0 - 1 * cell, y0 + 7 * cell, 2 * cell, cell, th->col_time);
+    draw_pixel_block(x0 + 10 * cell, y0 + 7 * cell, 2 * cell, cell, th->col_time);
 }
 
 /* 像素小猫底部奔跑：前腿/后腿成对摆动的腾跃跑姿 + 轻微起伏 + 速度线，10 秒一轮 */
