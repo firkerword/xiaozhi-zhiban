@@ -285,6 +285,7 @@ static int g_render_second = -1;
 static int g_render_date = -1;
 static int g_render_style = -1;
 static int g_clock_front = -1; /* 时钟双缓冲当前可见页(0/1), -1=未使用翻页 */
+static int g_launcher_fb_page = 0;
 static uint64_t g_cat_phase_ms = 0;   /* 像素点阵底部小猫动画相位 0..9999ms */
 static uint64_t g_cat_last_ms = 0;
 
@@ -2956,6 +2957,7 @@ static int enter_clock(const char *reason)
     /* 确保背光亮起（即使之前被其它进程关闭也接管点亮） */
     g_clock_front = fb_read_pan_page();
     if (g_clock_front < 0) g_clock_front = 0;
+    g_launcher_fb_page = g_clock_front;
     g_clock_start_ms = mono_ms();
     g_cat_phase_ms = 0;
     g_cat_last_ms = g_clock_start_ms;
@@ -2977,7 +2979,7 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
     if (g_fb) {
         memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
     }
-    fb_show_page0();
+    fb_write_pan_page(g_launcher_fb_page);
     g_clock_front = -1;
     g_home_down = 0;
     g_home_long_release = 0;
@@ -3085,7 +3087,7 @@ static void leave_clock_to_menu(const char *reason)
     }
     if (!changed) {
         if (g_fb) memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
-        fb_show_page0();
+        fb_write_pan_page(g_launcher_fb_page);
     }
     g_clock_front = -1;
     g_last_activity_ms = mono_ms();
