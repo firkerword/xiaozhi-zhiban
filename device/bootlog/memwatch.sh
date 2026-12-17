@@ -24,28 +24,38 @@ log_line() {
     fi
 }
 
-memfree() { awk '/^MemFree:/{print $2}' /proc/meminfo; }
-cached() { awk '/^Cached:/{print $2}' /proc/meminfo; }
+read_mem() {
+    MEMFREE=0; MEMCACHED=0
+    while read k v rest; do
+        case "$k" in
+            MemFree:) MEMFREE=$v ;;
+            Cached:) MEMCACHED=$v ;;
+        esac
+    done < /proc/meminfo
+}
 launcher_pids() { pidof launcher 2>/dev/null; }
 rss_summary() {
     awk '/^Name:[ \t]/{n=$2} /^VmRSS:/{r[n]+=$2} END{printf "launcher=%dk sair=%dk xclock=%dk msg=%dk audio=%dk", r["launcher"], r["sair_main"], r["xclock"], r["msg_server"], r["audio_service"]}' /proc/[0-9]*/status 2>/dev/null
 }
+# Scan /proc with shell builtins only (no fork per process). Protect core UI,
+# audio_service (manager reboots if it dies), network and bridge from OOM.
 tune_oom() {
-    for name in manager launcher sair_main xclock msg_server mqtt_handle mqtt_handle.bin smart_player; do
-        for p in $(pidof "$name" 2>/dev/null); do
-            cur=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
-            if [ "$cur" != "-300" ]; then
-                echo -300 > "/proc/$p/oom_score_adj" 2>/dev/null
-            fi
-        done
-    done
-    for name in music_player olmedia_service; do
-        for p in $(pidof "$name" 2>/dev/null); do
-            cur=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
-            if [ "$cur" != "500" ]; then
-                echo 500 > "/proc/$p/oom_score_adj" 2>/dev/null
-            fi
-        done
+    for p in /proc/[0-9]*; do
+        name=""
+        read name 2>/dev/null < "$p/comm" || continue
+        case "$name" in
+            manager|launcher|sair_main|xclock|msg_server|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|smart_player|audio_service|wifiNetd|eventlogd|xwebd)
+                target=-300 ;;
+            music_player|olmedia_service)
+                target=500 ;;
+            *)
+                continue ;;
+        esac
+        cur=""
+        read cur 2>/dev/null < "$p/oom_score_adj"
+        if [ "$cur" != "$target" ]; then
+            echo "$target" 2>/dev/null > "$p/oom_score_adj"
+        fi
     done
 }
 
@@ -67,28 +77,29 @@ disable_optional_media() {
 }
 
 now=$(date +%s)
-free=$(memfree); cache=$(cached)
+read_mem; free=$MEMFREE; cache=$MEMCACHED
 lp=$(launcher_pids); set -- $lp; n=$#
 detail=$(rss_summary)
 tune_oom
 disable_optional_media
 log_line "memwatch start free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} $detail"
-last_alert=0
+last_alert=$now
 last_beat=$now
 last_reclaim=0
+loop=0
 
 while true; do
     now=$(date +%s)
     tune_oom
     disable_optional_media
-    free=$(memfree); cache=$(cached)
+    read_mem; free=$MEMFREE; cache=$MEMCACHED
     lp=$(launcher_pids); set -- $lp; n=$#
     wx=$(pidof mqtt_handle 2>/dev/null)
-    if [ -n "$free" ] && [ "$free" -lt 1800 ] && [ -n "$cache" ] && [ "$cache" -gt 4000 ] \
-       && [ $((now - last_reclaim)) -ge 60 ]; then
+    if [ -n "$free" ] && [ "$free" -lt 500 ] && [ -n "$cache" ] && [ "$cache" -gt 4000 ] \
+       && [ $((now - last_reclaim)) -ge 300 ]; then
         last_reclaim=$now
         echo 1 > /proc/sys/vm/drop_caches 2>/dev/null
-        free2=$(memfree)
+        read_mem; free2=$MEMFREE
         log_line "RECLAIM drop_caches free_before=${free}kB free_after=${free2}kB cached_before=${cache}kB"
         free=$free2
     fi
@@ -103,7 +114,7 @@ while true; do
         alert="LOW_MEM"
     fi
     if [ -n "$alert" ]; then
-        if [ $((now - last_alert)) -ge 10 ]; then
+        if [ $((now - last_alert)) -ge 180 ]; then
             last_alert=$now
             detail=$(rss_summary)
             log_line "ALERT $alert free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
@@ -113,5 +124,8 @@ while true; do
         detail=$(rss_summary)
         log_line "ok free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
-    sleep 15
+    # Poll quickly right after boot so music_player/olmedia are stopped before
+    # they can exhaust RAM; settle to a 15s interval afterwards.
+    if [ "$loop" -lt 10 ]; then sleep 2; else sleep 15; fi
+    loop=$((loop + 1))
 done

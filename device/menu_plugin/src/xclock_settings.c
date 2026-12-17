@@ -1,10 +1,15 @@
-#include <stdlib.h>
+#include "xclock_common.h"
+
 extern int applib_init(int argc, char **argv);
 extern int applib_quit(void);
-int main(int argc, char **argv) {
+
+int main(int argc, char **argv)
+{
     applib_init(argc, argv);
-    int rc = system("wget -q -O /dev/null http://127.0.0.1:8090/api/settings/open && touch /var/upgrade/menu_plugin.ok && touch /var/upgrade/menu_plugin2_clock.ok");
-    (void)rc;
+    if (xc_api_get("/api/settings/open") == 0) {
+        xc_touch_once("/var/upgrade/menu_plugin.ok");
+        xc_touch_once("/var/upgrade/menu_plugin2_clock.ok");
+    }
     applib_quit();
     return 0;
 }

@@ -3532,6 +3532,19 @@ int main(int argc, char *argv[])
         /* 检查各类超时 */
         check_timeouts(app);
 
+        /* 菜单/接口唤醒触发：每轮主循环检查，避免最多 2 秒延迟 */
+        {
+            struct stat trigger_st;
+            if (stat("/tmp/xiaozhi_wakeup_trigger", &trigger_st) == 0)
+            {
+                unlink("/tmp/xiaozhi_wakeup_trigger");
+                PLOG_I("DEBUG", "检测到模拟唤醒触发");
+                app->pending_wakeup = 1;
+                app->pending_wakeup_type = 0;
+                process_pending_wakeup(app);
+            }
+        }
+
         {
             uint64_t now_ms = get_time_ms();
             if (now_ms - last_slow_check_ms >= 2000)
@@ -3543,16 +3556,6 @@ int main(int argc, char *argv[])
                     xiaozhi_state_t _st = state_machine_get_state(&app->sm);
                     if (_st == kStateConnecting || _st == kStateListening || _st == kStateSpeaking)
                         display_ctrl_keep_awake();
-                }
-
-                struct stat trigger_st;
-                if (stat("/tmp/xiaozhi_wakeup_trigger", &trigger_st) == 0)
-                {
-                    unlink("/tmp/xiaozhi_wakeup_trigger");
-                    PLOG_I("DEBUG", "检测到模拟唤醒触发");
-                    app->pending_wakeup = 1;
-                    app->pending_wakeup_type = 0;
-                    process_pending_wakeup(app);
                 }
 
                 struct stat reload_st;
