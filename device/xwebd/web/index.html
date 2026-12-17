@@ -144,6 +144,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   <section id="view-status" class="view">
     <div class="stats" id="stats"><div class="loading" style="grid-column:1/-1">加载设备状态…</div></div>
     <div class="card">
+      <div class="card-head"><h2>电池详情</h2><span class="hint" id="battHint">电池守护插件</span></div>
+      <ul class="diag" id="batteryInfo"><li><span>加载电池详情…</span></li></ul>
+    </div>
+    <div class="card">
       <div class="card-head"><h2>快捷入口</h2><span class="hint">不依赖 Home Assistant，手机/电脑同一局域网可直接使用</span></div>
       <div class="actions">
         <a class="btn sm" id="linkClock" href="#" target="_blank" rel="noopener">时钟风格中心 :8090</a>
@@ -279,14 +283,18 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   /* ---------- 状态 ---------- */
   async function loadStatus(){
     try{
-      var rs = await Promise.all([getJson('/api/system'), getJson('/api/version')]);
-      var sys = rs[0], ver = rs[1];
+      var rs = await Promise.all([
+        getJson('/api/system'), getJson('/api/version'),
+        getJson('/api/plugin/battery/status').catch(function(){ return null; })
+      ]);
+      var sys = rs[0], ver = rs[1], bt = rs[2] || {};
       $('dot').classList.add('on');
       $('sub').textContent = '设备在线 · ' + (sys.wifi_ip || HOST) + ' · xwebd v' + (ver.version || '--');
+      var battPct = bt.capacity != null ? bt.capacity : sys.battery_cap;
       var items = [
         ['设备型号', sys.model || '--'], ['CPU', sys.cpu || '--'], ['CPU 占用', sys.cpu_usage != null ? sys.cpu_usage + '%' : '--'],
         ['运行时间', fmtUp(sys.uptime_s)], ['内存可用', fmtMB(sys.mem_free_kb) + ' / ' + fmtMB(sys.mem_total_kb)],
-        ['存储可用', fmtMB(sys.disk_free_kb) + ' / ' + fmtMB(sys.disk_total_kb)], ['电量', sys.battery_cap != null ? sys.battery_cap + '%' : '--'],
+        ['存储可用', fmtMB(sys.disk_free_kb) + ' / ' + fmtMB(sys.disk_total_kb)], ['电量', battPct != null ? battPct + '%' : '--'],
         ['WiFi', sys.wifi_connected ? pill('已连接','ok') : pill('未连接','bad')],
         ['语音助手', sys.assistant_running ? ('运行中 ' + (sys.assistant_version || '')) : (sys.assistant_installed ? '未运行' : '未安装')],
         ['内核', (sys.kernel || '--').split(' ').slice(0,3).join(' ')]
@@ -294,6 +302,33 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       $('stats').innerHTML = items.map(function(x){
         var isPill = typeof x[1] === 'string' && x[1].indexOf('<span class="pill') === 0;
         return '<div class="stat"><div class="k">'+esc(x[0])+'</div><div class="v">'+(isPill ? x[1] : esc(x[1]))+'</div></div>';
+      }).join('');
+      function fmtMin(m){
+        m = Math.floor(Number(m || 0));
+        if(m <= 0) return '--';
+        var h = Math.floor(m / 60), mm = m % 60;
+        return h ? (h + ' 小时 ' + mm + ' 分钟') : (mm + ' 分钟');
+      }
+      var bItems = [];
+      if(bt && bt.voltage_uv > 0){
+        var bv = (Number(bt.voltage_uv) / 1000000).toFixed(2) + ' V';
+        var bi = (Math.abs(Number(bt.current_ua || 0)) / 1000).toFixed(0) + ' mA';
+        bItems.push(['电池状态', (bt.charging ? '充电中' : '放电/待机') + (bt.status ? '（' + bt.status + '）' : '')]);
+        bItems.push(['当前电量', (bt.capacity != null ? bt.capacity : '--') + '%']);
+        bItems.push(['电池电压', bv]);
+        bItems.push(['电池电流', bi]);
+        if(bt.est_full_mah > 0) bItems.push(['估算容量', bt.est_full_mah + ' mAh']);
+        if(bt.charging && bt.est_charge_min > 0) bItems.push(['预计充满', fmtMin(bt.est_charge_min)]);
+        else if(!bt.charging && bt.est_remain_min > 0) bItems.push(['预计可用', fmtMin(bt.est_remain_min)]);
+        if(bt.fake_low_flag) bItems.push(['低电标记', '已触发']);
+        $('battHint').textContent = '电池守护插件 · ' + (bt.charging ? '充电中' : '放电/待机');
+      }else{
+        bItems.push(['当前电量', battPct != null ? battPct + '%' : '--']);
+        bItems.push(['插件状态', '未读取到电池守护插件数据']);
+        $('battHint').textContent = '电池守护插件未在线';
+      }
+      $('batteryInfo').innerHTML = bItems.map(function(x){
+        return '<li><span>'+esc(x[0])+'</span><b>'+esc(x[1])+'</b></li>';
       }).join('');
       $('foot').textContent = '智伴 1X · xwebd v' + (ver.version || '--') + ' · ' + (sys.model || '');
     }catch(e){
