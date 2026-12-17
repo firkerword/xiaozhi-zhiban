@@ -2953,11 +2953,6 @@ int main(int argc, char *argv[])
         }
     }
 
-    if (set_sched_priority() < 0)
-    {
-        PLOG_W("INIT", "设置调度优先级失败, 以普通优先级继续");
-    }
-
     if (is_hot_update)
     {
         PLOG_I("INIT", "热更新: 确保音频服务运行中");
@@ -3243,6 +3238,16 @@ int main(int argc, char *argv[])
         pthread_create(&app->msg_thread, &attr, msg_thread_func, app);
         pthread_attr_destroy(&attr);
         PLOG_I("INIT", "消息接收线程已启动 (64KB栈)");
+    }
+
+    /* 2026-12-17: 主线程 SCHED_RR 必须在 wakeup_init/vendor 线程创建之后再设置。
+     * Duilite 唤醒引擎(libduilite_fespl/libsair_asr)会在 asr_engine_init 中创建
+     * 8 个常驻轮询线程, 若此时主线程已是 SCHED_RR 优先级 8, 这些线程会继承
+     * 实时调度策略, 持续抢占普通优先级的 launcher/xclock/msg_server 等系统进程。
+     * 主线程的 RT 优先级只保留给自身事件循环, 显式 RT 线程仍由各自 setschedparam 设置。 */
+    if (set_sched_priority() < 0)
+    {
+        PLOG_W("INIT", "设置调度优先级失败, 以普通优先级继续");
     }
 
     PLOG_I("MAIN", "进入事件循环 (非阻塞)");

@@ -1,0 +1,34 @@
+#!/bin/sh
+# xclock_supervisor.sh - keep xclock alive and record abnormal exits.
+# Deploy to /var/upgrade/clock/xclock_supervisor.sh
+# Stop permanently:
+#   touch /var/upgrade/clock/.xclock_stop
+#   kill -TERM $(pidof xclock)
+DIR=/var/upgrade/clock
+LOG=$DIR/clock.log
+FLAG=$DIR/.xclock_stop
+cd "$DIR" || exit 1
+while true; do
+    if [ -f "$FLAG" ]; then
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] supervisor: stop flag found, exiting" >> "$LOG"
+        exit 0
+    fi
+    # Run xclock in the foreground (no -d) so the supervisor waits for the real
+    # process; xclock -d forks and exits 0 immediately.
+    ./xclock </dev/null >> "$LOG" 2>&1
+    rc=$?
+    # If xclock died while it had SIGSTOPped the launcher, release launcher first.
+    for p in $(pidof launcher); do
+        st=$(awk '{print $3}' /proc/$p/stat 2>/dev/null)
+        if [ "$st" = "T" ]; then
+            kill -CONT "$p" 2>/dev/null
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] supervisor: resumed launcher pid=$p" >> "$LOG"
+        fi
+    done
+    if [ -f "$FLAG" ]; then
+        echo "[$(date '+%Y-%m-%d %H:%M:%S')] supervisor: xclock stopped rc=$rc, stop flag set" >> "$LOG"
+        exit 0
+    fi
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] supervisor: xclock exited rc=$rc, restarting in 2s" >> "$LOG"
+    sleep 2
+done

@@ -68,9 +68,11 @@ device/xclock/
 | `/var/upgrade/clock/xclock.conf` | 配置文件（含 `STYLE=`） |
 | `/var/upgrade/clock/web/index.html` | 内置 Web 风格中心页面 |
 | `/var/upgrade/clock/previews/*.png` | 9 款风格缩略图 |
-| `/var/upgrade/clock/clock.log` | 运行日志 |
+| `/var/upgrade/clock/clock.log` | 运行日志（含崩溃信号与 supervisor 重启记录） |
+| `/var/upgrade/clock/xclock_supervisor.sh` | 守护脚本：xclock 异常退出后 2 秒自动重启并记录退出码 |
+| `/var/upgrade/clock/.xclock_stop` | 存在时 supervisor 不再重启（手动停用：`touch .xclock_stop; kill -TERM $(pidof xclock)`） |
 | `/var/upgrade/clock/README.txt` | 设备端说明 |
-| `/var/upgrade/test.sh` | 追加开机自启（仅在存在 xclock 时启动） |
+| `/var/upgrade/test.sh` | 开机自启（优先启动 supervisor） |
 | `/var/upgrade/test.sh.clock_backup` | 修改前的 `test.sh` 原始备份 |
 
 部署步骤（ADB root）：

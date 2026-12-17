@@ -408,6 +408,36 @@ static void handle_signal(int sig)
     else if (sig == SIGUSR1) g_sim_wake = 1;
 }
 
+/* 2026-12-17: 致命信号记录. 仅使用 async-signal-safe 的 write/raise/_exit,
+ * 避免崩溃时 printf 锁死; 退出码由 supervisor 记录, 这里额外留下信号与故障地址. */
+static void handle_fatal_signal(int sig, siginfo_t *si, void *ctx)
+{
+    (void)ctx;
+    char buf[160];
+    int n = 0;
+    const char *p = "\n[xclock] FATAL signal=";
+    while (*p) buf[n++] = *p++;
+    int v = sig;
+    char tmp[12];
+    int k = 0;
+    if (v == 0) tmp[k++] = '0';
+    while (v > 0) { tmp[k++] = (char)('0' + (v % 10)); v /= 10; }
+    while (k > 0) buf[n++] = tmp[--k];
+    p = " addr=0x";
+    while (*p) buf[n++] = *p++;
+    unsigned long a = (unsigned long)(si ? si->si_addr : (void *)0);
+    char hex[16];
+    int h = 0;
+    if (a == 0) hex[h++] = '0';
+    while (a > 0) { hex[h++] = "0123456789abcdef"[a & 15UL]; a >>= 4; }
+    while (h > 0) buf[n++] = hex[--h];
+    buf[n++] = '\n';
+    (void)!write(1, buf, (size_t)n);
+    signal(sig, SIG_DFL);
+    raise(sig);
+    _exit(128 + sig);
+}
+
 /* ---------------- 配置 ---------------- */
 static void trim(char *s)
 {
@@ -737,6 +767,9 @@ static void open_input_devices(void)
 static void grab_inputs(int on)
 {
     if (g_in_count <= 0) return;
+    /* 2026-12-17: 同一 fd 重复 EVIOCGRAB 会返回 EBUSY(自身已抓取), 幂等跳过避免日志噪声 */
+    if (on && g_in_grabbed) return;
+    if (!on && !g_in_grabbed) return;
     for (int i = 0; i < g_in_count; i++) {
         int r = ioctl(g_in_fds[i], EVIOCGRAB, on ? 1 : 0);
         if (on && r != 0) log_msg("EVIOCGRAB fd=%d failed: %s", g_in_fds[i], strerror(errno));
@@ -4916,10 +4949,48 @@ int main(int argc, char **argv)
     sigaction(SIGINT, &sa, NULL);
     sigaction(SIGUSR1, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
+    {
+        struct sigaction fsa;
+        memset(&fsa, 0, sizeof(fsa));
+        fsa.sa_sigaction = handle_fatal_signal;
+        sigemptyset(&fsa.sa_mask);
+        fsa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+        sigaction(SIGSEGV, &fsa, NULL);
+        sigaction(SIGBUS, &fsa, NULL);
+        sigaction(SIGABRT, &fsa, NULL);
+        sigaction(SIGILL, &fsa, NULL);
+        sigaction(SIGFPE, &fsa, NULL);
+    }
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     log_msg("xclock starting (pid=%d)", (int)getpid());
     load_config();
+
+    /* 2026-12-17: 异常重启自愈: 上次实例若在 CLOCK/SCREEN_OFF 崩溃, launcher 可能仍停在
+     * SIGSTOP(T) 且背光仍关闭; 新实例启动时先恢复, 避免黑板/launcher 看门狗超时重启。 */
+    {
+        int lpid = find_pid_by_comm("launcher");
+        if (lpid > 0) {
+            char spath[64], sbuf[512];
+            snprintf(spath, sizeof(spath), "/proc/%d/stat", lpid);
+            if (read_file_str(spath, sbuf, sizeof(sbuf)) > 0) {
+                char *rp = strrchr(sbuf, ')');
+                if (rp && rp[1] == ' ' && rp[2] == 'T') {
+                    kill(lpid, SIGCONT);
+                    log_msg("recover: resumed stopped launcher pid=%d", lpid);
+                }
+            }
+        }
+        if (read_file_int(BL_POWER, 0) != 0) {
+            g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
+            if (g_saved_brightness <= 0) g_saved_brightness = 400;
+            fb_show_page0();
+            write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
+            write_sysfs_int(BL_POWER, 0);
+            set_key_backlight(1);
+            log_msg("recover: restored backlight and fb page0");
+        }
+    }
 
     open_input_devices();
     if (g_in_count == 0) log_msg("warning: no input devices opened");

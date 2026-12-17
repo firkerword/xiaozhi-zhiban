@@ -266,8 +266,14 @@ fi
 if ! grep -qF '/var/upgrade/boot_watchdog.sh' "$TSH" 2>/dev/null; then
   printf '\n/var/upgrade/boot_watchdog.sh\n' >> "$TSH"
 fi
-if ! grep -qF '/var/upgrade/clock/xclock' "$TSH" 2>/dev/null; then
-  printf '\n# xclock standby clock\nif [ -x /var/upgrade/clock/xclock ]; then (cd /var/upgrade/clock && ./xclock -d </dev/null >> /var/upgrade/clock/clock.log 2>&1 &); fi\n' >> "$TSH"
+if ! grep -qF '/var/upgrade/eventlogd_init.sh' "$TSH" 2>/dev/null; then
+  printf '\n# persistent critical-event logger\nif [ -x /var/upgrade/eventlogd_init.sh ]; then /var/upgrade/eventlogd_init.sh; fi\n' >> "$TSH"
+fi
+if ! grep -qF '/var/upgrade/clock/xclock_supervisor.sh' "$TSH" 2>/dev/null; then
+  grep -vF '/var/upgrade/clock/xclock' "$TSH" > "$TSH.tmp" 2>/dev/null || true
+  cat "$TSH.tmp" > "$TSH" 2>/dev/null || true
+  rm -f "$TSH.tmp"
+  printf '\n# xclock standby clock (supervised)\nif [ -x /var/upgrade/clock/xclock_supervisor.sh ]; then (cd /var/upgrade/clock && ./xclock_supervisor.sh </dev/null >/dev/null 2>&1 &); elif [ -x /var/upgrade/clock/xclock ]; then (cd /var/upgrade/clock && ./xclock -d </dev/null >> /var/upgrade/clock/clock.log 2>&1 &); fi\n' >> "$TSH"
 fi
 if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
   if ! grep -qF 'menu_plugin_apply.sh' "$TSH" 2>/dev/null; then
@@ -275,7 +281,7 @@ if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
   fi
 fi
 chmod 755 "$TSH" 2>/dev/null || true
-for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/menu_plugin_apply.sh; do
+for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/menu_plugin_apply.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
 echo "test_sh_ok"
@@ -518,6 +524,11 @@ def main():
         p = ROOT / "device" / "xwebd" / "scripts" / script
         if p.exists():
             upload_file(transport, p, UPGRADE + "/" + script, 755, args.dry_run)
+    # 1b. persistent critical-event logger
+    upload_file(transport, ROOT / "device" / "bootlog" / "prebuilt" / "eventlogd",
+                UPGRADE + "/eventlogd", 755, args.dry_run)
+    upload_file(transport, ROOT / "device" / "bootlog" / "eventlogd_init.sh",
+                UPGRADE + "/eventlogd_init.sh", 755, args.dry_run)
 
     # 2. sair + resource
     upload_file(transport, ROOT / "device" / "assistant" / "prebuilt" / "sair",
@@ -534,6 +545,8 @@ def main():
     # 4. xclock
     upload_file(transport, ROOT / "device" / "xclock" / "prebuilt" / "xclock",
                 UPGRADE + "/clock/xclock", 755, args.dry_run)
+    upload_file(transport, ROOT / "device" / "xclock" / "xclock_supervisor.sh",
+                UPGRADE + "/clock/xclock_supervisor.sh", 755, args.dry_run)
     conf_remote = UPGRADE + "/clock/xclock.conf"
     conf_local = ROOT / "device" / "xclock" / "xclock.conf"
     if args.dry_run:
