@@ -29,6 +29,7 @@
 #include <sys/file.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <mqueue.h>
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -834,6 +835,32 @@ static void inject_goodix_key(int code, int hold_ms)
 static void inject_home_key(int hold_ms)
 {
     inject_goodix_key(GOODIX_KEY_HOME, hold_ms);
+}
+
+/* Send HOME directly to launcher's /gui_key_fifo mqueue instead of evdev, so
+ * msg_server does not play an extra key tone or route the key through sair. */
+static int inject_home_key_quiet(int hold_ms)
+{
+    mqd_t q = mq_open("/gui_key_fifo", O_WRONLY | O_NONBLOCK);
+    if (q == (mqd_t)-1) return -1;
+    struct { int r0; int code; unsigned int flags; int r3; } m;
+    memset(&m, 0, sizeof(m));
+    m.code = GOODIX_KEY_HOME;
+    m.flags = 0x20000000u; /* key down */
+    if (mq_send(q, (const char *)&m, 16, 0) != 0) {
+        mq_close(q);
+        return -1;
+    }
+    msleep(hold_ms);
+    memset(&m, 0, sizeof(m));
+    m.code = GOODIX_KEY_HOME;
+    m.flags = 0x4000000u; /* short key up */
+    if (mq_send(q, (const char *)&m, 16, 0) != 0) {
+        mq_close(q);
+        return -1;
+    }
+    mq_close(q);
+    return 0;
 }
 
 static int msg_server_send_cmd(int cmd)
@@ -5633,8 +5660,12 @@ int main(int argc, char **argv)
             }
             if (g_manual_dismiss_ms && now >= g_manual_dismiss_ms) {
                 g_manual_dismiss_ms = 0;
-                log_msg("manual exit: inject HOME to dismiss launcher idle eyes");
-                inject_home_key(10);
+                if (inject_home_key_quiet(20) == 0) {
+                    log_msg("manual exit: quietly dismissed launcher idle eyes");
+                } else {
+                    log_msg("manual exit: quiet HOME failed, fallback evdev HOME");
+                    inject_home_key(10);
+                }
             }
             if (g_sim_wake) g_sim_wake = 0;
             /* ???????????? */
