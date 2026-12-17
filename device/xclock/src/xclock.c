@@ -565,7 +565,7 @@ static void load_config(void)
     if (g_cfg.home_longpress_ms > 5000) g_cfg.home_longpress_ms = 5000;
     if (g_cfg.enter_trigger < ENTER_TRIGGER_HOME_LONG || g_cfg.enter_trigger > ENTER_TRIGGER_BACK_SHORT)
         g_cfg.enter_trigger = ENTER_TRIGGER_HOME_LONG;
-    if (g_cfg.voice_end_sec < 1) g_cfg.voice_end_sec = 1;
+    if (g_cfg.voice_end_sec < 0) g_cfg.voice_end_sec = 0;
     if (g_cfg.voice_end_sec > 120) g_cfg.voice_end_sec = 120;
     if (g_cfg.power_save_pct < 5) g_cfg.power_save_pct = 5;
     if (g_cfg.power_save_pct > 50) g_cfg.power_save_pct = 50;
@@ -3669,7 +3669,7 @@ static void settings_adjust(int i, int dir)
         if (g_set_cfg.clock_sec > CLOCK_SEC_MAX) g_set_cfg.clock_sec = CLOCK_SEC_MAX;
     } else if (i == 3) {
         g_set_cfg.voice_end_sec += left ? -5 : 5;
-        if (g_set_cfg.voice_end_sec < 1) g_set_cfg.voice_end_sec = 1;
+        if (g_set_cfg.voice_end_sec < 0) g_set_cfg.voice_end_sec = 0;
         if (g_set_cfg.voice_end_sec > 120) g_set_cfg.voice_end_sec = 120;
     } else if (i == 4) {
         g_set_cfg.home_longpress_ms += left ? -100 : 100;
@@ -5088,8 +5088,8 @@ static void web_api_config(int fd, const char *body)
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"clock_sec out of range 2-45\"}");
         return;
     }
-    if (has_voice && (voice < 1 || voice > 120)) {
-        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"voice_end_sec out of range 1-120\"}");
+    if (has_voice && (voice < 0 || voice > 120)) {
+        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"voice_end_sec out of range 0-120\"}");
         return;
     }
     if (has_home && (home < 300 || home > 5000)) {
@@ -5955,15 +5955,22 @@ int main(int argc, char **argv)
                 g_abs_tap_armed = 0;
                 g_abs_tap_ready = 0;
                 if (key_code == GOODIX_KEY_WAKE && user_input && !sair_active) {
-                    /* ????????????????/???? launcher ?
-                     * IDLE_BOX_SCREEN_OFF ?????????????????? */
+                    /* ?????????????????????+?????
+                     * ? launcher/wake ??????????????? */
                     log_msg("screen-off wake key=%d -> launcher wake", key_code);
+                    grab_inputs(0);
+                    int dummy = 0;
+                    drain_inputs(&dummy);
                     msg_server_send_cmd(0x2c30);
                     msg_server_send_cmd(0x2c2e);
-                    wake_from_screen_off("wake-key");
-                    load_config();
                     msleep(120);
                     inject_goodix_key(key_code, 40);
+                    msleep(100);
+                    set_backlight_on();
+                    g_state = ST_NORMAL;
+                    g_last_activity_ms = mono_ms();
+                    log_msg("wake from SCREEN_OFF (wake-key) -> NORMAL");
+                    load_config();
                     continue;
                 }
                 if (user_input && !sair_active && g_cfg.enabled && g_sair_idle) {
