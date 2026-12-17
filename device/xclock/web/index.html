@@ -108,17 +108,6 @@
       <label class="field">语音结束回时钟（秒）
         <input id="cfgVoiceEnd" type="number" min="1" max="120">
       </label>
-      <label class="field">进入时钟方式
-        <select id="cfgEnterTrigger">
-          <option value="0">长按 HOME</option>
-          <option value="1">双击 HOME</option>
-          <option value="2">长按返回键</option>
-          <option value="3">短按返回键</option>
-        </select>
-      </label>
-      <label class="field"><span id="cfgHomeLabel">长按 HOME 唤出（毫秒）</span>
-        <input id="cfgHome" type="number" min="300" max="5000" step="100">
-      </label>
       <label class="field">待机时钟功能
         <span class="switch-field"><span>自动进入待机时钟</span><input id="cfgEnabled" class="switch" type="checkbox" checked></span>
       </label>
@@ -221,16 +210,10 @@ function render(){
   const curStyle = (state.styles || []).find(s => s.id === cur);
   $('curLabel').textContent = '当前风格：' + (curStyle ? curStyle.name : cur);
   $('dot').classList.remove('busy');
-  const trigNames = ['长按 HOME', '双击 HOME', '长按返回键', '短按返回键'];
-  const trigMode = Number(state.enter_trigger ?? 0);
-  const trigLong = (trigMode === 0 || trigMode === 2);
-  $('meta').innerHTML = `无操作 <b>${state.idle_sec ?? '-'}</b>s 进入 · 语音结束 <b>${state.voice_end_sec ?? '-'}</b>s 回时钟 · 显示 <b>${state.clock_sec ?? '-'}</b>s 息屏 · 进入 <b>${trigNames[trigMode] || trigNames[0]}</b>${trigLong ? ' <b>' + ((state.home_longpress_ms ?? 0) / 1000).toFixed(1) + '</b>s' : ''}`;
+  $('meta').innerHTML = `无操作 <b>${state.idle_sec ?? '-'}</b>s 进入 · 语音结束 <b>${state.voice_end_sec ?? '-'}</b>s 回时钟 · 显示 <b>${state.clock_sec ?? '-'}</b>s 息屏`;
   if($('cfgIdle')) $('cfgIdle').value = state.idle_sec ?? 30;
   if($('cfgClock')) $('cfgClock').value = state.clock_sec ?? 30;
   if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = state.voice_end_sec ?? 10;
-  if($('cfgEnterTrigger')) $('cfgEnterTrigger').value = String(trigMode);
-  if($('cfgHome')) $('cfgHome').value = state.home_longpress_ms ?? 1500;
-  updateTriggerUi();
   if($('cfgEnabled')) $('cfgEnabled').checked = Number(state.enabled ?? 1) !== 0;
   if($('cfgPowerSave')) $('cfgPowerSave').checked = Number(state.power_save ?? 1) !== 0;
   if($('cfgPowerPct')) $('cfgPowerPct').value = state.power_save_pct ?? 20;
@@ -298,8 +281,6 @@ async function saveConfig(){
     idle_sec: Number($('cfgIdle').value),
     clock_sec: Number($('cfgClock').value),
     voice_end_sec: Number($('cfgVoiceEnd').value),
-    enter_trigger: Number($('cfgEnterTrigger').value),
-    home_longpress_ms: Number($('cfgHome').value),
     enabled: $('cfgEnabled').checked ? 1 : 0,
     power_save: $('cfgPowerSave').checked ? 1 : 0,
     power_save_pct: Number($('cfgPowerPct').value),
@@ -331,130 +312,3 @@ $('btnShow').addEventListener('click', showNow);
 $('btnRefresh').addEventListener('click', fetchStyles);
 $('btnSaveCfg').addEventListener('click', saveConfig);
 
-function updateTriggerUi(){
-  const sel = $('cfgEnterTrigger'), label = $('cfgHomeLabel'), home = $('cfgHome');
-  if(!sel) return;
-  const mode = Number(sel.value || 0);
-  const isLong = (mode === 0 || mode === 2);
-  if(label) label.textContent = mode === 2 ? '长按返回键时长（毫秒）' : (mode === 0 ? '长按 HOME 时长（毫秒）' : '长按时长（当前模式未使用）');
-  if(home) home.disabled = !isLong;
-  if(home && home.parentElement) home.parentElement.style.opacity = isLong ? '1' : '.55';
-}
-if($('cfgEnterTrigger')) $('cfgEnterTrigger').addEventListener('change', updateTriggerUi);
-updateTriggerUi();
-
-/* 省电模式亮度滑块 1–100%（100% = 满亮度 900） */
-(function initPowerBrightSlider(){
-  const sl = $('cfgPowerBright'), out = $('powerBrightPct');
-  if(!sl) return;
-  sl.addEventListener('input', function(){ if(out) out.textContent = sl.value + '%'; });
-})();
-
-/* 屏幕亮度（通过同局域网设备 xwebd :8080 背光接口，1–100% 滑块） */
-const BACKLIGHT_API = location.protocol + '//' + location.hostname + ':8080/api/backlight';
-async function loadBrightness(){
-  try{
-    const r = await fetch(BACKLIGHT_API, {cache:'no-store'});
-    const d = await r.json();
-    if(d && d.brightness != null){
-      const pct = Math.max(1, Math.min(100, Math.round(Number(d.brightness) / 9)));
-      const sl = $('cfgBrightness'), out = $('brightPct');
-      if(sl) sl.value = pct;
-      if(out) out.textContent = pct + '%';
-    }
-  }catch(e){}
-}
-(function initBrightness(){
-  const sl = $('cfgBrightness'), out = $('brightPct');
-  if(!sl) return;
-  sl.addEventListener('input', function(){ if(out) out.textContent = sl.value + '%'; });
-  sl.addEventListener('change', async function(){
-    const pct = Math.max(1, Math.min(100, Number(sl.value) || 1));
-    const brightness = Math.max(10, Math.min(900, Math.round(pct * 9)));
-    try{
-      const r = await fetch(BACKLIGHT_API, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({brightness: brightness})});
-      const d = await r.json();
-      if(!r.ok || d.error) throw new Error(d.error || '调整失败');
-      const real = d.brightness != null ? Number(d.brightness) : brightness;
-      const shown = Math.max(1, Math.min(100, Math.round(real / 9)));
-      sl.value = shown; if(out) out.textContent = shown + '%';
-      toast('屏幕亮度已调整为 ' + shown + '%');
-    }catch(e){ toast('亮度调整失败：' + e.message, true); }
-  });
-})();
-loadBrightness();
-
-/* 唤醒词插件（xwplug-wakecfg）配置：直接访问同设备 xwebd :8080 */
-const WAKE_API = location.protocol + '//' + location.hostname + ':8080/api/plugin/wakecfg/config';
-function wakeSetStatus(text, isErr){
-  const el = $('wakeStatus');
-  if(!el) return;
-  el.textContent = text;
-  el.style.color = isErr ? '#ffb3c0' : '';
-}
-async function loadWakeCfg(){
-  if(!$('wakeMainWord')) return;
-  try{
-    const r = await fetch(WAKE_API, { cache: 'no-store' });
-    const d = await r.json().catch(() => ({}));
-    if(!r.ok || d.ok === false){
-      if(r.status === 404 || r.status === 503){
-        wakeSetStatus('未安装 wakecfg 插件（请在插件中心安装后刷新）', true);
-      }else{
-        wakeSetStatus('读取失败：' + (d.error || ('HTTP ' + r.status)), true);
-      }
-      return;
-    }
-    $('wakeMainWord').value = d.main_word || '';
-    $('wakeMainThresh').value = d.main_thresh || '';
-    $('wakeCustomWords').value = d.custom_words || '';
-    $('wakeCustomThresh').value = d.custom_thresh || '';
-    wakeSetStatus('已读取当前配置；修改后需要重启设备生效');
-  }catch(e){
-    wakeSetStatus('无法连接 xwebd 或未安装 wakecfg 插件', true);
-  }
-}
-async function saveWakeCfg(){
-  if(busy) return;
-  const payload = {
-    main_word: ($('wakeMainWord').value || '').trim(),
-    main_thresh: ($('wakeMainThresh').value || '').trim(),
-    custom_words: ($('wakeCustomWords').value || '').trim(),
-    custom_thresh: ($('wakeCustomThresh').value || '').trim()
-  };
-  if(!payload.main_word || !payload.main_thresh){
-    toast('请填写主唤醒词和阈值', true);
-    return;
-  }
-  busy = true;
-  $('btnSaveWake').disabled = true;
-  try{
-    const r = await fetch(WAKE_API, {
-      method: 'POST',
-      headers: { 'Content-Type': 'text/plain;charset=UTF-8' },
-      body: JSON.stringify(payload)
-    });
-    const d = await r.json().catch(() => ({}));
-    if(!r.ok || d.ok === false) throw new Error(d.error || ('HTTP ' + r.status));
-    $('wakeMainWord').value = d.main_word || '';
-    $('wakeMainThresh').value = d.main_thresh || '';
-    $('wakeCustomWords').value = d.custom_words || '';
-    $('wakeCustomThresh').value = d.custom_thresh || '';
-    wakeSetStatus('保存成功，请重启设备使新唤醒词生效');
-    toast(d.restart_required ? '唤醒词已保存，请重启设备生效' : '配置已保存');
-  }catch(e){
-    wakeSetStatus('保存失败：' + e.message, true);
-    toast('保存失败：' + e.message, true);
-  }finally{
-    busy = false;
-    $('btnSaveWake').disabled = false;
-  }
-}
-if($('btnSaveWake')) $('btnSaveWake').addEventListener('click', saveWakeCfg);
-if($('btnReloadWake')) $('btnReloadWake').addEventListener('click', loadWakeCfg);
-
-fetchStyles();
-loadWakeCfg();
-</script>
-</body>
-</html>

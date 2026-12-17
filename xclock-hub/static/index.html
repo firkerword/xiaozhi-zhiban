@@ -157,9 +157,6 @@ body{min-height:100vh;background:
       <label class="cfg-field">语音结束回时钟（秒）
         <input id="cfgVoiceEnd" type="number" min="1" max="120">
       </label>
-      <label class="cfg-field">长按 HOME 唤出（毫秒）
-        <input id="cfgHome" type="number" min="300" max="5000" step="100">
-      </label>
       <label class="cfg-field">待机时钟功能
         <select id="cfgEnabled">
           <option value="1">开启</option>
@@ -264,7 +261,6 @@ function render(){
     if($('cfgIdle')) $('cfgIdle').value = src.idle_sec ?? 30;
     if($('cfgClock')) $('cfgClock').value = src.clock_sec ?? 30;
     if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = src.voice_end_sec ?? 10;
-    if($('cfgHome')) $('cfgHome').value = src.home_longpress_ms ?? 1500;
     if($('cfgEnabled')) $('cfgEnabled').value = String(src.enabled ?? 1);
   }
   $('infoUpdated').textContent = hub.last_update ? new Date(hub.last_update * 1000).toLocaleTimeString() : '--';
@@ -338,7 +334,6 @@ async function showNow(){
 $('btnRefresh').onclick = () => { fetchHub(); toast('已刷新'); };
 $('btnShow').onclick = showNow;
 
-['cfgIdle','cfgClock','cfgVoiceEnd','cfgHome','cfgEnabled'].forEach(id => {
   const el = $(id);
   if(el) el.addEventListener('input', () => { cfgDirty = true; });
 });
@@ -351,7 +346,6 @@ async function saveClockConfig(){
       idle_sec: Number($('cfgIdle').value),
       clock_sec: Number($('cfgClock').value),
       voice_end_sec: Number($('cfgVoiceEnd').value),
-      home_longpress_ms: Number($('cfgHome').value),
       enabled: Number($('cfgEnabled').value)
     };
     const r = await fetch(BASE + 'api/config', {

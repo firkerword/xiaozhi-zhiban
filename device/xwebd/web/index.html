@@ -187,8 +187,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         <label class="field">无操作进入时钟（秒）<input id="clkIdle" type="number" min="3" max="7200"></label>
         <label class="field">时钟显示时长（秒）<input id="clkClock" type="number" min="2" max="45"></label>
         <label class="field">语音结束回时钟（秒）<input id="clkVoiceEnd" type="number" min="1" max="120"></label>
-        <label class="field">进入时钟方式<select id="clkEnterTrigger"><option value="0">长按 HOME</option><option value="1">双击 HOME</option><option value="2">长按返回键</option><option value="3">短按返回键</option></select></label>
-        <label class="field"><span id="clkHomeLabel">长按 HOME 唤出（毫秒）</span><input id="clkHome" type="number" min="300" max="5000" step="100"></label>
         <label class="field">待机时钟功能<span class="switch-field"><span>自动进入待机时钟</span><input id="clkEnabled" class="switch" type="checkbox" checked></span></label>
         <label class="field">低电量省电<span class="switch-field"><span>低电量时省电显示</span><input id="clkPowerSave" class="switch" type="checkbox" checked></span></label>
         <label class="field">省电电量阈值（%）<input id="clkPowerPct" type="number" min="5" max="50"></label>
@@ -391,9 +389,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     sv('clkIdle', d.idle_sec != null ? d.idle_sec : 30);
     sv('clkClock', d.clock_sec != null ? d.clock_sec : 30);
     sv('clkVoiceEnd', d.voice_end_sec != null ? d.voice_end_sec : 20);
-    sv('clkHome', d.home_longpress_ms != null ? d.home_longpress_ms : 1600);
-    sv('clkEnterTrigger', String(d.enter_trigger != null ? d.enter_trigger : 0));
-    updateClkTriggerUi();
     var ce = $('clkEnabled'); if(ce) ce.checked = Number(d.enabled != null ? d.enabled : 1) !== 0;
     var cp = $('clkPowerSave'); if(cp) cp.checked = Number(d.power_save != null ? d.power_save : 1) !== 0;
     sv('clkPowerPct', d.power_save_pct != null ? d.power_save_pct : 20);
@@ -408,8 +403,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     try{
       await getJson(CLOCK + '/api/config', jsonOpts('POST', {
         idle_sec:Number($('clkIdle').value), clock_sec:Number($('clkClock').value),
-        voice_end_sec:Number($('clkVoiceEnd').value), enter_trigger:Number($('clkEnterTrigger').value),
-        home_longpress_ms:Number($('clkHome').value),
+        voice_end_sec:Number($('clkVoiceEnd').value),
         enabled:$('clkEnabled').checked ? 1 : 0, power_save:$('clkPowerSave').checked ? 1 : 0,
         power_save_pct:Number($('clkPowerPct').value),
         power_save_bright:Math.max(10, Math.min(900, Math.round(Number($('clkPowerBright').value) * 9))),
@@ -450,20 +444,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     });
   })();
   bind('btnClockSave', saveClockSettings);
-  function updateClkTriggerUi(){
-    var sel = $('clkEnterTrigger'), label = $('clkHomeLabel'), home = $('clkHome');
-    if(!sel) return;
-    var mode = Number(sel.value || 0);
-    var isLong = (mode === 0 || mode === 2);
-    if(label) label.textContent = mode === 2 ? '长按返回键时长（毫秒）' : (mode === 0 ? '长按 HOME 时长（毫秒）' : '长按时长（当前模式未使用）');
-    if(home) home.disabled = !isLong;
-    if(home && home.parentElement) home.parentElement.style.opacity = isLong ? '1' : '.55';
-  }
-  (function initClkTriggerUi(){
-    var sel = $('clkEnterTrigger');
-    if(sel) sel.addEventListener('change', updateClkTriggerUi);
-    updateClkTriggerUi();
-  })();
   async function switchStyle(id, name){
     if(state.busy) return; state.busy = true;
     try{
