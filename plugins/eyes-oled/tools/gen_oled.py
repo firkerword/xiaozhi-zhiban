@@ -25,7 +25,7 @@ LEFT_CX = 245                       # 两眼中心间距 310px，避免靠太近
 RIGHT_CX = 555
 EYE_CY = 210                        # 整体上移，底部约 300px，避开底部对话字幕
 BG = (0, 0, 0)
-EYE_RGB = (236, 250, 255)
+EYE_RGB = (72, 228, 242)   # ???????
 PUPIL_RGB = (0, 0, 0)
 HILITE_RGB = (255, 255, 255)
 SEG_CORNER = 16
@@ -38,7 +38,7 @@ _STYLE_NAME = "OLED 灵动大眼"
 
 # 参考 esp32-sh1106-oled-emojis-web / EyePresets.h 的 18 种情绪配置
 _PRESETS_RAW = {
-    "Normal": dict(OffsetX=0, OffsetY=0, Height=40, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=8, Radius_Bottom=8),
+    "Normal": dict(OffsetX=0, OffsetY=0, Height=40, Width=42, Slope_Top=0, Slope_Bottom=0, Radius_Top=15, Radius_Bottom=5, Inv_Bottom=8),
     "Happy": dict(OffsetX=0, OffsetY=0, Height=10, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=10, Radius_Bottom=0),
     "Glee": dict(OffsetX=0, OffsetY=0, Height=8, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=8, Radius_Bottom=0),
     "Sad": dict(OffsetX=0, OffsetY=0, Height=15, Width=40, Slope_Top=-0.5, Slope_Bottom=0, Radius_Top=1, Radius_Bottom=10),
@@ -231,12 +231,13 @@ def apply_preset(name, mirrored):
     c["OffsetY"] = float(c["OffsetY"])
     c["Slope_Top"] = float(c["Slope_Top"])
     c["Slope_Bottom"] = float(c["Slope_Bottom"])
+    c["Inv_Bottom"] = float(c.get("Inv_Bottom", 0))
     return c
 
 
 def lerp_cfg(a, b, t):
     out = {}
-    for k in ("OffsetX", "OffsetY", "Width", "Height", "Slope_Top", "Slope_Bottom", "Radius_Top", "Radius_Bottom"):
+    for k in ("OffsetX", "OffsetY", "Width", "Height", "Slope_Top", "Slope_Bottom", "Radius_Top", "Radius_Bottom", "Inv_Bottom"):
         out[k] = a[k] * (1.0 - t) + b[k] * t
     return out
 
@@ -249,6 +250,7 @@ def blink_cfg(cfg, t):
     out["Slope_Bottom"] = cfg["Slope_Bottom"] * (1.0 - t)
     out["Radius_Top"] = cfg["Radius_Top"] * (1.0 - t)
     out["Radius_Bottom"] = cfg["Radius_Bottom"] * (1.0 - t)
+    out["Inv_Bottom"] = cfg.get("Inv_Bottom", 0) * (1.0 - t)
     return out
 
 
@@ -274,6 +276,7 @@ def eye_outline(cx, cy, cfg, scale=S):
     w = cfg["Width"]
     rt = cfg["Radius_Top"]
     rb = cfg["Radius_Bottom"]
+    inv = cfg.get("Inv_Bottom", 0.0)
     dyt = h * st / 2.0
     dyb = h * sb / 2.0
     total_h = h + dyt - dyb
@@ -315,6 +318,17 @@ def eye_outline(cx, cy, cfg, scale=S):
             pts.append((x1, yb1))
     if rbs > 0.01:
         arc(x1 - rbs, yb1 - rbs, rbs, 0.0, math.pi / 2.0)
+        # ??????????????????/?????
+        xa = x1 - rbs
+        xb = x0 + rbs
+        if inv > 0.01 and xa > xb:
+            steps = 20
+            for j in range(1, steps):
+                tt = j / steps
+                xx = xa + (xb - xa) * tt
+                base_y = yb1 + (yb0 - yb1) * tt
+                yy = base_y - inv * S * math.sin(math.pi * tt)
+                pts.append((xx, yy))
         pts.append((x0 + rbs, yb0))
         arc(x0 + rbs, yb0 - rbs, rbs, math.pi / 2.0, math.pi)
         if rts > 0.01:
@@ -344,20 +358,6 @@ def scene_shapes(left_cfg, right_cfg, show_pupils=True, look=None):
         pts = eye_outline(cx, EYE_CY, cfg)
         shapes.append((EYE_RGB, pts))
         eyes.append((cx, cfg))
-    if show_pupils:
-        for cx, cfg in eyes:
-            if cfg["Height"] < 10.0:
-                continue
-            r = min(cfg["Width"], cfg["Height"]) * 0.17 * S
-            if r < 6.0:
-                continue
-            pcx = cx + cfg["OffsetX"] * S
-            pcy = EYE_CY + cfg["OffsetY"] * S
-            shapes.append((PUPIL_RGB, circle_poly(pcx, pcy, r)))
-            hr = max(2.2, r * 0.28)
-            hx = pcx - r * 0.35
-            hy = pcy - r * 0.35
-            shapes.append((HILITE_RGB, circle_poly(hx, hy, hr, 16)))
     return shapes
 
 
@@ -692,9 +692,9 @@ def main():
     manifest = {
         "id": "eyes-oled",
         "name": "OLED 灵动大眼表情包",
-        "version": "2.0.1",
+        "version": "3.0.0",
         "type": "eyes_style",
-        "description": "参考 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：圆角斜眼睑 + 黑色瞳孔 + 白色高光，800x480 平滑矢量 SWF，无位图放大锯齿；支持眨眼、左右看、睡觉、头晕、触摸/重力感应表情，含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
+        "description": "参考照片同款霓虹青纯色大眼与 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：无瞳孔、无高光、圆弧凹底笑眼与圆角斜眼睑，800x480 平滑矢量 SWF，无位图放大锯齿；支持眨眼、左右看、睡觉、头晕、触摸/重力感应表情，含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
         "plugin_name": "eyes",
         "plugin_binary": "xwplug-eyes",
         "plugin_size": os.path.getsize(plugin_bin) if os.path.exists(plugin_bin) else 0,
