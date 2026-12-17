@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-17",
+  "updated": "2026-12-18",
   "repo": "firkerword/xiaozhi-zhiban",
   "base_url": "https://raw.githubusercontent.com/firkerword/xiaozhi-zhiban/main/plugins/",
   "plugins": [
@@ -18,35 +18,25 @@
     },
     {
       "id": "eyes-karen",
-      "name": "凯伦风像素眼",
-      "version": "1.5.0",
+      "name": "像素眼表情包",
+      "version": "1.6.0",
       "type": "eyes_style",
-      "description": "凯伦风像素电脑脸 SWF 风格包：去掉嘴巴仅保留 9x10 像素眼（PX=14，单眼 158x176），放大瞳孔与高光不呆板，参考 esp32-sh1106-oled-emojis-web 18 种情绪重绘，60 个动画 + 2 组共 36 张 PNG 表情包（凯伦像素眼 + 经典 emo）",
+      "description": "融合凯伦像素眼与经典 emo 表情包：一个入口安装，安装后可切换原厂动画 / 凯伦像素眼 / 经典 emo 三种表情包（120 个动画 + 36 张预览表情）",
       "manifest": "eyes-karen/manifest.json",
       "plugin_name": "eyes",
       "plugin_binary": "eyes-karen/xwplug-eyes",
       "style_id": "karen",
       "style_root": "eyes/karen",
-      "files_count": 60,
-      "size": 380289,
+      "files_count": 120,
+      "size": 423804,
       "stickers_count": 36,
       "plugin_size": 13352,
       "plugin_sha256": "e30873cf88ea1093384fc82f82e1c472f7e08d97c5f6458293eacafea33ebfcf",
-      "sticker_packs_count": 2
-    },
-    {
-      "id": "eyes-emo",
-      "name": "经典 emo 表情包",
-      "version": "1.0.0",
-      "type": "sticker_pack",
-      "description": "经典 emo 表情包：18 张独立 PNG 表情（256×256），可安装到设备作为表情资源包；也可在凯伦像素眼风格包预览中查看。",
-      "manifest": "eyes-emo/manifest.json",
-      "plugin_name": "stickers-emo",
-      "style_id": "emo",
-      "files_count": 18,
-      "size": 16425,
-      "stickers_count": 18,
-      "sticker_packs_count": 1
+      "sticker_packs_count": 2,
+      "style_ids": [
+        "karen",
+        "emo"
+      ]
     },
     {
       "id": "battery",
