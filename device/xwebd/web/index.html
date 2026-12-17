@@ -833,8 +833,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         if(p.manifest){ try{ manifests[p.id] = await getJson(REPO + p.manifest + bust); }catch(e){} }
       }));
       state.repo = {plugins:plugins, manifests:manifests};
-      var rhtml = '<div class="card-head"><h2>插件仓库 · 可安装</h2><div class="actions"><span class="hint">'+esc(idx.repo || 'firkerword/xiaozhi-zhiban')+' · '+esc(idx.updated || '')+'</span><button class="btn sm" id="repoReload" type="button">刷新插件源</button></div></div>' +
-        '<div class="banner info">插件仓库直连 GitHub raw：表情包为凯伦像素眼风格包，未安装时显示一个卡片；安装后在已安装卡片内切换「原厂动画 / 凯伦像素眼」，切换采用镜像内原子替换，不卸载挂载点。</div>';
+      var rhtml = '<div class="card-head"><h2>插件仓库 · 可安装</h2><div class="actions"><span class="hint">'+esc(idx.repo || 'firkerword/xiaozhi-zhiban')+' · '+esc(idx.updated || '')+'</span><button class="btn sm" id="repoReload" type="button">刷新插件源</button></div></div>';
       rhtml += '<div class="plugin-grid">' + plugins.map(function(p){
         var mf = manifests[p.id] || {};
         var inst = !!installedMap[p.plugin_name || p.id];
