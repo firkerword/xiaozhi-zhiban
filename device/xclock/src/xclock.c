@@ -103,7 +103,7 @@
 #define PCT_CENTER_Y 272
 
 #define CLOCK_SEC_MAX 45          /* 上限: 进入前会校验 launcher 看门狗余量, 不足自动等待 */
-#define WD_RESERVE_MS 12000       /* 进入前要求的安全余量 */
+#define WD_RESERVE_MS 5000        /* ??????????(???????45s) */
 #define WD_EXIT_MS 8000           /* 显示中余量低于此值提前退出 */
 
 /* RGB565 helpers */
@@ -2947,6 +2947,8 @@ static int enter_clock(const char *reason)
     }
 
     g_launcher_pid = pid;
+    /* ?? launcher ???????????????????? 1s ????? */
+    launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
     g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
     if (g_saved_brightness <= 0) g_saved_brightness = 400;
     int eff_bright = g_saved_brightness;
