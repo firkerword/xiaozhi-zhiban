@@ -5576,7 +5576,7 @@ int main(int argc, char **argv)
                     if (access("/tmp/sair_manual_exit", F_OK) == 0) {
                         unlink("/tmp/sair_manual_exit");
                         g_voice_end_ms = 0; /* manual HOME/BACK exit: keep desktop, do not jump to clock */
-                        g_manual_dismiss_ms = now + 800; /* wiki exit animation finishes ~0.6s later; dismiss launcher idle eyes with HOME */
+                        g_manual_dismiss_ms = now + 50; /* queue quiet HOME before launcher processes MSG_SAIR_END(568) and creates idle eyes */
                         log_msg("manual key exit: stay on launcher desktop");
                     } else {
                         g_voice_end_ms = now;
