@@ -889,24 +889,30 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       var procs = (d.processes || []).slice().sort(function(a,b){ return (b.rss||0) - (a.rss||0); });
       var rows = procs.map(function(p){
         var btns = '';
-        /* 仅开放可选媒体进程控制，避免误停 launcher/sair/xwebd 等关键进程触发重启 */
-        var safeCtl = ['smart_player', 'music_player', 'olmedia_service'];
-        if(p.controllable && safeCtl.indexOf(p.name) >= 0){
-          btns = p.running ? '<button class="btn sm danger" data-proc="stop" data-name="'+esc(p.name)+'" type="button">停止</button>' :
-            '<button class="btn sm" data-proc="start" data-name="'+esc(p.name)+'" type="button">启动</button>';
+        if(p.controllable){
+          if(p.running){
+            btns += '<button class="btn sm" data-proc="restart" data-name="'+esc(p.name)+'" data-cat="'+esc(p.category||'')+'" type="button">重启</button>';
+            btns += '<button class="btn sm danger" data-proc="stop" data-name="'+esc(p.name)+'" data-cat="'+esc(p.category||'')+'" type="button">停止</button>';
+          } else {
+            btns += '<button class="btn sm primary" data-proc="start" data-name="'+esc(p.name)+'" data-cat="'+esc(p.category||'')+'" type="button">启动</button>';
+          }
+        } else {
+          btns = '<span class="hint">受保护</span>';
         }
-        return '<tr><td style="font-weight:650">'+esc(p.name||'--')+'</td><td class="num">'+esc(p.pid||'--')+'</td><td class="num">'+(p.rss?esc(fmtSize((p.rss||0)*1024)):'--')+'</td><td>'+(p.running?pill('运行中','ok'):pill('未运行','muted'))+'</td><td>'+esc(p.category||'--')+'</td><td>'+esc(p.desc||'--')+'</td><td>'+btns+'</td></tr>';
+        return '<tr><td style="font-weight:650">'+esc(p.name||'--')+'</td><td class="num">'+esc(p.pid||'--')+'</td><td class="num">'+(p.rss?esc(fmtSize((p.rss||0)*1024)):'--')+'</td><td>'+(p.running?pill('运行中','ok'):pill('未运行','muted'))+'</td><td>'+esc(p.category||'--')+'</td><td>'+esc(p.desc||'--')+'</td><td><div class="actions" style="gap:5px;flex-wrap:nowrap">'+btns+'</div></td></tr>';
       }).join('');
-      box.innerHTML = '<div class="card-head"><h2>设备进程</h2><div class="actions"><span class="hint">按内存占用排序 · ' + procs.length + ' 个</span><button class="btn sm" id="procRefresh" type="button">刷新</button></div></div>' +
-        '<div class="table-wrap"><table style="min-width:760px"><thead><tr><th>进程</th><th style="text-align:right">PID</th><th style="text-align:right">内存</th><th>状态</th><th>分类</th><th>说明</th><th>操作</th></tr></thead><tbody>' +
+      box.innerHTML = '<div class="card-head"><h2>设备进程</h2><div class="actions"><span class="hint">按内存占用排序 · ' + procs.length + ' 个 · 可控进程支持启动/停止/重启</span><button class="btn sm" id="procRefresh" type="button">刷新</button></div></div>' +
+        '<div class="table-wrap"><table style="min-width:880px"><thead><tr><th>进程</th><th style="text-align:right">PID</th><th style="text-align:right">内存</th><th>状态</th><th>分类</th><th>说明</th><th>操作</th></tr></thead><tbody>' +
         (rows || '<tr><td colspan="7" style="text-align:center;color:var(--dim);padding:18px">暂无数据</td></tr>') + '</tbody></table></div>';
       bind('procRefresh', function(){ loadProcesses(); });
       box.querySelectorAll('[data-proc]').forEach(function(b){ b.addEventListener('click', async function(){
-        var action = b.getAttribute('data-proc'), name = b.getAttribute('data-name');
-        if(!confirm((action==='stop'?'确定停止':'确定启动') + '进程「' + name + '」？')) return;
-        btnBusy(b, true, '处理中…');
-        try{ await getJson('/api/processes/control', jsonOpts('POST', {name:name, action:action})); toast('已发送指令'); loadProcesses(); }
-        catch(e){ btnBusy(b, false, action==='stop'?'停止':'启动'); toast('操作失败：'+e.message); }
+        var action = b.getAttribute('data-proc'), name = b.getAttribute('data-name'), cat = b.getAttribute('data-cat');
+        var actLabel = action === 'stop' ? '停止' : (action === 'restart' ? '重启' : '启动');
+        var warn = (action !== 'start' && (cat === '核心' || cat === '系统')) ? '\n\n该进程属于核心/系统进程，操作可能影响设备功能，请再次确认。' : '';
+        if(!confirm('确定' + actLabel + '进程「' + name + '」？' + warn)) return;
+        var oldText = b.textContent; btnBusy(b, true, '处理中…');
+        try{ await getJson('/api/processes/control', jsonOpts('POST', {name:name, action:action})); toast('已发送' + actLabel + '指令'); loadProcesses(); }
+        catch(e){ btnBusy(b, false, oldText); toast('操作失败：'+e.message); }
       });});
     }catch(e){ box.innerHTML = '<div class="card-head"><h2>设备进程</h2></div><div class="err">读取失败：' + esc(e.message) + '</div>'; }
   }
@@ -917,12 +923,9 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     try{
       var rs = await Promise.all([getJson('/api/version'), getJson('/api/config'), getJson('/api/services')]);
       var ver = rs[0], cfg = rs[1], svcs = rs[2];
-      function svcRow(label, key, obj, canToggle){
-        if(!obj) return '';
-        var on = obj.running != null ? obj.running : (obj.enabled != null ? obj.enabled : obj.deployed);
-        if(key === 'led' || key === 'key_backlight' || key === 'audio_precache' || key === 'usb_lun') on = !!obj.enabled;
-        return '<div class="toggle-row"><span>'+esc(label)+' '+(on?pill('开启','ok'):pill('关闭','muted'))+'</span>' +
-          (canToggle ? '<input class="switch" type="checkbox" data-svc="'+esc(key)+'"'+(on?' checked':'')+'>' : '') + '</div>';
+      function svcRow(label, key, on, checked, canToggle, hint){
+        return '<div class="toggle-row"><span>'+esc(label)+' '+(on?pill('开启','ok'):pill('关闭','muted'))+(hint?' <span class="hint">'+esc(hint)+'</span>':'')+'</span>' +
+          (canToggle ? '<input class="switch" type="checkbox" data-svc="'+esc(key)+'"'+(checked?' checked':'')+'>' : '') + '</div>';
       }
       box.innerHTML =
         '<div class="two">' +
@@ -931,11 +934,16 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
               '<label class="field">日志采集级别<select id="sysLogLevel">' + ['', 'DEBUG','INFO','WARN','ERROR'].map(function(lv){ return '<option value="'+lv+'"'+((cfg.log_level||'')===lv?' selected':'')+'>'+(lv||'全部')+'</option>'; }).join('') + '</select></label>' +
               '<label class="field">上传大小限制（MB）<input id="sysUploadMax" type="number" min="1" max="100" value="'+esc(cfg.upload_max_mb != null ? cfg.upload_max_mb : 10)+'"></label>' +
             '</div><div class="actions" style="margin-top:12px"><button class="btn primary sm" id="sysSave" type="button">保存内核配置</button></div></div>' +
-          '<div class="card"><div class="card-head"><h2>服务开关</h2></div><div class="toggle-list">' +
-            svcRow('xwebd 面板内核','xwebd',svcs.xwebd,false) + svcRow('语音助手 sair','sair',svcs.sair,false) +
-            svcRow('Telnet','telnet',svcs.telnet,false) + svcRow('呼吸灯','led',svcs.led,true) +
-            svcRow('按键背光','key_backlight',svcs.key_backlight,true) + svcRow('USB 存储卡','usb_lun',svcs.usb_lun,true) +
-            svcRow('音频预缓存','audio_precache',svcs.audio_precache,true) +
+          '<div class="card"><div class="card-head"><h2>服务开关</h2><span class="hint">受保护项由系统看护，不提供开关</span></div><div class="toggle-list">' +
+            svcRow('xwebd 面板内核','xwebd',!!(svcs.xwebd && svcs.xwebd.running),false,false,'受保护') +
+            svcRow('面板开机自启动','autostart',!!(svcs.xwebd && svcs.xwebd.autostart),!!(svcs.xwebd && svcs.xwebd.autostart),true,'写入 test.sh') +
+            svcRow('语音助手 sair','sair',!!(svcs.sair && svcs.sair.running),false,false,'受保护') +
+            svcRow('Telnet 终端','telnet',!!(svcs.telnet && svcs.telnet.running),!!(svcs.telnet && svcs.telnet.running),true,'调试用') +
+            svcRow('呼吸灯','led',!!(svcs.led && svcs.led.enabled),!!(svcs.led && svcs.led.enabled),true) +
+            svcRow('按键背光','key_backlight',!!(svcs.key_backlight && svcs.key_backlight.enabled),!!(svcs.key_backlight && svcs.key_backlight.enabled),true) +
+            svcRow('USB 存储卡','usb_lun',!!(svcs.usb_lun && svcs.usb_lun.enabled),!!(svcs.usb_lun && svcs.usb_lun.enabled),true) +
+            svcRow('音频预缓存','audio_precache',!!(svcs.audio_precache && svcs.audio_precache.enabled),!!(svcs.audio_precache && svcs.audio_precache.enabled),true) +
+            svcRow('启动看门狗','boot_watchdog',!!(svcs.boot_watchdog && svcs.boot_watchdog.deployed),false,false,(svcs.boot_watchdog && svcs.boot_watchdog.running) ? '运行中' : '安全机制·受保护') +
           '</div></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><h2>设备维护</h2><span class="hint">危险操作需确认</span></div>' +
@@ -949,6 +957,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       });
       box.querySelectorAll('[data-svc]').forEach(function(sw){ sw.addEventListener('change', async function(){
         var key = sw.getAttribute('data-svc'), on = sw.checked;
+        if(key === 'autostart' && !on && !confirm('确定关闭 xwebd 开机自启动？关闭后设备重启将不会自动启动面板，需要手动运行。')){ sw.checked = true; return; }
         try{ await getJson('/api/services/toggle', jsonOpts('POST', {service:key, action:on?'enable':'disable'})); toast((on?'已开启 ':'已关闭 ')+key); loadSystem(); }
         catch(e){ sw.checked = !on; toast('设置失败：'+e.message); }
       });});
