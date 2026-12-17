@@ -124,6 +124,9 @@
       <label class="field">省电显示时长（秒）
         <input id="cfgPowerClock" type="number" min="2" max="45">
       </label>
+      <label class="field">家庭聊天服务地址（小智控制台，留空关闭）
+        <input id="cfgChatUrl" type="text" maxlength="180" placeholder="http://192.168.1.10:8095">
+      </label>
     </div>
     <div class="settings-actions">
       <button class="btn primary" id="btnSaveCfg">保存时间设置</button>
@@ -222,6 +225,7 @@ function render(){
   if($('cfgPowerPct')) $('cfgPowerPct').value = state.power_save_pct ?? 20;
   if($('cfgPowerBright')) $('cfgPowerBright').value = state.power_save_bright ?? 200;
   if($('cfgPowerClock')) $('cfgPowerClock').value = state.power_save_clock_sec ?? 10;
+  if($('cfgChatUrl')) $('cfgChatUrl').value = state.chat_url ?? '';
   const grid = $('grid');
   grid.innerHTML = '';
   (state.styles || []).forEach(s => {
@@ -286,7 +290,8 @@ async function saveConfig(){
     power_save: Number($('cfgPowerSave').value),
     power_save_pct: Number($('cfgPowerPct').value),
     power_save_bright: Number($('cfgPowerBright').value),
-    power_save_clock_sec: Number($('cfgPowerClock').value)
+    power_save_clock_sec: Number($('cfgPowerClock').value),
+    chat_url: ($('cfgChatUrl').value || '').trim()
   };
   busy = true;
   $('dot').classList.add('busy');

@@ -31,6 +31,7 @@
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 #include <linux/input.h>
 
 #include "assets.h"
@@ -232,6 +233,7 @@ typedef struct {
     int power_save_pct;
     int power_save_bright;
     int power_save_clock_sec;
+    char chat_url[192];          /* 小智控制台地址，如 http://192.168.1.10:8095 */
 } clock_cfg_t;
 
 typedef enum {
@@ -239,6 +241,7 @@ typedef enum {
     ST_CLOCK,
     ST_SETTINGS,
     ST_MESSAGE,
+    ST_CHAT,
     ST_SCREEN_OFF
 } state_t;
 
@@ -424,6 +427,41 @@ static int parse_style_name(const char *s)
     return STYLE_FOREST;
 }
 
+static void normalize_chat_url(const char *src, char *dst, size_t cap)
+{
+    if (!dst || cap == 0) return;
+    dst[0] = '\0';
+    if (!src) return;
+    while (*src == ' ' || *src == '\t' || *src == '"' || *src == '\'') src++;
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s", src);
+    size_t n = strlen(tmp);
+    while (n > 0 && (tmp[n - 1] == ' ' || tmp[n - 1] == '\t' || tmp[n - 1] == '\r' ||
+                     tmp[n - 1] == '\n' || tmp[n - 1] == '"' || tmp[n - 1] == '\'')) {
+        tmp[--n] = '\0';
+    }
+    while (n > 0 && tmp[n - 1] == '/') tmp[--n] = '\0';
+    if (!tmp[0]) return;
+    if (!strstr(tmp, "://")) {
+        snprintf(dst, cap, "http://%s", tmp);
+    } else {
+        snprintf(dst, cap, "%s", tmp);
+    }
+}
+
+static int chat_url_ok(const char *url)
+{
+    if (!url) return 0;
+    size_t n = strlen(url);
+    if (n >= 180) return 0;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)url[i];
+        if (c <= 0x20 || c == '"' || c == '\\' || c == '<' || c == '>' || c >= 0x7F)
+            return 0;
+    }
+    return 1;
+}
+
 static void load_config(void)
 {
     g_cfg.enabled = 1;
@@ -437,6 +475,7 @@ static void load_config(void)
     g_cfg.power_save_pct = 20;
     g_cfg.power_save_bright = 200;
     g_cfg.power_save_clock_sec = 10;
+    g_cfg.chat_url[0] = '\0';
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {
         g_cfg_mtime = 0;
@@ -465,6 +504,7 @@ static void load_config(void)
         else if (!strcasecmp(k, "POWER_SAVE_PCT")) g_cfg.power_save_pct = atoi(p);
         else if (!strcasecmp(k, "POWER_SAVE_BRIGHT")) g_cfg.power_save_bright = atoi(p);
         else if (!strcasecmp(k, "POWER_SAVE_CLOCK_SEC")) g_cfg.power_save_clock_sec = atoi(p);
+        else if (!strcasecmp(k, "CHAT_URL")) normalize_chat_url(p, g_cfg.chat_url, sizeof(g_cfg.chat_url));
     }
     fclose(fp);
     if (g_cfg.idle_sec < 3) g_cfg.idle_sec = 3;
@@ -488,10 +528,11 @@ static void load_config(void)
         g_cfg_mtime = st.st_mtime;
         g_cfg_size = st.st_size;
     }
-    log_msg("config loaded: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d UTC_OFFSET=%d HOME_LONGPRESS_MS=%d VOICE_END_SEC=%d STYLE=%s POWER_SAVE=%d/%d%%/%d/%ds",
+    log_msg("config loaded: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d UTC_OFFSET=%d HOME_LONGPRESS_MS=%d VOICE_END_SEC=%d STYLE=%s POWER_SAVE=%d/%d%%/%d/%ds CHAT_URL=%s",
             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.utc_offset, g_cfg.home_longpress_ms,
             g_cfg.voice_end_sec, g_themes[g_cfg.style].id,
-            g_cfg.power_save, g_cfg.power_save_pct, g_cfg.power_save_bright, g_cfg.power_save_clock_sec);
+            g_cfg.power_save, g_cfg.power_save_pct, g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
+            g_cfg.chat_url[0] ? "configured" : "empty");
 }
 
 /* ---------------- 系统状态读取 ---------------- */
@@ -2628,7 +2669,7 @@ static void wake_from_screen_off(const char *reason)
 
 static void cleanup_on_exit(void)
 {
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE) {
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT) {
         if (g_fb)
             memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
         if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
@@ -2639,7 +2680,7 @@ static void cleanup_on_exit(void)
         set_backlight_on();
         grab_inputs(0);
     }
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_NORMAL)
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_NORMAL)
         set_key_backlight(1);
     if (g_fb) { munmap(g_fb, FB_MAP_BYTES); g_fb = NULL; }
     if (g_fb_fd >= 0) { close(g_fb_fd); g_fb_fd = -1; }
@@ -2681,7 +2722,8 @@ static int config_update_fields(int has_enabled, int enabled,
                                 int has_home, int home_ms,
                                 int has_style, const char *style_id,
                                 int has_power, int power_save, int power_pct,
-                                int power_bright, int power_clock)
+                                int power_bright, int power_clock,
+                                int has_chat, const char *chat_url)
 {
     char buf[4096];
     int n = 0;
@@ -2698,6 +2740,7 @@ static int config_update_fields(int has_enabled, int enabled,
     int r_enabled = !has_enabled, r_idle = !has_idle, r_clock = !has_clock;
     int r_voice = !has_voice, r_home = !has_home, r_style = !has_style;
     int r_power = !has_power, r_ppct = !has_power, r_pbright = !has_power, r_pclock = !has_power;
+    int r_chat = !has_chat;
     char *save = NULL;
     char *line = strtok_r(buf, "\n", &save);
     while (line) {
@@ -2732,6 +2775,9 @@ static int config_update_fields(int has_enabled, int enabled,
         } else if (!r_pclock && cfg_line_key(line, "POWER_SAVE_CLOCK_SEC")) {
             o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE_CLOCK_SEC=%d\n", power_clock);
             r_pclock = wrote = 1;
+        } else if (!r_chat && cfg_line_key(line, "CHAT_URL")) {
+            o += snprintf(out + o, sizeof(out) - (size_t)o, "CHAT_URL=%s\n", chat_url ? chat_url : "");
+            r_chat = wrote = 1;
         }
         if (!wrote)
             o += snprintf(out + o, sizeof(out) - (size_t)o, "%s\n", line);
@@ -2749,6 +2795,7 @@ static int config_update_fields(int has_enabled, int enabled,
     if (!r_ppct && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE_PCT=%d\n", power_pct);
     if (!r_pbright && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE_BRIGHT=%d\n", power_bright);
     if (!r_pclock && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE_CLOCK_SEC=%d\n", power_clock);
+    if (!r_chat && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "CHAT_URL=%s\n", chat_url ? chat_url : "");
     if (o < 0) o = 0;
     if (o >= (int)sizeof(out)) o = (int)sizeof(out) - 1;
 
@@ -2789,7 +2836,7 @@ typedef struct {
 static int g_ui_font_state = 0;
 static unsigned char *g_ui_font_data = NULL;
 static stbtt_fontinfo g_ui_font;
-static ui_glyph_t g_ui_glyphs[192];
+static ui_glyph_t g_ui_glyphs[2048];
 static int g_ui_glyph_count = 0;
 
 static int ui_font_load(void)
@@ -3039,7 +3086,8 @@ static void settings_finish(int save)
                                       1, g_set_cfg.home_longpress_ms,
                                       1, g_themes[style_i].id,
                                       1, g_set_cfg.power_save, g_set_cfg.power_save_pct,
-                                      g_set_cfg.power_save_bright, g_set_cfg.power_save_clock_sec);
+                                      g_set_cfg.power_save_bright, g_set_cfg.power_save_clock_sec,
+                                     0, NULL);
         log_msg("settings saved rc=%d: ENABLE=%d IDLE=%d CLOCK=%d VOICE=%d HOME=%d STYLE=%s",
                 rc, g_set_cfg.enabled, g_set_cfg.idle_sec, g_set_cfg.clock_sec,
                 g_set_cfg.voice_end_sec, g_set_cfg.home_longpress_ms, g_themes[style_i].id);
@@ -3133,6 +3181,7 @@ static void enter_settings(void)
 static char g_family_msg_text[512] = {0};
 static char g_family_msg_from[64] = {0};
 static int g_message_request = 0;
+static int g_chat_request = 0;
 static int g_settings_request = 0;
 static uint64_t g_message_start_ms = 0;
 #define LAST_MSG_PATH "/var/upgrade/clock/last_message.txt"
@@ -3286,7 +3335,7 @@ static int enter_message(void)
 
 static int config_set_style(style_id_t sid)
 {
-    return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0);
+    return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0, 0, NULL);
 }
 
 static int send_all(int fd, const void *buf, size_t len)
@@ -3368,6 +3417,923 @@ static void json_escape_basic(const char *src, char *dst, size_t cap)
     dst[o] = '\0';
 }
 
+/* ---------------- 设备端家庭聊天页（小智控制台 /api/chat/ 接口） ---------------- */
+#define CHAT_MAX_MSGS 30
+#define CHAT_TEXT_MAX 640
+#define CHAT_SENDER_MAX 48
+#define CHAT_INPUT_MAX 480
+
+typedef struct {
+    int id;
+    char side[16];
+    char sender[CHAT_SENDER_MAX];
+    char type[16];
+    char text[CHAT_TEXT_MAX];
+    char audio_url[96];
+    long created_at;
+    int duration;
+} chat_msg_t;
+
+static chat_msg_t g_chat_msgs[CHAT_MAX_MSGS];
+static chat_msg_t g_chat_tmp_msgs[CHAT_MAX_MSGS];
+static int g_chat_count = 0;
+static int g_chat_last_id = 0;
+static int g_chat_read_sent = 0;
+static int g_chat_scroll = 0;
+static char g_chat_error[160] = "";
+static char g_chat_status[64] = "";
+static int g_chat_need_fetch = 1;
+static uint64_t g_chat_next_fetch_ms = 0;
+static uint64_t g_chat_last_tap_ms = 0;
+static int g_chat_kb = 0;
+static char g_chat_input[CHAT_INPUT_MAX] = "";
+static char g_chat_http_buf[32768];
+
+typedef struct {
+    int x, y, w, h;
+    int action;
+    char ch;
+    char label[12];
+} chat_key_t;
+static chat_key_t g_chat_keys[64];
+static int g_chat_key_count = 0;
+
+enum {
+    CK_CHAR = 1,
+    CK_BACK,
+    CK_CLEAR,
+    CK_SPACE,
+    CK_SEND,
+    CK_CLOSE
+};
+
+static const char *chat_quick_replies[5] = { "好的", "收到", "马上来", "晚安", "想你" };
+
+static int chat_utf8_put(char *out, size_t cap, size_t *o, unsigned cp)
+{
+    if (!out || !o) return 0;
+    if (cp < 0x80) {
+        if (*o + 1 < cap) out[(*o)++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (*o + 2 < cap) {
+            out[(*o)++] = (char)(0xC0 | (cp >> 6));
+            out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (cp < 0x10000) {
+        if (*o + 3 < cap) {
+            out[(*o)++] = (char)(0xE0 | (cp >> 12));
+            out[(*o)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (cp <= 0x10FFFF) {
+        if (*o + 4 < cap) {
+            out[(*o)++] = (char)(0xF0 | (cp >> 18));
+            out[(*o)++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            out[(*o)++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[(*o)++] = (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    return 1;
+}
+
+static int chat_hex4(const char *p, unsigned *out)
+{
+    unsigned v = 0;
+    for (int i = 0; i < 4; i++) {
+        char c = p[i];
+        v <<= 4;
+        if (c >= '0' && c <= '9') v |= (unsigned)(c - '0');
+        else if (c >= 'a' && c <= 'f') v |= (unsigned)(c - 'a' + 10);
+        else if (c >= 'A' && c <= 'F') v |= (unsigned)(c - 'A' + 10);
+        else return -1;
+    }
+    *out = v;
+    return 0;
+}
+
+static const char *chat_skip_ws(const char *p)
+{
+    if (!p) return NULL;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    return p;
+}
+
+static const char *chat_parse_json_string(const char *p, char *out, size_t cap)
+{
+    if (!p || *p != '"') return NULL;
+    p++;
+    size_t o = 0;
+    while (*p && *p != '"') {
+        unsigned char c = (unsigned char)*p++;
+        if (c == '\\') {
+            if (!*p) return NULL;
+            char e = *p++;
+            if (e == 'n') { if (out && o + 1 < cap) out[o++] = '\n'; }
+            else if (e == 'r') { if (out && o + 1 < cap) out[o++] = '\r'; }
+            else if (e == 't') { if (out && o + 1 < cap) out[o++] = '\t'; }
+            else if (e == 'b') { if (out && o + 1 < cap) out[o++] = '\b'; }
+            else if (e == 'f') { if (out && o + 1 < cap) out[o++] = '\f'; }
+            else if (e == 'u') {
+                unsigned cp = 0;
+                if (chat_hex4(p, &cp) != 0) return NULL;
+                p += 4;
+                if (cp >= 0xD800 && cp <= 0xDBFF && p[0] == '\\' && p[1] == 'u') {
+                    unsigned lo = 0;
+                    if (chat_hex4(p + 2, &lo) == 0 && lo >= 0xDC00 && lo <= 0xDFFF) {
+                        cp = 0x10000 + ((cp - 0xD800) << 10) + (lo - 0xDC00);
+                        p += 6;
+                    }
+                }
+                if (out) chat_utf8_put(out, cap, &o, cp);
+            } else {
+                if (out && o + 1 < cap) out[o++] = e;
+            }
+        } else {
+            if (out && o + 1 < cap) out[o++] = (char)c;
+        }
+    }
+    if (*p == '"') p++;
+    if (out && cap > 0) out[o < cap ? o : cap - 1] = '\0';
+    return p;
+}
+
+static const char *chat_skip_value(const char *p)
+{
+    p = chat_skip_ws(p);
+    if (!p || !*p) return p;
+    if (*p == '"') return chat_parse_json_string(p, NULL, 0);
+    if (*p == '{' || *p == '[') {
+        int depth = 0;
+        int in_str = 0;
+        while (*p) {
+            char c = *p++;
+            if (in_str) {
+                if (c == '\\' && *p) p++;
+                else if (c == '"') in_str = 0;
+                continue;
+            }
+            if (c == '"') in_str = 1;
+            else if (c == '{' || c == '[') depth++;
+            else if (c == '}' || c == ']') {
+                depth--;
+                if (depth <= 0) break;
+            }
+        }
+        return p;
+    }
+    while (*p && *p != ',' && *p != ']' && *p != '}' && *p != ' ' && *p != '\t' &&
+           *p != '\r' && *p != '\n') p++;
+    return p;
+}
+
+static int chat_parse_messages(const char *body)
+{
+    if (!body) return -1;
+    const char *p = strstr(body, "\"messages\"");
+    if (!p) return -1;
+    p = strchr(p, ':');
+    if (!p) return -1;
+    p = chat_skip_ws(p + 1);
+    if (*p != '[') return -1;
+    p++;
+    int count = 0;
+    while (*p) {
+        p = chat_skip_ws(p);
+        if (*p == ']') break;
+        if (*p == ',') { p++; p = chat_skip_ws(p); }
+        if (*p != '{') break;
+        chat_msg_t *m = (count < CHAT_MAX_MSGS) ? &g_chat_tmp_msgs[count] : NULL;
+        if (m) memset(m, 0, sizeof(*m));
+        p++;
+        while (*p) {
+            p = chat_skip_ws(p);
+            if (*p == '}') { p++; break; }
+            if (*p == ',') { p++; continue; }
+            if (*p != '"') return -1;
+            char key[32] = {0};
+            p = chat_parse_json_string(p, key, sizeof(key));
+            if (!p) return -1;
+            p = chat_skip_ws(p);
+            if (*p != ':') return -1;
+            p = chat_skip_ws(p + 1);
+            if (!strcmp(key, "id")) {
+                char *end = NULL;
+                long v = strtol(p, &end, 10);
+                if (m) m->id = (int)v;
+                p = (end && end != p) ? end : chat_skip_value(p);
+            } else if (!strcmp(key, "side")) {
+                p = chat_parse_json_string(p, m ? m->side : NULL, m ? sizeof(m->side) : 0);
+            } else if (!strcmp(key, "sender_name")) {
+                p = chat_parse_json_string(p, m ? m->sender : NULL, m ? sizeof(m->sender) : 0);
+            } else if (!strcmp(key, "type")) {
+                p = chat_parse_json_string(p, m ? m->type : NULL, m ? sizeof(m->type) : 0);
+            } else if (!strcmp(key, "text")) {
+                p = chat_parse_json_string(p, m ? m->text : NULL, m ? sizeof(m->text) : 0);
+            } else if (!strcmp(key, "audio_url")) {
+                p = chat_parse_json_string(p, m ? m->audio_url : NULL, m ? sizeof(m->audio_url) : 0);
+            } else if (!strcmp(key, "created_at")) {
+                char *end = NULL;
+                long v = strtol(p, &end, 10);
+                if (m) m->created_at = v;
+                p = (end && end != p) ? end : chat_skip_value(p);
+            } else if (!strcmp(key, "duration")) {
+                char *end = NULL;
+                double v = strtod(p, &end);
+                if (m) m->duration = (int)(v + 0.5);
+                p = (end && end != p) ? end : chat_skip_value(p);
+            } else {
+                p = chat_skip_value(p);
+            }
+            if (!p) return -1;
+        }
+        count++;
+        p = chat_skip_ws(p);
+        if (*p == ',') p++;
+    }
+    int keep = count > CHAT_MAX_MSGS ? CHAT_MAX_MSGS : count;
+    if (keep > 0) memcpy(g_chat_msgs, g_chat_tmp_msgs, (size_t)keep * sizeof(chat_msg_t));
+    g_chat_count = keep;
+    g_chat_last_id = 0;
+    for (int i = 0; i < g_chat_count; i++) {
+        if (g_chat_msgs[i].id > g_chat_last_id) g_chat_last_id = g_chat_msgs[i].id;
+    }
+    return 0;
+}
+
+static int chat_sock_send_all(int fd, const char *data, size_t len)
+{
+    size_t off = 0;
+    uint64_t deadline = mono_ms() + 2000;
+    while (off < len && mono_ms() < deadline) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 300);
+        if (pr <= 0) continue;
+        ssize_t n = send(fd, data + off, len - off, MSG_NOSIGNAL);
+        if (n > 0) off += (size_t)n;
+        else if (n < 0 && errno != EAGAIN && errno != EINTR) return -1;
+    }
+    return off == len ? 0 : -1;
+}
+
+static int chat_http_request(const char *base_url, const char *method, const char *path,
+                             const char *json_body, char *out, size_t out_cap)
+{
+    if (!base_url || !base_url[0] || !out || out_cap < 256) return -1;
+    const char *u = base_url;
+    if (!strncmp(u, "http://", 7)) u += 7;
+    else if (strstr(u, "://")) return -2; /* 仅支持局域网 HTTP */
+    char hostport[160];
+    const char *slash = strchr(u, '/');
+    if (slash) snprintf(hostport, sizeof(hostport), "%.*s", (int)(slash - u), u);
+    else snprintf(hostport, sizeof(hostport), "%s", u);
+    char base_path[160] = "";
+    if (slash) snprintf(base_path, sizeof(base_path), "%s", slash);
+    size_t bplen = strlen(base_path);
+    while (bplen > 0 && base_path[bplen - 1] == '/') base_path[--bplen] = '\0';
+
+    char host[128] = "";
+    int port = 8095;
+    char *colon = strrchr(hostport, ':');
+    if (colon && !strchr(hostport, ']')) {
+        *colon = '\0';
+        port = atoi(colon + 1);
+        if (port <= 0 || port > 65535) port = 8095;
+    }
+    snprintf(host, sizeof(host), "%s", hostport);
+    if (!host[0]) return -3;
+
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    if (inet_pton(AF_INET, host, &sa.sin_addr) != 1) {
+        struct addrinfo hints, *res = NULL;
+        memset(&hints, 0, sizeof(hints));
+        hints.ai_family = AF_INET;
+        hints.ai_socktype = SOCK_STREAM;
+        char ps[12];
+        snprintf(ps, sizeof(ps), "%d", port);
+        if (getaddrinfo(host, ps, &hints, &res) != 0 || !res) return -4;
+        memcpy(&sa, res->ai_addr, sizeof(sa));
+        freeaddrinfo(res);
+    }
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -5;
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int cr = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (cr < 0 && errno != EINPROGRESS) {
+        close(fd);
+        return -6;
+    }
+    if (cr < 0) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 1200);
+        if (pr <= 0) { close(fd); return -7; }
+        int err = 0;
+        socklen_t el = sizeof(err);
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el);
+        if (err) { close(fd); return -6; }
+    }
+
+    char req[4096];
+    int body_len = json_body ? (int)strlen(json_body) : 0;
+    int rn = snprintf(req, sizeof(req),
+                     "%s %s%s HTTP/1.0\r\n"
+                     "Host: %s:%d\r\n"
+                     "Connection: close\r\n"
+                     "%s"
+                     "Content-Length: %d\r\n"
+                     "\r\n%s",
+                     method, base_path, path, host, port,
+                     body_len ? "Content-Type: application/json\r\n" : "",
+                     body_len, body_len ? json_body : "");
+    if (rn <= 0 || rn >= (int)sizeof(req)) {
+        close(fd);
+        return -8;
+    }
+    if (chat_sock_send_all(fd, req, (size_t)rn) != 0) {
+        close(fd);
+        return -9;
+    }
+
+    size_t total = 0;
+    out[0] = '\0';
+    uint64_t deadline = mono_ms() + 3000;
+    int content_len = -1;
+    size_t body_off = 0;
+    while (total + 1 < out_cap && mono_ms() < deadline) {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        pfd.revents = 0;
+        int pr = poll(&pfd, 1, 400);
+        if (pr <= 0) continue;
+        ssize_t n = recv(fd, out + total, out_cap - 1 - total, 0);
+        if (n > 0) {
+            total += (size_t)n;
+            out[total] = '\0';
+            char *sep = strstr(out, "\r\n\r\n");
+            int seplen = 4;
+            if (!sep) { sep = strstr(out, "\n\n"); seplen = 2; }
+            if (sep) {
+                body_off = (size_t)(sep - out) + (size_t)seplen;
+                if (content_len < 0) {
+                    char *cl = strcasestr(out, "\r\nContent-Length:");
+                    if (!cl) cl = strcasestr(out, "\nContent-Length:");
+                    if (cl) content_len = atoi(strchr(cl, ':') + 1);
+                }
+                if (content_len >= 0 && total >= body_off + (size_t)content_len) break;
+            }
+        } else if (n == 0) {
+            break;
+        } else if (errno != EAGAIN && errno != EINTR) {
+            break;
+        }
+    }
+    close(fd);
+    char *sep = strstr(out, "\r\n\r\n");
+    int seplen = 4;
+    if (!sep) { sep = strstr(out, "\n\n"); seplen = 2; }
+    if (!sep) return -10;
+    int code = 0;
+    if (sscanf(out, "HTTP/%*s %d", &code) != 1) return -11;
+    if (code != 200) return -code;
+    char *bodyp = sep + seplen;
+    size_t blen = total > (size_t)(bodyp - out) ? total - (size_t)(bodyp - out) : 0;
+    if (blen >= out_cap) blen = out_cap - 1;
+    memmove(out, bodyp, blen);
+    out[blen] = '\0';
+    return 0;
+}
+
+static int chat_fetch_messages(void)
+{
+    if (!g_cfg.chat_url[0]) {
+        snprintf(g_chat_error, sizeof(g_chat_error), "未配置聊天服务地址");
+        return -1;
+    }
+    int rc = chat_http_request(g_cfg.chat_url, "GET", "/api/chat/messages?limit=20",
+                               NULL, g_chat_http_buf, sizeof(g_chat_http_buf));
+    if (rc != 0) {
+        snprintf(g_chat_error, sizeof(g_chat_error), "连接失败 (%d)，请检查聊天服务地址", rc);
+        return -1;
+    }
+    if (chat_parse_messages(g_chat_http_buf) != 0) {
+        snprintf(g_chat_error, sizeof(g_chat_error), "聊天数据解析失败");
+        return -1;
+    }
+    g_chat_error[0] = '\0';
+    if (g_chat_scroll >= g_chat_count) g_chat_scroll = g_chat_count > 1 ? g_chat_count - 1 : 0;
+    if (g_chat_last_id > g_chat_read_sent && g_chat_last_id > 0) {
+        char rb[96];
+        snprintf(rb, sizeof(rb), "{\"up_to\":%d,\"reader\":\"device\"}", g_chat_last_id);
+        char tmp[512];
+        if (chat_http_request(g_cfg.chat_url, "POST", "/api/chat/read", rb, tmp, sizeof(tmp)) == 0)
+            g_chat_read_sent = g_chat_last_id;
+    }
+    return 0;
+}
+
+static int chat_send_text(const char *text)
+{
+    if (!text || !text[0]) return -1;
+    if (!g_cfg.chat_url[0]) {
+        snprintf(g_chat_error, sizeof(g_chat_error), "未配置聊天服务地址");
+        return -1;
+    }
+    char esc[1536];
+    json_escape_basic(text, esc, sizeof(esc));
+    char body[1792];
+    snprintf(body, sizeof(body), "{\"text\":\"%s\",\"from\":\"设备\",\"client\":\"device\"}", esc);
+    int rc = chat_http_request(g_cfg.chat_url, "POST", "/api/chat/messages", body,
+                               g_chat_http_buf, sizeof(g_chat_http_buf));
+    if (rc != 0) {
+        snprintf(g_chat_error, sizeof(g_chat_error), "发送失败 (%d)", rc);
+        return -1;
+    }
+    if (!strstr(g_chat_http_buf, "\"ok\":true") && !strstr(g_chat_http_buf, "\"ok\": true")) {
+        snprintf(g_chat_error, sizeof(g_chat_error), "发送被服务器拒绝");
+        return -1;
+    }
+    g_chat_error[0] = '\0';
+    chat_fetch_messages();
+    return 0;
+}
+
+static int chat_wrap_text(const char *text, int size, int max_w,
+                          char lines[][256], int max_lines, int *out_maxw)
+{
+    int lc = 0;
+    int maxw = 0;
+    char cur[256] = {0};
+    int curlen = 0;
+    const unsigned char *p = (const unsigned char *)(text ? text : "");
+    while (*p && lc < max_lines) {
+        const unsigned char *start = p;
+        uint32_t cp = ui_utf8_next(&p);
+        if (!cp) break;
+        int bytes = (int)(p - start);
+        if (bytes <= 0 || bytes > 4) break;
+        if (cp == '\r') continue;
+        if (cp == '\n') {
+            if (curlen > 0) {
+                strncpy(lines[lc], cur, 255);
+                lines[lc][255] = '\0';
+                int w = ui_text_width(lines[lc], size);
+                if (w > maxw) maxw = w;
+                lc++;
+                cur[0] = '\0'; curlen = 0;
+            }
+            continue;
+        }
+        if (curlen + bytes >= (int)sizeof(cur)) {
+            strncpy(lines[lc], cur, 255); lines[lc][255] = '\0';
+            int w = ui_text_width(lines[lc], size); if (w > maxw) maxw = w;
+            lc++;
+            cur[0] = '\0'; curlen = 0;
+            if (lc >= max_lines) break;
+        }
+        memcpy(cur + curlen, start, (size_t)bytes);
+        curlen += bytes;
+        cur[curlen] = '\0';
+        if (curlen > bytes && ui_text_width(cur, size) > max_w) {
+            curlen -= bytes;
+            cur[curlen] = '\0';
+            strncpy(lines[lc], cur, 255); lines[lc][255] = '\0';
+            int w = ui_text_width(lines[lc], size); if (w > maxw) maxw = w;
+            lc++;
+            memcpy(cur, start, (size_t)bytes);
+            curlen = bytes;
+            cur[curlen] = '\0';
+        }
+    }
+    if (curlen > 0 && lc < max_lines) {
+        strncpy(lines[lc], cur, 255); lines[lc][255] = '\0';
+        int w = ui_text_width(lines[lc], size); if (w > maxw) maxw = w;
+        lc++;
+    }
+    if (*p && lc > 0) {
+        size_t n = strlen(lines[lc - 1]);
+        if (n + 4 < 255) {
+            memcpy(lines[lc - 1] + n, "…", 3);
+            lines[lc - 1][n + 3] = '\0';
+            int w = ui_text_width(lines[lc - 1], size); if (w > maxw) maxw = w;
+        }
+    }
+    if (out_maxw) *out_maxw = maxw;
+    return lc;
+}
+
+static void chat_draw_button(int x, int y, int w, int h, const char *label, int active)
+{
+    uint16_t fill = active ? RGB565(26, 92, 140) : RGB565(20, 34, 56);
+    uint16_t line = active ? RGB565(100, 220, 255) : RGB565(52, 80, 116);
+    ui_fill_rect(x, y, w, h, fill);
+    ui_frame_rect(x, y, w, h, line);
+    ui_draw_text_centered(x + w / 2, y + (h - 20) / 2 - 2, label, 18, RGB565(232, 242, 255));
+}
+
+static void chat_kb_build_keys(void)
+{
+    g_chat_key_count = 0;
+    const char *rows[4] = {
+        "qwertyuiop",
+        "asdfghjkl",
+        "zxcvbnm,.?",
+        "1234567890"
+    };
+    const int x0 = 24, y0 = 132, kw = 68, kh = 46, gx = 8, gy = 6;
+    for (int r = 0; r < 4; r++) {
+        int n = (int)strlen(rows[r]);
+        for (int i = 0; i < n; i++) {
+            chat_key_t *k = &g_chat_keys[g_chat_key_count++];
+            k->x = x0 + i * (kw + gx);
+            k->y = y0 + r * (kh + gy);
+            k->w = kw;
+            k->h = kh;
+            k->action = CK_CHAR;
+            k->ch = rows[r][i];
+            k->label[0] = rows[r][i];
+            k->label[1] = '\0';
+        }
+        if (r == 1) {
+            chat_key_t *k = &g_chat_keys[g_chat_key_count++];
+            k->x = x0 + 9 * (kw + gx);
+            k->y = y0 + r * (kh + gy);
+            k->w = kw; k->h = kh;
+            k->action = CK_BACK;
+            k->ch = 0;
+            strcpy(k->label, "退格");
+        }
+    }
+    int y4 = y0 + 4 * (kh + gy);
+    int xs[4] = { 24, 180, 468, 624 };
+    int ws[4] = { 148, 280, 148, 152 };
+    const char *labs[4] = { "清空", "空格", "发送", "关闭" };
+    int acts[4] = { CK_CLEAR, CK_SPACE, CK_SEND, CK_CLOSE };
+    for (int i = 0; i < 4; i++) {
+        chat_key_t *k = &g_chat_keys[g_chat_key_count++];
+        k->x = xs[i]; k->y = y4; k->w = ws[i]; k->h = kh;
+        k->action = acts[i]; k->ch = 0;
+        strncpy(k->label, labs[i], sizeof(k->label) - 1);
+        k->label[sizeof(k->label) - 1] = '\0';
+    }
+}
+
+static void render_chat_keyboard(void)
+{
+    uint16_t c_txt = RGB565(235, 245, 255);
+    uint16_t c_dim = RGB565(150, 175, 205);
+    uint16_t c_accent = RGB565(80, 200, 255);
+    uint16_t c_kfill = RGB565(20, 34, 56);
+    uint16_t c_kline = RGB565(52, 80, 116);
+
+    ui_fill_rect(24, 58, 752, 56, RGB565(10, 18, 32));
+    ui_frame_rect(24, 58, 752, 56, c_accent);
+    if (g_chat_input[0]) {
+        ui_draw_text(38, 72, g_chat_input, 22, c_txt);
+    } else {
+        ui_draw_text(38, 74, "输入文字（英文/数字/符号），中文可用快捷回复", 17, c_dim);
+    }
+    chat_kb_build_keys();
+    for (int i = 0; i < g_chat_key_count; i++) {
+        chat_key_t *k = &g_chat_keys[i];
+        if (k->action == CK_SEND) {
+            ui_fill_rect(k->x, k->y, k->w, k->h, RGB565(24, 110, 180));
+            ui_frame_rect(k->x, k->y, k->w, k->h, c_accent);
+        } else if (k->action == CK_CLOSE) {
+            ui_fill_rect(k->x, k->y, k->w, k->h, RGB565(45, 55, 75));
+            ui_frame_rect(k->x, k->y, k->w, k->h, RGB565(90, 105, 130));
+        } else {
+            ui_fill_rect(k->x, k->y, k->w, k->h, c_kfill);
+            ui_frame_rect(k->x, k->y, k->w, k->h, c_kline);
+        }
+        int sz = (strlen(k->label) > 1) ? 18 : 24;
+        ui_draw_text_centered(k->x + k->w / 2, k->y + (k->h - sz) / 2 - 1, k->label, sz, c_txt);
+    }
+    ui_draw_text(24, 408, "英文/数字/符号可直接输入；中文请用快捷回复或手机聊天页", 15, c_dim);
+}
+
+static void render_chat_page(void)
+{
+    if (!g_page) return;
+    uint16_t c_bg = RGB565(5, 9, 18);
+    uint16_t c_box = RGB565(10, 16, 30);
+    uint16_t c_line = RGB565(32, 52, 82);
+    uint16_t c_accent = RGB565(80, 200, 255);
+    uint16_t c_txt = RGB565(240, 246, 255);
+    uint16_t c_dim = RGB565(150, 175, 205);
+
+    ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
+    ui_fill_rect(0, 0, LS_W, 4, c_accent);
+    ui_draw_text(24, 10, g_chat_kb ? "发送消息" : "家庭聊天", 26, c_accent);
+
+    if (!g_chat_kb && g_chat_error[0]) {
+        ui_draw_text(160, 18, g_chat_error, 14, RGB565(255, 150, 150));
+    } else if (!g_chat_kb) {
+        const char *st = !g_cfg.chat_url[0] ? "未配置聊天服务地址" : g_chat_status;
+        if (st && st[0]) ui_draw_text(160, 18, st, 14, c_dim);
+    }
+
+    chat_draw_button(546, 8, 56, 34, "旧", 0);
+    chat_draw_button(610, 8, 56, 34, "新", 0);
+    chat_draw_button(696, 8, 80, 36, "返回", 0);
+
+    if (g_chat_kb) {
+        render_chat_keyboard();
+        return;
+    }
+
+    ui_fill_rect(16, 54, 768, 344, c_box);
+    ui_frame_rect(16, 54, 768, 344, c_line);
+
+    if (!g_cfg.chat_url[0]) {
+        ui_draw_text_centered(400, 150, "未配置家庭聊天服务", 24, c_accent);
+        ui_draw_text_centered(400, 204, "请在手机/电脑打开设备网页 :8090", 18, c_dim);
+        ui_draw_text_centered(400, 236, "在「时间设置」填写小智控制台地址", 18, c_dim);
+        ui_draw_text_centered(400, 268, "例如 http://192.168.1.10:8095", 18, c_dim);
+    } else if (g_chat_count == 0) {
+        if (g_chat_error[0])
+            ui_draw_text_centered(400, 200, g_chat_error, 20, RGB565(255, 160, 160));
+        else {
+            ui_draw_text_centered(400, 180, "暂无聊天消息", 24, c_dim);
+            ui_draw_text_centered(400, 220, "在手机聊天页或小智控制台发送消息", 18, c_dim);
+            ui_draw_text_centered(400, 252, "设备会自动同步显示", 18, c_dim);
+        }
+    } else {
+        int view_top = 60, view_bottom = 394;
+        int idxs[CHAT_MAX_MSGS], ys[CHAT_MAX_MSGS], hs[CHAT_MAX_MSGS], bws[CHAT_MAX_MSGS];
+        int built = 0;
+        int skip = g_chat_scroll;
+        int y_cursor = view_bottom;
+        for (int i = g_chat_count - 1; i >= 0; i--) {
+            if (skip > 0) { skip--; continue; }
+            chat_msg_t *m = &g_chat_msgs[i];
+            char lines[8][256];
+            memset(lines, 0, sizeof(lines));
+            const char *txt = m->text[0] ? m->text :
+                (!strcmp(m->type, "voice") ? "[语音消息]" : "");
+            int maxw = 0;
+            int nlines = chat_wrap_text(txt, 18, 560, lines, 8, &maxw);
+            if (nlines <= 0) {
+                strcpy(lines[0], "[空消息]");
+                nlines = 1;
+                maxw = ui_text_width(lines[0], 18);
+            }
+            int local = (int)(m->created_at + (long)g_cfg.utc_offset * 3600);
+            struct tm tmv;
+            time_t tt = (time_t)local;
+            gmtime_r(&tt, &tmv);
+            char header[128];
+            const char *who = m->sender[0] ? m->sender : (!strcmp(m->side, "device") ? "设备" : "家人");
+            if (!strcmp(m->type, "voice"))
+                snprintf(header, sizeof(header), "%s  %02d:%02d  语音 %d秒", who,
+                         tmv.tm_hour, tmv.tm_min, m->duration > 0 ? m->duration : 1);
+            else
+                snprintf(header, sizeof(header), "%s  %02d:%02d", who, tmv.tm_hour, tmv.tm_min);
+            int hw = ui_text_width(header, 13);
+            int w = (hw > maxw ? hw : maxw) + 24;
+            if (w < 140) w = 140;
+            if (w > 620) w = 620;
+            int h = 8 + 18 + nlines * 24 + 6;
+            if (y_cursor - h < view_top) break;
+            y_cursor -= h;
+            if (built < CHAT_MAX_MSGS) {
+                idxs[built] = i;
+                ys[built] = y_cursor;
+                hs[built] = h;
+                bws[built] = w;
+                built++;
+            }
+            y_cursor -= 8;
+            if (y_cursor <= view_top) break;
+        }
+        if (built == 0 && g_chat_scroll > 0) {
+            ui_draw_text_centered(400, 200, "没有更早消息了", 18, c_dim);
+        }
+        for (int k = built - 1; k >= 0; k--) {
+            chat_msg_t *m = &g_chat_msgs[idxs[k]];
+            int is_dev = !strcmp(m->side, "device");
+            uint16_t fill = is_dev ? RGB565(18, 58, 78) : RGB565(22, 34, 54);
+            uint16_t border = is_dev ? RGB565(52, 140, 172) : RGB565(42, 66, 100);
+            int bx = is_dev ? (784 - bws[k]) : 24;
+            int by = ys[k];
+            ui_fill_rect(bx, by, bws[k], hs[k], fill);
+            ui_frame_rect(bx, by, bws[k], hs[k], border);
+            int local = (int)(m->created_at + (long)g_cfg.utc_offset * 3600);
+            struct tm tmv;
+            time_t tt = (time_t)local;
+            gmtime_r(&tt, &tmv);
+            char header[128];
+            const char *who = m->sender[0] ? m->sender : (is_dev ? "设备" : "家人");
+            if (!strcmp(m->type, "voice"))
+                snprintf(header, sizeof(header), "%s  %02d:%02d  语音 %d秒", who,
+                         tmv.tm_hour, tmv.tm_min, m->duration > 0 ? m->duration : 1);
+            else
+                snprintf(header, sizeof(header), "%s  %02d:%02d", who, tmv.tm_hour, tmv.tm_min);
+            ui_draw_text(bx + 12, by + 7, header, 13,
+                         is_dev ? RGB565(150, 230, 255) : RGB565(120, 200, 235));
+            char lines[8][256];
+            memset(lines, 0, sizeof(lines));
+            const char *txt = m->text[0] ? m->text :
+                (!strcmp(m->type, "voice") ? "[语音消息]" : "");
+            int maxw = 0;
+            int nlines = chat_wrap_text(txt, 18, 560, lines, 8, &maxw);
+            if (nlines <= 0) { strcpy(lines[0], "[空消息]"); nlines = 1; }
+            int ty = by + 8 + 18;
+            for (int li = 0; li < nlines; li++) {
+                ui_draw_text(bx + 12, ty, lines[li], 18, c_txt);
+                ty += 24;
+            }
+        }
+    }
+
+    const char *labels[6] = { chat_quick_replies[0], chat_quick_replies[1],
+                              chat_quick_replies[2], chat_quick_replies[3],
+                              chat_quick_replies[4], "打字" };
+    for (int i = 0; i < 6; i++) {
+        int x = 20 + i * 128;
+        if (i == 5) {
+            ui_fill_rect(x, 408, 120, 54, RGB565(24, 88, 132));
+            ui_frame_rect(x, 408, 120, 54, RGB565(80, 180, 230));
+            ui_draw_text_centered(x + 60, 421, labels[i], 20, c_txt);
+        } else {
+            chat_draw_button(x, 408, 120, 54, labels[i], 0);
+        }
+    }
+}
+
+static void render_chat_ui(void)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) {
+        int back = g_clock_front ^ 1;
+        fb_select_page(back);
+        render_chat_page();
+        fb_write_pan_page(back);
+        g_clock_front = back;
+        return;
+    }
+    fb_select_page(0);
+    render_chat_page();
+    memcpy((uint8_t *)g_fb + PAGE_BYTES, g_fb, PAGE_BYTES);
+}
+
+static void chat_kb_handle_tap(int x, int y)
+{
+    chat_kb_build_keys();
+    for (int i = 0; i < g_chat_key_count; i++) {
+        chat_key_t *k = &g_chat_keys[i];
+        if (!ui_pt_in(x, y, k->x, k->y, k->w, k->h)) continue;
+        if (k->action == CK_CHAR) {
+            size_t n = strlen(g_chat_input);
+            if (n + 2 < sizeof(g_chat_input)) {
+                g_chat_input[n] = k->ch;
+                g_chat_input[n + 1] = '\0';
+            }
+        } else if (k->action == CK_BACK) {
+            size_t n = strlen(g_chat_input);
+            while (n > 0 && ((unsigned char)g_chat_input[n - 1] & 0xC0) == 0x80) n--;
+            if (n > 0) n--;
+            g_chat_input[n] = '\0';
+        } else if (k->action == CK_CLEAR) {
+            g_chat_input[0] = '\0';
+        } else if (k->action == CK_SPACE) {
+            size_t n = strlen(g_chat_input);
+            if (n + 2 < sizeof(g_chat_input)) {
+                g_chat_input[n] = ' ';
+                g_chat_input[n + 1] = '\0';
+            }
+        } else if (k->action == CK_SEND) {
+            if (!g_chat_input[0]) {
+                snprintf(g_chat_error, sizeof(g_chat_error), "请输入消息内容");
+            } else {
+                if (chat_send_text(g_chat_input) == 0) {
+                    g_chat_input[0] = '\0';
+                    g_chat_kb = 0;
+                    g_chat_scroll = 0;
+                }
+            }
+        } else if (k->action == CK_CLOSE) {
+            g_chat_kb = 0;
+        }
+        return;
+    }
+}
+
+static void chat_handle_tap(int x, int y)
+{
+    g_chat_last_tap_ms = mono_ms();
+    if (y < 50) {
+        if (x >= 690) {
+            leave_clock(0, 0, "chat-back");
+            load_config();
+            return;
+        }
+        if (x >= 604 && x < 690) {
+            g_chat_scroll = 0;
+            if (chat_fetch_messages() != 0) g_chat_status[0] = '\0';
+            render_chat_ui();
+            return;
+        }
+        if (x >= 540 && x < 604) {
+            g_chat_scroll += 4;
+            if (g_chat_count > 1 && g_chat_scroll > g_chat_count - 1)
+                g_chat_scroll = g_chat_count - 1;
+            render_chat_ui();
+            return;
+        }
+        return;
+    }
+    if (g_chat_kb) {
+        chat_kb_handle_tap(x, y);
+        render_chat_ui();
+        return;
+    }
+    if (y >= 404) {
+        int idx = (x - 20) / 128;
+        if (idx < 0 || idx > 5) return;
+        if (idx == 5) {
+            g_chat_kb = 1;
+            chat_kb_build_keys();
+            render_chat_ui();
+            return;
+        }
+        if (idx < 5) {
+            if (chat_send_text(chat_quick_replies[idx]) == 0) {
+                g_chat_scroll = 0;
+            }
+            render_chat_ui();
+            return;
+        }
+    }
+}
+
+static int enter_chat(void)
+{
+    if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
+        if (fb_open() != 0) return -1;
+        memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
+        int pid = find_pid_by_comm("launcher");
+        if (pid <= 0) return -1;
+        int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
+        if (wd >= 0 && wd < 15000) return -2;
+        grab_inputs(1);
+        int dummy = 0;
+        drain_inputs(&dummy);
+        if (dummy) {
+            drain_inputs(&dummy);
+            grab_inputs(0);
+            return -1;
+        }
+        if (kill(pid, SIGSTOP) != 0) {
+            grab_inputs(0);
+            return -1;
+        }
+        wait_launcher_stopped(pid, 200);
+        g_launcher_pid = pid;
+        g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
+        if (g_saved_brightness <= 0) g_saved_brightness = 400;
+        write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
+        write_sysfs_int(BL_POWER, 0);
+        g_clock_front = fb_read_pan_page();
+        if (g_clock_front < 0) g_clock_front = 0;
+    } else if (g_state != ST_CLOCK && g_state != ST_SETTINGS && g_state != ST_MESSAGE) {
+        return -1;
+    }
+    g_state = ST_CHAT;
+    g_chat_scroll = 0;
+    g_chat_kb = 0;
+    g_chat_input[0] = '\0';
+    g_chat_error[0] = '\0';
+    g_chat_status[0] = '\0';
+    g_chat_last_tap_ms = 0;
+    g_chat_need_fetch = 1;
+    g_chat_next_fetch_ms = 0;
+    g_chat_read_sent = 0;
+    g_abs_tap_ready = 0;
+    g_abs_tap_armed = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    g_abs_have_xy = 0;
+    g_abs_have_x = 0;
+    g_abs_have_y = 0;
+    g_tap_pending = 0;
+    g_key_input = 0;
+    g_last_key_code = 0;
+    render_chat_ui();
+    log_msg("enter CHAT url=%s", g_cfg.chat_url[0] ? "configured" : "empty");
+    return 0;
+}
+
 static int json_append(char *buf, size_t cap, int pos, const char *fmt, ...)
 {
     if (pos < 0 || (size_t)pos >= cap) return (int)cap;
@@ -3383,13 +4349,16 @@ static int json_append(char *buf, size_t cap, int pos, const char *fmt, ...)
 static void web_api_styles(int fd)
 {
     char out[4096];
+    char chat_esc[384];
+    json_escape_basic(g_cfg.chat_url, chat_esc, sizeof(chat_esc));
     int pos = 0;
     pos = json_append(out, sizeof(out), pos,
                       "{\"ok\":true,\"current\":\"%s\",\"enabled\":%d,\"idle_sec\":%d,"
                       "\"clock_sec\":%d,\"voice_end_sec\":%d,\"home_longpress_ms\":%d,"
-                      "\"utc_offset\":%d,\"styles\":[",
+                      "\"utc_offset\":%d,\"chat_url\":\"%s\",\"styles\":[",
                       g_themes[g_cfg.style].id, g_cfg.enabled, g_cfg.idle_sec,
-                      g_cfg.clock_sec, g_cfg.voice_end_sec, g_cfg.home_longpress_ms, g_cfg.utc_offset);
+                      g_cfg.clock_sec, g_cfg.voice_end_sec, g_cfg.home_longpress_ms,
+                      g_cfg.utc_offset, chat_esc);
     for (int i = 0; i < STYLE_COUNT; i++) {
         char name[128], desc[256];
         json_escape_basic(g_themes[i].name, name, sizeof(name));
@@ -3408,6 +4377,7 @@ static const char *state_id_name(state_t st)
     case ST_CLOCK: return "clock";
     case ST_SETTINGS: return "settings";
     case ST_MESSAGE: return "message";
+    case ST_CHAT: return "chat";
     case ST_SCREEN_OFF: return "screen_off";
     case ST_NORMAL:
     default: return "normal";
@@ -3455,10 +4425,27 @@ static void json_flat_str(const char *body, const char *key, char *out, size_t o
     if (*p != '"') return;
     p++;
     size_t o = 0;
-    while (*p && *p != '"' && o + 1 < out_sz) {
-        if (*p == '\\' && p[1]) p++;
+    while (*p && *p != '"') {
+        if (*p == '\\' && p[1]) {
+            char e = p[1];
+            if (e == 'u' && p[2] && p[3] && p[4] && p[5]) {
+                unsigned cp = 0;
+                if (chat_hex4(p + 2, &cp) == 0) {
+                    chat_utf8_put(out, out_sz, &o, cp);
+                    p += 6;
+                    continue;
+                }
+            }
+            p += 2;
+            char c = e;
+            if (c == 'n') c = '\n';
+            else if (c == 'r') c = '\r';
+            else if (c == 't') c = '\t';
+            if (o + 1 < out_sz) out[o++] = c;
+            continue;
+        }
         unsigned char c = (unsigned char)*p++;
-        if (c >= 0x20) out[o++] = (char)c;
+        if (c >= 0x20 && o + 1 < out_sz) out[o++] = (char)c;
     }
     out[o] = '\0';
 }
@@ -3486,6 +4473,14 @@ static void web_api_config(int fd, const char *body)
 {
     int enabled = 0, idle = 0, clock = 0, voice = 0, home = 0;
     int power_save = 0, power_pct = 0, power_bright = 0, power_clock = 0;
+    char chat_url[192] = {0};
+    int has_chat = 0;
+    if (body && strstr(body, "\"chat_url\"")) {
+        char raw_url[192] = {0};
+        json_flat_str(body, "chat_url", raw_url, sizeof(raw_url));
+        normalize_chat_url(raw_url, chat_url, sizeof(chat_url));
+        has_chat = 1;
+    }
     int has_en = json_get_int_field(body, "enabled", &enabled);
     int has_idle = json_get_int_field(body, "idle_sec", &idle);
     int has_clock = json_get_int_field(body, "clock_sec", &clock);
@@ -3496,8 +4491,12 @@ static void web_api_config(int fd, const char *body)
     int has_pbright = json_get_int_field(body, "power_save_bright", &power_bright);
     int has_pclock = json_get_int_field(body, "power_save_clock_sec", &power_clock);
     if (!has_en && !has_idle && !has_clock && !has_voice && !has_home &&
-        !has_psave && !has_ppct && !has_pbright && !has_pclock) {
+        !has_psave && !has_ppct && !has_pbright && !has_pclock && !has_chat) {
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"no config fields\"}");
+        return;
+    }
+    if (has_chat && chat_url[0] && !chat_url_ok(chat_url)) {
+        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"invalid chat_url\"}");
         return;
     }
     if (has_psave && (power_save < 0 || power_save > 1)) {
@@ -3542,20 +4541,24 @@ static void web_api_config(int fd, const char *body)
                              any_power, has_psave ? power_save : g_cfg.power_save,
                              has_ppct ? power_pct : g_cfg.power_save_pct,
                              has_pbright ? power_bright : g_cfg.power_save_bright,
-                             has_pclock ? power_clock : g_cfg.power_save_clock_sec) != 0) {
+                             has_pclock ? power_clock : g_cfg.power_save_clock_sec,
+                             has_chat, has_chat ? chat_url : g_cfg.chat_url) != 0) {
         web_send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save config failed\"}");
         return;
     }
-    char resp[640];
+    char resp[1024];
+    char chat_esc[384];
+    json_escape_basic(g_cfg.chat_url, chat_esc, sizeof(chat_esc));
     snprintf(resp, sizeof(resp),
              "{\"ok\":true,\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,"
              "\"voice_end_sec\":%d,\"home_longpress_ms\":%d,"
              "\"power_save\":%d,\"power_save_pct\":%d,"
-             "\"power_save_bright\":%d,\"power_save_clock_sec\":%d}",
+             "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
+             "\"chat_url\":\"%s\"}",
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec,
              g_cfg.voice_end_sec, g_cfg.home_longpress_ms,
              g_cfg.power_save, g_cfg.power_save_pct,
-             g_cfg.power_save_bright, g_cfg.power_save_clock_sec);
+             g_cfg.power_save_bright, g_cfg.power_save_clock_sec, chat_esc);
     log_msg("web config saved: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d VOICE_END_SEC=%d HOME_LONGPRESS_MS=%d",
             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec, g_cfg.home_longpress_ms);
     web_send_json(fd, "200 OK", resp);
@@ -3695,6 +4698,31 @@ static void web_handle_client(int cfd)
             }
         }
         g_message_request = 1;
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/chat/open")) {
+        g_chat_request = 1;
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if (!strcmp(method, "POST") && !strcmp(target, "/api/chat/send")) {
+        char text[512] = {0};
+        json_flat_str(body ? body : "", "text", text, sizeof(text));
+        if (!text[0]) {
+            web_send_json(cfd, "400 Bad Request", "{\"ok\":false,\"error\":\"text required\"}");
+            return;
+        }
+        if (chat_send_text(text) != 0) {
+            char err[200];
+            json_escape_basic(g_chat_error, err, sizeof(err));
+            char resp[320];
+            snprintf(resp, sizeof(resp), "{\"ok\":false,\"error\":\"%s\"}", err);
+            if (g_state == ST_CHAT) render_chat_ui();
+            web_send_json(cfd, "502 Bad Gateway", resp);
+            return;
+        }
+        if (g_state == ST_CHAT) render_chat_ui();
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
         return;
     }
@@ -3983,6 +5011,21 @@ int main(int argc, char **argv)
             g_message_request = 0;
             log_msg("enter message failed (%d)", r);
         }
+        if (g_chat_request && g_sair_idle && !sair_active &&
+            (g_state == ST_NORMAL || g_state == ST_CLOCK || g_state == ST_SETTINGS ||
+             g_state == ST_MESSAGE || g_state == ST_SCREEN_OFF)) {
+            int r = enter_chat();
+            if (r == 0) {
+                g_chat_request = 0;
+                continue;
+            }
+            if (r == -2) {
+                msleep(200);
+                continue;
+            }
+            g_chat_request = 0;
+            log_msg("enter chat failed (%d)", r);
+        }
 
         if (g_sleep_request) {
             if (!sair_active && g_sair_idle) {
@@ -4207,6 +5250,69 @@ int main(int argc, char **argv)
                 }
             }
             wait_for_events(100);
+        } else if (g_state == ST_CHAT) {
+            if (!g_chat_kb && now >= g_chat_next_fetch_ms) {
+                int ok = 0;
+                if (!g_cfg.chat_url[0]) {
+                    snprintf(g_chat_error, sizeof(g_chat_error), "未配置聊天服务地址");
+                    g_chat_status[0] = '\0';
+                } else {
+                    g_chat_status[0] = '\0';
+                    ok = (chat_fetch_messages() == 0);
+                }
+                g_chat_need_fetch = 0;
+                g_chat_next_fetch_ms = now + (ok ? 3000 : 5000);
+                render_chat_ui();
+                continue;
+            }
+            if (g_abs_tap_ready) {
+                int tx = g_abs_tap_x, ty = g_abs_tap_y;
+                g_abs_tap_ready = 0;
+                if (now - g_chat_last_tap_ms > 80) {
+                    g_chat_last_tap_ms = now;
+                    log_msg("chat touch x=%d y=%d", tx, ty);
+                    chat_handle_tap(tx, ty);
+                }
+                continue;
+            }
+            if (g_tap_pending) {
+                g_tap_pending = 0;
+                if (now - g_chat_last_tap_ms > 80) {
+                    g_chat_last_tap_ms = now;
+                    log_msg("chat touch fallback x=%d y=%d", g_tap_x, g_tap_y);
+                    chat_handle_tap(g_tap_x, g_tap_y);
+                }
+                continue;
+            }
+            if (g_abs_tap_armed && g_touch_abs_ms && now - g_touch_abs_ms >= 120)
+                g_abs_tap_armed = 0;
+            if (key_input) {
+                if (g_chat_kb) {
+                    g_chat_kb = 0;
+                    render_chat_ui();
+                } else {
+                    leave_clock(0, 0, "chat-key");
+                    load_config();
+                }
+                continue;
+            }
+            if (sair_active || g_sim_wake) {
+                const char *why = sair_active ? "voice" : "signal";
+                g_sim_wake = 0;
+                g_voice_end_ms = 0;
+                leave_clock(0, 0, why);
+                load_config();
+                continue;
+            }
+            {
+                int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
+                if (wd >= 0 && wd < WD_EXIT_MS) {
+                    leave_clock(1, 1, "chat-guard");
+                    load_config();
+                    continue;
+                }
+            }
+            wait_for_events(60);
         } else if (g_state == ST_SETTINGS) {
             if (g_abs_tap_ready) {
                 int tx = g_abs_tap_x, ty = g_abs_tap_y;
