@@ -49,11 +49,26 @@ tune_oom() {
     done
 }
 
+disable_optional_media() {
+    killed=""
+    for name in smart_player music_player olmedia_service; do
+        pids=$(pidof "$name" 2>/dev/null)
+        if [ -n "$pids" ]; then
+            kill $pids 2>/dev/null
+            killed="$killed $name"
+        fi
+    done
+    if [ -n "$killed" ]; then
+        log_line "MEDIA disabled optional:$killed"
+    fi
+}
+
 now=$(date +%s)
 free=$(memfree); cache=$(cached)
 lp=$(launcher_pids); set -- $lp; n=$#
 detail=$(rss_summary)
 tune_oom
+disable_optional_media
 log_line "memwatch start free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} $detail"
 last_alert=0
 last_beat=$now
@@ -62,6 +77,7 @@ last_reclaim=0
 while true; do
     now=$(date +%s)
     tune_oom
+    disable_optional_media
     free=$(memfree); cache=$(cached)
     lp=$(launcher_pids); set -- $lp; n=$#
     wx=$(pidof mqtt_handle 2>/dev/null)
