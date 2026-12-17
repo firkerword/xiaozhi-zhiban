@@ -2539,7 +2539,7 @@ static void process_pending_wakeup(app_context_t *app)
     app->last_wakeup_ms = now;
     app->in_session = 1;
     app->session_start_ms = now;
-    app->wake_audio_gate_until_ms = now + 1800; /* wait for native say_hi prompt before sending mic */
+    app->wake_audio_gate_until_ms = now + 1200; /* wait for native say_hi prompt before sending mic */
 
     if (app->recorder_initialized && app->precache_enabled)
     {
