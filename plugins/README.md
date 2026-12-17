@@ -10,6 +10,13 @@ plugins/
   wakecfg/
     manifest.json
     xwplug-wakecfg           # ARM uClibc 插件二进制
+  eyes-karen/
+    manifest.json            # 风格清单（60 个 SWF 与 18 张 PNG 的大小/SHA256）
+    xwplug-eyes              # 眼睛风格管理插件二进制
+    files.list               # 风格文件相对路径列表
+    files/                   # SWF 风格文件（含根目录触摸/头晕等别名）
+    stickers/                # 18 张 256x256 PNG 表情
+    tools/gen_karen.py       # SWF/PNG 生成器
 ```
 
 后续插件：
@@ -48,10 +55,20 @@ POST http://<设备IP>:8080/api/plugin/wakecfg/config
 
 设备自带网页 `http://<设备IP>:8090/` 已内置「唤醒词设置」入口，手机在同一局域网可直接打开使用，不依赖 HA。
 
-## 眼睛风格插件（eyes-karen）
+## 眼睛风格插件（eyes-karen 1.1.0）
 
 - 管理插件：`xwplug-eyes`（源码 `device/xwebd/plugins/xwplug_eyes.c`），安装为 `/var/upgrade/plugins/xwplug-eyes`
-- 风格目录：`/var/upgrade/eyes/karen/`，内含 `files.list` 和与 `/usr/local/resource/swf/` 对应的 SWF 文件
+- 风格目录：`/var/upgrade/eyes/karen/`，内含 `files.list`、60 个 SWF 文件（根目录 / `cmd_emotion` / `sentiment` / `gsensor` / `idle` / 根目录触摸与头晕别名）
+- 安装步骤（无 HA）：
+
+```sh
+# 1. 上传 60 个文件到 /var/upgrade/eyes/karen/ 与 files.list
+# 2. 上传插件二进制并安装
+curl -X POST http://<设备IP>:8080/api/plugins/install \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"eyes","path":"/var/upgrade/xwplug-eyes"}'
+```
+
 - 激活/恢复：
 
 ```sh
@@ -60,7 +77,10 @@ curl -X POST http://<设备IP>:8080/api/plugin/eyes/reset
 curl http://<设备IP>:8080/api/plugin/eyes/status
 ```
 
-风格文件只做 bind mount，不修改只读系统分区；重启后 `xwplug-eyes` 会按 `/var/upgrade/xwplug_eyes.conf` 自动恢复，失败不影响原厂动画。`plugins/eyes-karen/stickers/` 提供 18 张 PNG 表情包，可单独用于聊天表情。
+- 覆盖方式：插件把原厂 `/usr/local/resource/swf/` bind mount 到 `/tmp/eyes_orig`，在 `/tmp/eyes_merged` 建立目录镜像（原文件用符号链接），复制风格文件覆盖后整体 bind mount 到 `/usr/local/resource/swf/`；不修改只读系统分区，支持补齐原厂根目录缺失的 `touch_face_cute.swf`、`touch_face_angery.swf`、`touch_forehead.swf`、`dizziness.swf`、`fear.swf`、`hit_mouth.swf`。
+- 重启后 `xwplug-eyes` 会按 `/var/upgrade/xwplug_eyes.conf` 自动恢复，失败不影响原厂动画；`reset` 会卸载覆盖层并恢复原厂目录。
+- 对话表情：`sair` 4.2.8 将 LLM `emotion` 映射为中文 `sentiment` 通过 `0x23A` 广播，wiki 播放 `sentiment/*.swf`，因此对话中表情会随情绪变化。
+- `plugins/eyes-karen/stickers/` 提供 18 张 PNG 表情包，可单独用于聊天表情。
 
 ## 编译 wakecfg 插件
 

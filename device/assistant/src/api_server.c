@@ -581,6 +581,20 @@ void api_server_check_commands(void)
         g_app.pending_api_abort = 1;
         PLOG_I(TAG, "中止命令已排队");
     }
+    else if (strcmp(cmd, "emote") == 0)
+    {
+        char value[64] = {0};
+        extern void sair_send_sentiment(const char *sentiment_cn);
+        if (parse_json_str(buf, "value", value, sizeof(value)) == 0 && value[0])
+        {
+            PLOG_I(TAG, "表情调试命令: sentiment=%s", value);
+            sair_send_sentiment(value);
+        }
+        else
+        {
+            PLOG_W(TAG, "emote 命令缺少 value");
+        }
+    }
     else if (strcmp(cmd, "activate") == 0)
     {
         __sync_synchronize();

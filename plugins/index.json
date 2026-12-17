@@ -18,18 +18,20 @@
     },
     {
       "id": "eyes-karen",
-      "name": "??????????",
-      "version": "1.0.0",
+      "name": "凯伦风像素眼",
+      "version": "1.1.0",
       "type": "eyes_style",
-      "description": "???????? SWF ??????/??/?? + 18 ??? + ??? PNG",
+      "description": "凯伦风像素电脑脸 SWF 风格包：60 个动画含 18 种情绪/触摸/头晕/触摸根目录动画 + 18 张 PNG 表情包",
       "manifest": "eyes-karen/manifest.json",
       "plugin_name": "eyes",
       "plugin_binary": "eyes-karen/xwplug-eyes",
       "style_id": "karen",
       "style_root": "eyes/karen",
-      "files_count": 54,
-      "size": 258792,
-      "stickers_count": 18
+      "files_count": 60,
+      "size": 245664,
+      "stickers_count": 18,
+      "plugin_size": 13352,
+      "plugin_sha256": "e30873cf88ea1093384fc82f82e1c472f7e08d97c5f6458293eacafea33ebfcf"
     }
   ]
 }

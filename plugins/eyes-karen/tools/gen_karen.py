@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""生成“凯伦风”像素电脑脸 SWF 风格包（800x480）。
+"""生成“凯伦风”像素电脑脸 SWF 风格包（800x480）与 PNG 表情包。
 
-设计要点：
-- 每个像素块定义为一个单矩形 DefineShape；用 PlaceObject2 矩阵平移到目标位置。
-  这样避开设备 Swfdec/MMM 播放器对单 shape 多路径的兼容问题。
-- 支持多种表情状态，输出到 files/ 下对应的 SWF 路径。
-- 同时输出静态 PNG 表情包到 stickers/。
+设计：
+- 青色像素大眼 + 白色高光 + 深色瞳孔；眼睛整体上移，嘴巴与底部字幕留出足够间距
+- 每个像素块定义为一个单矩形 DefineShape，用 PlaceObject2 矩阵平移到目标位置
+  （避开设备 Swfdec/MMM 播放器对单 shape 多路径的兼容问题）
+- 支持待机眨眼、聆听左右看、睡眠 Zzz、18 种情绪表情，以及触摸/重力感应表情
 """
 import os
 import struct
@@ -15,112 +15,145 @@ import zlib
 
 W, H = 800, 480
 BG = (8, 31, 44)
-PX = 18
+PX = 16
 GAP = 4
 
 COLORS = {
     '#': (1, (0, 229, 255)),     # 青色主像素
     '*': (2, (235, 250, 255)),   # 白色高光
-    'p': (3, (255, 105, 150)),   # 粉色（爱心/嘴/腮红）
+    'p': (3, (255, 105, 150)),   # 粉色（爱心/腮红/嘴）
     'd': (4, (0, 120, 150)),     # 暗青（辅助）
     'o': None,                    # 瞳孔留空（露出背景）
 }
 
-EYE_W, EYE_H = 9, 8
+EYE_W, EYE_H = 7, 8
 EYE_GRID_W = EYE_W * PX + (EYE_W - 1) * GAP
 EYE_GRID_H = EYE_H * PX + (EYE_H - 1) * GAP
-LEFT_X = 190
-RIGHT_X = 416
-EYE_Y = 105
-MOUTH_Y = 308
+LEFT_X = 195
+RIGHT_X = 429
+EYE_Y = 68
+MOUTH_Y = 286
 
 OPEN = [
-    "..#####..",
-    ".#######.",
-    "#########",
-    "#*#...###",
-    "###...###",
-    "###...###",
-    "#########",
-    ".#######.",
+    "..###..",
+    ".#####.",
+    "#######",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+    "..###..",
 ]
 BLINK_HALF = [
-    ".........",
-    ".........",
-    "..#####..",
-    ".#######.",
-    "#*#...###",
-    "###...###",
-    ".........",
-    ".........",
+    ".......",
+    ".......",
+    "..###..",
+    ".#####.",
+    "##*oo##",
+    "###oo##",
+    ".......",
+    ".......",
 ]
 BLINK_CLOSED = [
-    ".........",
-    ".........",
-    ".........",
-    ".........",
-    "#########",
-    ".........",
-    ".........",
-    ".........",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    "#######",
+    ".......",
+    ".......",
+    ".......",
 ]
 HAPPY_EYES = [
-    ".........",
-    ".........",
-    "...###...",
-    "..#...#..",
-    ".#.....#.",
-    ".........",
-    ".........",
-    ".........",
+    ".......",
+    ".......",
+    "..###..",
+    ".#...#.",
+    "#.....#",
+    ".......",
+    ".......",
+    ".......",
+]
+RELAXED_EYES = [
+    ".......",
+    ".......",
+    ".......",
+    "..###..",
+    ".#...#.",
+    ".......",
+    ".......",
+    ".......",
 ]
 ANGRY_EYES = [
-    ".........",
-    ".........",
-    "###...###",
-    "#########",
-    "#*#...###",
-    "#########",
-    ".#######.",
-    ".........",
+    ".......",
+    ".......",
+    "#######",
+    "##*oo##",
+    "###oo##",
+    ".#####.",
+    "..###..",
+    ".......",
 ]
 LOVE_EYES = [
-    "..pp.pp..",
-    ".ppppppp.",
-    "ppppppppp",
-    "ppppppppp",
-    ".ppppppp.",
-    "..ppppp..",
-    "...ppp...",
-    "....p....",
+    ".pp.pp.",
+    "ppppppp",
+    "pp*pppp",
+    "ppppppp",
+    ".ppppp.",
+    "..ppp..",
+    "...p...",
+    ".......",
 ]
 COOL_EYES = [
-    ".........",
-    ".........",
-    "#########",
-    "###...###",
-    "#########",
-    ".........",
-    ".........",
-    ".........",
+    ".......",
+    ".......",
+    "#######",
+    "##*oooo",
+    "#######",
+    ".......",
+    ".......",
+    ".......",
 ]
 SLEEP_EYES = [
-    ".........",
-    ".........",
-    ".........",
-    ".........",
-    "#########",
-    ".........",
-    ".........",
-    ".........",
+    ".......",
+    ".......",
+    ".......",
+    ".......",
+    "#######",
+    ".......",
+    ".......",
+    ".......",
+]
+DIZZY_EYES_A = [
+    "..###..",
+    ".#...#.",
+    "#..##..",
+    "#.#....",
+    "#.#..##",
+    ".#...#.",
+    "..###..",
+    ".......",
+]
+DIZZY_EYES_B = [
+    "..###..",
+    ".#...#.",
+    "..#.#..",
+    "...#.#.",
+    "##..#.#",
+    ".#...#.",
+    "..###..",
+    ".......",
 ]
 
-MOUTH_LINE = ["..#####.."]
-MOUTH_SMILE = ["#.......#", ".#######."]
-MOUTH_FROWN = [".#######.", "#.......#"]
-MOUTH_OPEN = ["..#####..", ".#.....#.", "..#####.."]
+MOUTH_LINE = ["..###.."]
+MOUTH_SMILE = [".#...#.", "..###.."]
+MOUTH_HAPPY = ["##...##", ".#####."]
+MOUTH_FROWN = [".#####.", "##...##"]
+MOUTH_SMALL_FROWN = ["..###..", ".#...#."]
+MOUTH_OPEN = [".#####.", "#.....#", ".#####."]
 MOUTH_O = ["..###..", ".#...#.", "..###.."]
-MOUTH_KISS = ["..p.p.."]
+MOUTH_KISS = ["..ppp.."]
+MOUTH_WAVY = ["#.#.#.#"]
 
 
 class BitWriter:
@@ -154,13 +187,6 @@ class BitWriter:
         return bytes(out)
 
 
-def bits_needed(maxval):
-    n = 1
-    while (1 << n) <= maxval:
-        n += 1
-    return n
-
-
 def rect_bits(xmin, xmax, ymin, ymax, nbits=15):
     bw = BitWriter()
     bw.ub(5, nbits)
@@ -181,20 +207,17 @@ def tag(code, payload=b""):
 
 
 def define_block_shape(cid, rgb):
-    # 单个 18x18 像素块的 DefineShape2
     out = bytearray()
     out += struct.pack("<H", cid)
     out += rect_bits(0, PX * 20, 0, PX * 20)
     out += bytes([1, 0]) + bytes(rgb) + bytes([0, 0x10])
     sw = BitWriter()
-    # flags: Type0 New0 Line0 FS1=1 FS0=0 Move=1
     for b in (0, 0, 0, 1, 0, 1):
         sw.bit(b)
     sw.ub(5, 15)
     sw.sb(15, 0)
     sw.sb(15, 0)
     sw.ub(1, 1)
-    # StraightEdgeRecord: NumBits field = width - 2; width 12 bits
     eb = 12
     for ex, ey in ((PX * 20, 0), (0, PX * 20), (-PX * 20, 0), (0, -PX * 20)):
         sw.bit(1); sw.bit(1); sw.ub(4, eb - 2); sw.bit(1)
@@ -207,9 +230,9 @@ def define_block_shape(cid, rgb):
 
 def matrix_translate(x_px, y_px):
     bw = BitWriter()
-    bw.bit(0)       # HasScale
-    bw.bit(0)       # HasRotate
-    bw.ub(5, 15)    # NTranslateBits
+    bw.bit(0)
+    bw.bit(0)
+    bw.ub(5, 15)
     bw.sb(15, int(round(x_px * 20)))
     bw.sb(15, int(round(y_px * 20)))
     return bw.bytes()
@@ -273,7 +296,6 @@ def cells_for_face(face):
 
 
 def build_swf(frames_cells, fps=12):
-    """frames_cells: list of list[(x,y,char_id)] per frame."""
     body = bytearray()
     body += tag(69, b"\x10\x00\x00\x00")
     body += tag(9, bytes(BG))
@@ -302,110 +324,125 @@ def build_swf(frames_cells, fps=12):
     return b"FWS\x08" + struct.pack("<I", total) + rect + tail + bytes(body)
 
 
-def blink_timeline(face, open_frames=16, fps=12):
-    frames = [cells_for_face(face)]
-    for _ in range(open_frames - 1):
-        frames.append(frames[0])
-    half = dict(face); half['eyes'] = BLINK_HALF; half['left'] = half.get('left', BLINK_HALF); half['right'] = half.get('right', BLINK_HALF)
-    closed = dict(face); closed['eyes'] = BLINK_CLOSED; closed['left'] = closed.get('left', BLINK_CLOSED); closed['right'] = closed.get('right', BLINK_CLOSED)
-    frames.append(cells_for_face(half))
-    frames.append(cells_for_face(closed))
-    frames.append(cells_for_face(half))
-    frames.append(cells_for_face(face))
-    frames.append(cells_for_face(face))
+def blink_timeline(face, open_frames=12):
+    base = cells_for_face(face)
+    frames = [base] * open_frames
+    half = dict(face)
+    half['left'] = BLINK_HALF
+    half['right'] = BLINK_HALF
+    closed = dict(face)
+    closed['left'] = BLINK_CLOSED
+    closed['right'] = BLINK_CLOSED
+    frames += [cells_for_face(half), cells_for_face(closed), cells_for_face(half), base, base]
     return frames
 
 
 def make_listening_frames():
-    # 眼睛左右看 + 眨眼 + 两侧粉色声波条
     look_left = list(OPEN)
-    look_left[3] = "##*...###"
-    look_left[4] = "##...####"
+    look_left[3] = "#*oo###"
+    look_left[4] = "#ooo###"
     look_right = list(OPEN)
-    look_right[3] = "###...*##"
-    look_right[4] = "####...##"
+    look_right[3] = "###*oo#"
+    look_right[4] = "###ooo#"
     base = {'eyes': OPEN, 'mouth': MOUTH_O}
     left = {'eyes': look_left, 'mouth': MOUTH_O}
     right = {'eyes': look_right, 'mouth': MOUTH_O}
     frames = []
     seq = [base, left, left, base, right, right, base, base]
-    bars = [((100, 190, 18, 75), (680, 190, 18, 75)),
-            ((100, 190, 18, 75), (680, 230, 18, 75)),
-            ((100, 230, 18, 75), (680, 190, 18, 75)),
-            ((100, 230, 18, 75), (680, 230, 18, 75))]
     for i, f in enumerate(seq):
         cells = cells_for_face(f)
-        # 像素声波条（粉色）
-        bx, by, bw_, bh = bars[i % len(bars)][0]
-        cells += [(bx, by + k * (PX + GAP), 3) for k in range(3)]
-        bx, by, bw_, bh = bars[i % len(bars)][1]
-        cells += [(bx, by + k * (PX + GAP), 3) for k in range(3)]
+        # 粉色像素声波条（左侧 3 格，右侧 2 格上下跳动）
+        cells += [(104, 168 + k * (PX + GAP), 3) for k in range(3)]
+        off = 0 if i % 2 == 0 else (PX + GAP)
+        cells += [(664, 196 + off + k * (PX + GAP), 3) for k in range(2)]
         frames.append(cells)
-        for _ in range(3):
+        for _ in range(2):
             frames.append(cells)
-    # 眨眼一次
     half = {'eyes': BLINK_HALF, 'mouth': MOUTH_O}
     closed = {'eyes': BLINK_CLOSED, 'mouth': MOUTH_O}
-    frames.append(cells_for_face(half))
-    frames.append(cells_for_face(closed))
-    frames.append(cells_for_face(half))
-    frames.append(cells_for_face(base))
+    frames += [cells_for_face(half), cells_for_face(closed), cells_for_face(half), cells_for_face(base)]
     return frames
 
 
 def make_sleep_frames():
-    # 闭眼 + 像素 Zzz
     z1 = ["#####", "...#.", "..#..", ".#...", "#####"]
     z2 = ["####", "..#.", ".#..", "####"]
     face = {'eyes': SLEEP_EYES, 'mouth': MOUTH_LINE,
-            'extras': [(z1, 640, 80), (z2, 700, 40)]}
+            'extras': [(z1, 628, 60), (z2, 694, 24)]}
     face2 = {'eyes': SLEEP_EYES, 'mouth': MOUTH_LINE,
-             'extras': [(z2, 640, 72), (z1, 706, 32)]}
+             'extras': [(z2, 636, 52), (z1, 700, 18)]}
+    return [cells_for_face(face if i % 2 == 0 else face2) for i in range(8)]
+
+
+def make_dizzy_frames():
+    # 螺旋眼 + 头顶旋转星星
+    star = ["p.p", ".p.", "p.p"]
     frames = []
-    for i in range(6):
-        frames.append(cells_for_face(face if i % 2 == 0 else face2))
+    for i in range(8):
+        eyes = DIZZY_EYES_A if i % 2 == 0 else DIZZY_EYES_B
+        face = {'eyes': eyes, 'mouth': MOUTH_WAVY}
+        cells = cells_for_face(face)
+        # 两颗环绕星星
+        positions = [(150, 40), (596, 40), (620, 96), (150, 96)]
+        for k in range(2):
+            x, y = positions[(i + k * 2) % 4]
+            cells += pattern_cells(star, x, y)
+        frames.append(cells)
     return frames
 
 
-# 表情表：名称 -> face 定义
+# 表情定义
 EXPRESSIONS = {
     'neutral': {'eyes': OPEN, 'mouth': MOUTH_LINE},
-    'happy': {'eyes': HAPPY_EYES, 'mouth': MOUTH_SMILE},
+    'happy': {'eyes': HAPPY_EYES, 'mouth': MOUTH_HAPPY,
+              'extras': [(["p", "p"], 196, 240), (["p", "p"], 574, 240)]},
     'sad': {'eyes': OPEN, 'mouth': MOUTH_FROWN,
-            'extras': [(["p"], 250, 288), (["p"], 520, 288)]},
+            'extras': [(["p"], 210, 240), (["p"], 560, 240)]},
     'cry': {'eyes': BLINK_HALF, 'mouth': MOUTH_FROWN,
-            'extras': [(["p", "p"], 250, 288), (["p", "p"], 520, 288)]},
+            'extras': [(["p", "*"], 200, 232), (["p", "*"], 552, 232)]},
     'angry': {'eyes': ANGRY_EYES, 'mouth': MOUTH_FROWN,
-              'extras': [(["p", "p", "p", "p"], 220, 70), (["p", "p", "p", "p"], 500, 70)]},
+              'extras': [(["ppp", ".pp"], 180, 36), (["ppp", "pp."], 540, 36)]},
     'serious': {'eyes': COOL_EYES, 'mouth': MOUTH_LINE},
-    'surprised': {'eyes': OPEN, 'mouth': MOUTH_O},
-    'shy': {'eyes': OPEN, 'mouth': MOUTH_LINE,
-            'extras': [(["ppp"], 210, 292), (["ppp"], 500, 292)]},
+    'surprised': {'eyes': OPEN, 'mouth': MOUTH_OPEN,
+                  'extras': [(["##"], 196, 40), (["##"], 556, 40)]},
+    'shy': {'eyes': OPEN, 'mouth': MOUTH_SMILE,
+            'extras': [(["ppp"], 190, 238), (["ppp"], 566, 238)]},
     'loving': {'eyes': LOVE_EYES, 'mouth': MOUTH_SMILE},
     'kiss': {'eyes': HAPPY_EYES, 'mouth': MOUTH_KISS},
-    'confident': {'eyes': COOL_EYES, 'mouth': MOUTH_SMILE},
+    'confident': {'eyes': COOL_EYES, 'mouth': MOUTH_HAPPY},
     'sleepy': {'eyes': BLINK_HALF, 'mouth': MOUTH_LINE},
-    'confused': {'left': OPEN, 'right': BLINK_HALF, 'mouth': MOUTH_LINE,
-                 'extras': [(["ppp", "..p", ".p.", "ppp"], 660, 70)]},
-    'relaxed': {'eyes': HAPPY_EYES, 'mouth': MOUTH_LINE},
-    'cool': {'eyes': COOL_EYES, 'mouth': MOUTH_SMILE},
-    'fear': {'eyes': OPEN, 'mouth': MOUTH_O},
-    'dizzy': {'eyes': BLINK_HALF, 'mouth': MOUTH_O},
+    'confused': {'left': OPEN, 'right': BLINK_HALF, 'mouth': MOUTH_WAVY,
+                 'extras': [(["ppp", "..p", ".p.", "ppp"], 640, 50)]},
+    'relaxed': {'eyes': RELAXED_EYES, 'mouth': MOUTH_SMILE},
+    'cool': {'eyes': COOL_EYES, 'mouth': MOUTH_HAPPY},
+    'fear': {'eyes': OPEN, 'mouth': MOUTH_OPEN,
+             'extras': [(["#", "#"], 238, 226), (["#", "#"], 514, 226)]},
+    'dizzy': {'eyes': DIZZY_EYES_A, 'mouth': MOUTH_WAVY},
     'grim': {'eyes': ANGRY_EYES, 'mouth': MOUTH_LINE},
 }
 
+# 触摸/重力感应单独动画
+TOUCH_EXPRESSIONS = {
+    'touch_face_cute': {'eyes': HAPPY_EYES, 'mouth': MOUTH_HAPPY,
+                        'extras': [(["p.p"], 190, 242), (["p.p"], 566, 242)]},
+    'touch_face_angery': {'eyes': ANGRY_EYES, 'mouth': MOUTH_FROWN,
+                          'extras': [(["ppp", ".pp"], 180, 36), (["ppp", "pp."], 540, 36)]},
+    'touch_forehead': {'eyes': BLINK_HALF, 'mouth': MOUTH_OPEN,
+                       'extras': [(["ppp"], 640, 50), (["#"], 400, 238)]},
+    'hit_mouth': {'eyes': OPEN, 'mouth': MOUTH_OPEN},
+    'hit_nose': {'eyes': OPEN, 'mouth': MOUTH_O},
+    'poke_eye_angry': {'eyes': ANGRY_EYES, 'mouth': MOUTH_FROWN},
+}
 
-def write_png(path, cells, scale=2, out_size=256):
-    # 简化：把 800x480 的格子按比例缩放到 256x256 透明画布
-    # 计算所有 cells 的 bbox
+
+def write_png(path, cells, out_size=256):
     if not cells:
         return
     xs = [c[0] for c in cells] + [c[0] + PX for c in cells]
     ys = [c[1] for c in cells] + [c[1] + PX for c in cells]
     x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
-    bw = x1 - x0
-    bh = y1 - y0
-    pad = 12
+    bw, bh = x1 - x0, y1 - y0
+    pad = 16
     s = min((out_size - pad * 2) / bw, (out_size - pad * 2) / bh)
     canvas = [[(0, 0, 0, 0) for _ in range(out_size)] for _ in range(out_size)]
     color_map = {info[0]: info[1] for info in COLORS.values() if info is not None}
@@ -439,13 +476,13 @@ def write_png(path, cells, scale=2, out_size=256):
 def main():
     out_dir = sys.argv[1] if len(sys.argv) > 1 else os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "files")
-    files_dir = os.path.join(out_dir)
+    files_dir = out_dir
     stickers_dir = os.path.join(os.path.dirname(files_dir), "stickers")
     os.makedirs(files_dir, exist_ok=True)
     os.makedirs(stickers_dir, exist_ok=True)
 
     outputs = {
-        "idle.swf": blink_timeline(EXPRESSIONS['neutral'], 16),
+        "idle.swf": blink_timeline(EXPRESSIONS['neutral'], 14),
         "recognize.swf": make_listening_frames(),
         "sleep.swf": make_sleep_frames(),
     }
@@ -460,17 +497,30 @@ def main():
         "Confused.swf": "confused",
         "worship.swf": "happy",
         "\u767e\u79d1\u95ee\u7b54\u5f62\u8c61.swf": "neutral",
-        "gsensor/dizziness.swf": "dizzy",
+        "gsensor/dizziness.swf": "__DIZZY__",
         "gsensor/fear.swf": "fear",
         "gsensor/pitiful.swf": "sad",
-        "idle/hit_mouth.swf": "surprised",
-        "idle/hit_nose.swf": "surprised",
-        "idle/poke_eye_angry.swf": "angry",
-        "idle/touch_face_cute.swf": "happy",
-        "idle/touch_forehead.swf": "surprised",
+        "idle/hit_mouth.swf": "hit_mouth",
+        "idle/hit_nose.swf": "hit_nose",
+        "idle/poke_eye_angry.swf": "poke_eye_angry",
+        "idle/touch_face_cute.swf": "touch_face_cute",
+        "idle/touch_forehead.swf": "touch_forehead",
+        # wiki.so 的 emoj_flash 表使用根目录下的触摸/头晕/受击动画路径，
+        # 原厂根目录缺少这些文件；风格包同时提供根目录别名供合并目录挂载使用。
+        "touch_face_cute.swf": "touch_face_cute",
+        "touch_face_angery.swf": "touch_face_angery",
+        "touch_forehead.swf": "touch_forehead",
+        "dizziness.swf": "__DIZZY__",
+        "fear.swf": "fear",
+        "hit_mouth.swf": "hit_mouth",
     }
     for fname, ex in root_map.items():
-        outputs[fname] = blink_timeline(EXPRESSIONS[ex], 10)
+        if ex == "__DIZZY__":
+            outputs[fname] = make_dizzy_frames()
+        elif ex in TOUCH_EXPRESSIONS:
+            outputs[fname] = blink_timeline(TOUCH_EXPRESSIONS[ex], 8)
+        else:
+            outputs[fname] = blink_timeline(EXPRESSIONS[ex], 10)
     cmd_map = {
         "cmd_emotion/happy.swf": "happy",
         "cmd_emotion/cry.swf": "cry",
@@ -505,14 +555,12 @@ def main():
         with open(path, "wb") as f:
             f.write(data)
         total += len(data)
-        if rel in ("idle.swf", "recognize.swf", "sleep.swf"):
+        if rel in ("idle.swf", "recognize.swf", "sleep.swf", "gsensor/dizziness.swf"):
             print(rel, len(data), "frames", len(frames))
     print("total files", len(outputs), "bytes", total)
 
-    # 导出 PNG 表情包（不含 idle/recognize/sleep，只表情）
     for name, face in EXPRESSIONS.items():
-        cells = cells_for_face(face)
-        write_png(os.path.join(stickers_dir, name + ".png"), cells)
+        write_png(os.path.join(stickers_dir, name + ".png"), cells_for_face(face))
     print("stickers", len(EXPRESSIONS))
 
 

@@ -3,15 +3,20 @@
  * @brief 眼睛/对话界面 SWF 风格插件（xwplug-eyes）
  *
  * 端点（/api/plugin/eyes/<sub>）：
- *   GET  /status  -> 当前激活风格、已挂载数量、可用风格列表
+ *   GET  /status  -> 当前激活风格、已覆盖文件数量、可用风格列表
  *   POST /apply   -> {"style":"karen"} 应用风格
  *   POST /reset   -> 卸载当前风格，恢复原厂 SWF
  *
  * 风格包目录：/var/upgrade/eyes/<style>/
  *   files.list   每行一个相对路径，例如 idle.swf / happy.swf / sentiment/kai_xin.swf
- *   其余文件按相对路径存放，bind mount 到 /usr/local/resource/swf/<相对路径>
+ *   其余文件按相对路径存放。
  *
- * 只修改运行时挂载，不修改只读系统分区；重启后由 plug_init() 自动重新挂载。
+ * 实现方式（合并目录，支持原厂根目录不存在的文件）：
+ *   1. bind mount 原厂 /usr/local/resource/swf 到 /tmp/eyes_orig 作为只读来源
+ *   2. 在 /tmp/eyes_merged 镜像原厂目录（目录真实创建，文件用符号链接指向 /tmp/eyes_orig）
+ *   3. 把风格包文件复制覆盖到 /tmp/eyes_merged 对应路径（补齐 touch_*.swf / dizziness.swf 等）
+ *   4. bind mount /tmp/eyes_merged 覆盖 /usr/local/resource/swf
+ * 只修改运行时挂载，不修改只读系统分区；重启后由 plug_init() 自动重新挂载；
  * 风格配置保存在 /var/upgrade/xwplug_eyes.conf。
  */
 
@@ -22,19 +27,19 @@
 #include <ctype.h>
 #include <errno.h>
 #include <stdarg.h>
+#include <fcntl.h>
 
 #define EYES_ROOT      "/var/upgrade/eyes"
 #define SWF_TARGET     "/usr/local/resource/swf"
+#define EYES_ORIG      "/tmp/eyes_orig"
+#define EYES_MERGED    "/tmp/eyes_merged"
 #define EYES_CONF      "/var/upgrade/xwplug_eyes.conf"
 #define MOUNTED_LIST   "/tmp/xwplug_eyes_mounted.list"
 #define MAX_STYLES     32
 #define MAX_LINE       192
-#define MAX_MOUNTED    160
+#define MAX_PATH_BUF   512
 
-static char g_mounted[MAX_MOUNTED][MAX_LINE];
-static int g_mounted_count = 0;
-
-/* Zig 交叉编译会把 sscanf 引用改写为 glibc 的 __isoc99_sscanf，
+/* Zig 交叉编译会把 sscanf 引用改写成 glibc 的 __isoc99_sscanf，
  * 而设备 uClibc 只有 vsscanf/sscanf；这里提供兼容转发。 */
 extern int real_vsscanf(const char *str, const char *fmt, va_list ap) __asm__("vsscanf");
 int __isoc99_sscanf(const char *str, const char *fmt, ...)
@@ -118,6 +123,106 @@ static int umount_target(const char *dst)
     return run_cmd("/bin/busybox", argv2) == 0 ? 0 : -1;
 }
 
+static int mkdir_if_needed(const char *path, mode_t mode)
+{
+    if (mkdir(path, mode) == 0) return 0;
+    if (errno == EEXIST) {
+        struct stat st;
+        if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) return 0;
+    }
+    return -1;
+}
+
+static void remove_tree(const char *path)
+{
+    struct stat st;
+    if (lstat(path, &st) != 0) return;
+    if (!S_ISDIR(st.st_mode)) {
+        unlink(path);
+        return;
+    }
+    DIR *d = opendir(path);
+    if (d) {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL) {
+            if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+            char child[MAX_PATH_BUF];
+            snprintf(child, sizeof(child), "%s/%s", path, e->d_name);
+            remove_tree(child);
+        }
+        closedir(d);
+    }
+    rmdir(path);
+}
+
+static int ensure_parent_dirs(const char *filepath)
+{
+    char tmp[MAX_PATH_BUF];
+    snprintf(tmp, sizeof(tmp), "%s", filepath);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir_if_needed(tmp, 0755) != 0) return -1;
+            *p = '/';
+        }
+    }
+    return 0;
+}
+
+static int mirror_dir(const char *orig, const char *merged)
+{
+    if (mkdir_if_needed(merged, 0755) != 0) return -1;
+    DIR *d = opendir(orig);
+    if (!d) return -1;
+    int ret = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (strcmp(e->d_name, ".") == 0 || strcmp(e->d_name, "..") == 0) continue;
+        char src[MAX_PATH_BUF], dst[MAX_PATH_BUF];
+        snprintf(src, sizeof(src), "%s/%s", orig, e->d_name);
+        snprintf(dst, sizeof(dst), "%s/%s", merged, e->d_name);
+        struct stat st;
+        if (lstat(src, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (mirror_dir(src, dst) != 0) { ret = -1; break; }
+        } else {
+            if (symlink(src, dst) != 0) { ret = -1; break; }
+        }
+    }
+    closedir(d);
+    return ret;
+}
+
+static int copy_file(const char *src, const char *dst)
+{
+    int in = open(src, O_RDONLY);
+    if (in < 0) return -1;
+    int out = open(dst, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) { close(in); return -1; }
+    char buf[4096];
+    ssize_t n;
+    int ok = 0;
+    while ((n = read(in, buf, sizeof(buf))) > 0) {
+        char *p = buf;
+        ssize_t left = n;
+        while (left > 0) {
+            ssize_t w = write(out, p, left);
+            if (w <= 0) { ok = -1; break; }
+            p += w;
+            left -= w;
+        }
+        if (ok != 0) break;
+    }
+    if (n < 0) ok = -1;
+    close(in);
+    close(out);
+    if (ok != 0) {
+        unlink(dst);
+        return -1;
+    }
+    return 0;
+}
+
 static int read_active_style(char *out, int out_size)
 {
     if (out && out_size > 0) out[0] = '\0';
@@ -148,54 +253,115 @@ static int write_active_style(const char *style)
     return 0;
 }
 
-static void load_mounted_list(void)
+static int read_mounted_list(char entries[][MAX_LINE], int max_entries)
 {
-    g_mounted_count = 0;
+    int count = 0;
     FILE *f = fopen(MOUNTED_LIST, "r");
-    if (!f) return;
+    if (!f) return 0;
     char line[MAX_LINE];
-    while (fgets(line, sizeof(line), f) && g_mounted_count < MAX_MOUNTED) {
+    while (fgets(line, sizeof(line), f) && count < max_entries) {
         trim(line);
         if (!line[0]) continue;
-        snprintf(g_mounted[g_mounted_count], MAX_LINE, "%s", line);
-        g_mounted_count++;
+        snprintf(entries[count], MAX_LINE, "%s", line);
+        count++;
     }
+    fclose(f);
+    return count;
+}
+
+static void write_mounted_marker(void)
+{
+    FILE *f = fopen(MOUNTED_LIST, "w");
+    if (!f) return;
+    fprintf(f, "%s\n%s\n", SWF_TARGET, EYES_ORIG);
     fclose(f);
 }
 
-static void unmount_all(void)
+static void clear_mounted_marker(void)
 {
-    load_mounted_list();
-    for (int i = g_mounted_count - 1; i >= 0; i--) {
-        if (strncmp(g_mounted[i], SWF_TARGET "/", sizeof(SWF_TARGET)) == 0)
-            umount_target(g_mounted[i]);
-    }
-    g_mounted_count = 0;
     FILE *f = fopen(MOUNTED_LIST, "w");
     if (f) fclose(f);
 }
 
-static void record_mounted(const char *dst)
+static void unmount_all(void)
 {
-    FILE *f = fopen(MOUNTED_LIST, "a");
-    if (!f) return;
-    fprintf(f, "%s\n", dst);
+    char entries[16][MAX_LINE];
+    int n = read_mounted_list(entries, 16);
+    /* 旧版插件逐文件挂载的清理（列表项为 /usr/local/resource/swf/<相对路径>） */
+    for (int i = 0; i < n; i++) {
+        if (strncmp(entries[i], SWF_TARGET "/", sizeof(SWF_TARGET)) == 0)
+            umount_target(entries[i]);
+    }
+    /* 新版合并目录挂载先卸载覆盖层，再释放原厂目录镜像挂载 */
+    int swf_unmounted = (umount_target(SWF_TARGET) == 0);
+    int orig_unmounted = (umount_target(EYES_ORIG) == 0);
+    if (swf_unmounted) remove_tree(EYES_MERGED);
+    if (orig_unmounted) rmdir(EYES_ORIG);
+    clear_mounted_marker();
+}
+
+static int max_entries_for_style(const char *style)
+{
+    char list_path[MAX_PATH_BUF];
+    snprintf(list_path, sizeof(list_path), "%s/%s/files.list", EYES_ROOT, style);
+    FILE *f = fopen(list_path, "r");
+    if (!f) return 0;
+    char line[MAX_LINE];
+    int count = 0;
+    while (fgets(line, sizeof(line), f)) {
+        trim(line);
+        if (!line[0] || line[0] == '#') continue;
+        count++;
+    }
     fclose(f);
-    if (g_mounted_count < MAX_MOUNTED)
-        snprintf(g_mounted[g_mounted_count++], MAX_LINE, "%s", dst);
+    return count;
+}
+
+static int is_merge_mounted(void)
+{
+    char entries[16][MAX_LINE];
+    int n = read_mounted_list(entries, 16);
+    for (int i = 0; i < n; i++) {
+        if (strcmp(entries[i], SWF_TARGET) == 0) return 1;
+    }
+    return 0;
 }
 
 static int mount_style(const char *style, char *err, int err_size)
 {
     if (err && err_size > 0) err[0] = '\0';
-    char list_path[MAX_LINE];
+    char list_path[MAX_PATH_BUF];
     snprintf(list_path, sizeof(list_path), "%s/%s/files.list", EYES_ROOT, style);
     FILE *f = fopen(list_path, "r");
     if (!f) {
         snprintf(err, err_size, "style files.list not found: %s", style);
         return -1;
     }
-    /* 先检查目标是否存在，避免只挂一半 */
+
+    unmount_all();
+    remove_tree(EYES_MERGED);
+    if (mkdir_if_needed(EYES_MERGED, 0755) != 0) {
+        snprintf(err, err_size, "mkdir merged failed");
+        fclose(f);
+        return -1;
+    }
+    if (mkdir_if_needed(EYES_ORIG, 0755) != 0 || bind_mount(SWF_TARGET, EYES_ORIG) != 0) {
+        snprintf(err, err_size, "backup original swf failed");
+        fclose(f);
+        rmdir(EYES_ORIG);
+        remove_tree(EYES_MERGED);
+        return -1;
+    }
+    if (mirror_dir(EYES_ORIG, EYES_MERGED) != 0) {
+        snprintf(err, err_size, "mirror original swf failed");
+        fclose(f);
+        umount_target(EYES_ORIG);
+        rmdir(EYES_ORIG);
+        remove_tree(EYES_MERGED);
+        return -1;
+    }
+
+    int count = 0;
     char line[MAX_LINE];
     while (fgets(line, sizeof(line), f)) {
         trim(line);
@@ -203,46 +369,58 @@ static int mount_style(const char *style, char *err, int err_size)
         if (!valid_rel_path(line)) {
             snprintf(err, err_size, "invalid path: %s", line);
             fclose(f);
+            umount_target(EYES_ORIG);
+            rmdir(EYES_ORIG);
+            remove_tree(EYES_MERGED);
             return -1;
         }
-        char dst[MAX_LINE];
-        snprintf(dst, sizeof(dst), "%s/%s", SWF_TARGET, line);
-        struct stat st;
-        if (stat(dst, &st) != 0) {
-            snprintf(err, err_size, "target missing: %s", line);
-            fclose(f);
-            return -1;
-        }
-    }
-    rewind(f);
-    int count = 0;
-    while (fgets(line, sizeof(line), f)) {
-        trim(line);
-        if (!line[0] || line[0] == '#') continue;
-        char src[MAX_LINE], dst[MAX_LINE];
+        char src[MAX_PATH_BUF], dst[MAX_PATH_BUF];
         snprintf(src, sizeof(src), "%s/%s/%s", EYES_ROOT, style, line);
-        snprintf(dst, sizeof(dst), "%s/%s", SWF_TARGET, line);
+        snprintf(dst, sizeof(dst), "%s/%s", EYES_MERGED, line);
         struct stat st;
-        if (stat(src, &st) != 0) {
+        if (stat(src, &st) != 0 || !S_ISREG(st.st_mode)) {
             snprintf(err, err_size, "source missing: %s", line);
             fclose(f);
-            unmount_all();
+            umount_target(EYES_ORIG);
+            rmdir(EYES_ORIG);
+            remove_tree(EYES_MERGED);
             return -1;
         }
-        if (bind_mount(src, dst) != 0) {
-            snprintf(err, err_size, "mount failed: %s", line);
+        if (ensure_parent_dirs(dst) != 0) {
+            snprintf(err, err_size, "mkdir parent failed: %s", line);
             fclose(f);
-            unmount_all();
+            umount_target(EYES_ORIG);
+            rmdir(EYES_ORIG);
+            remove_tree(EYES_MERGED);
             return -1;
         }
-        record_mounted(dst);
+        unlink(dst);
+        if (copy_file(src, dst) != 0) {
+            snprintf(err, err_size, "copy failed: %s", line);
+            fclose(f);
+            umount_target(EYES_ORIG);
+            rmdir(EYES_ORIG);
+            remove_tree(EYES_MERGED);
+            return -1;
+        }
         count++;
     }
     fclose(f);
     if (count == 0) {
         snprintf(err, err_size, "empty style: %s", style);
+        umount_target(EYES_ORIG);
+        rmdir(EYES_ORIG);
+        remove_tree(EYES_MERGED);
         return -1;
     }
+    if (bind_mount(EYES_MERGED, SWF_TARGET) != 0) {
+        snprintf(err, err_size, "mount merged swf failed");
+        umount_target(EYES_ORIG);
+        rmdir(EYES_ORIG);
+        remove_tree(EYES_MERGED);
+        return -1;
+    }
+    write_mounted_marker();
     return count;
 }
 
@@ -258,7 +436,7 @@ static void list_styles(char *resp, int resp_size)
         while ((e = readdir(d)) != NULL && n < MAX_STYLES) {
             if (e->d_name[0] == '.') continue;
             if (!valid_style_name(e->d_name)) continue;
-            char lp[MAX_LINE];
+            char lp[MAX_PATH_BUF];
             snprintf(lp, sizeof(lp), "%s/%s/files.list", EYES_ROOT, e->d_name);
             if (access(lp, R_OK) != 0) continue;
             APPEND_PRINTF(buf, pos, sizeof(buf), "%s\"%s\"", n ? "," : "", e->d_name);
@@ -269,10 +447,12 @@ static void list_styles(char *resp, int resp_size)
     APPEND_PRINTF(buf, pos, sizeof(buf), "]");
     char active[64] = "";
     read_active_style(active, sizeof(active));
-    load_mounted_list();
+    int mounted = 0;
+    if (active[0] && is_merge_mounted())
+        mounted = max_entries_for_style(active);
     snprintf(resp, resp_size,
-             "{\"ok\":true,\"style\":\"%s\",\"mounted\":%d,\"styles\":%s}",
-             active, g_mounted_count, buf);
+             "{\"ok\":true,\"style\":\"%s\",\"mounted\":%d,\"merged\":%s,\"styles\":%s}",
+             active, mounted, is_merge_mounted() ? "true" : "false", buf);
 }
 
 static int apply_style(const char *style, char *resp, int resp_size)
@@ -281,7 +461,7 @@ static int apply_style(const char *style, char *resp, int resp_size)
         snprintf(resp, resp_size, "{\"ok\":false,\"error\":\"invalid style\"}");
         return 400;
     }
-    char dir[MAX_LINE];
+    char dir[MAX_PATH_BUF];
     snprintf(dir, sizeof(dir), "%s/%s", EYES_ROOT, style);
     struct stat st;
     if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
@@ -314,7 +494,7 @@ static int apply_style(const char *style, char *resp, int resp_size)
     }
     write_active_style(style);
     snprintf(resp, resp_size,
-             "{\"ok\":true,\"style\":\"%s\",\"mounted\":%d}",
+             "{\"ok\":true,\"style\":\"%s\",\"mounted\":%d,\"merged\":true}",
              style, count);
     return 200;
 }
@@ -323,7 +503,7 @@ int plug_init(void)
 {
     char style[64] = "";
     if (read_active_style(style, sizeof(style)) == 0 && valid_style_name(style)) {
-        char dir[MAX_LINE];
+        char dir[MAX_PATH_BUF];
         snprintf(dir, sizeof(dir), "%s/%s", EYES_ROOT, style);
         struct stat st;
         if (stat(dir, &st) == 0 && S_ISDIR(st.st_mode)) {
@@ -347,7 +527,7 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
     if (strcmp(req->path, "/reset") == 0 && strcmp(req->method, "POST") == 0) {
         unmount_all();
         write_active_style("");
-        snprintf(resp, resp_size, "{\"ok\":true,\"style\":\"\",\"mounted\":0}");
+        snprintf(resp, resp_size, "{\"ok\":true,\"style\":\"\",\"mounted\":0,\"merged\":false}");
         return 200;
     }
     if (strcmp(req->path, "/apply") == 0 && strcmp(req->method, "POST") == 0) {

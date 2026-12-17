@@ -171,6 +171,44 @@ static int sair_broadcast(void *msg)
     return ret;
 }
 
+/* 向 launcher/wiki 的“云自定义命令(0x23A)”发送 sentiment JSON。
+ * 原厂 wiki_scene_qna 实际用 0x23A 里的 sentiment 字段切换表情 SWF；
+ * MSG_SAIR_EMOTION(0x236) 在 wiki.so 中没有对应的消息处理分支。 */
+void sair_send_sentiment(const char *sentiment_cn)
+{
+    if (!sentiment_cn || !sentiment_cn[0])
+        return;
+    char buf[256];
+    memset(buf, 0, sizeof(buf));
+    *(int *)buf = 0x23A;
+    snprintf(buf + 4, sizeof(buf) - 4, "{\"sentiment\":\"%s\"}", sentiment_cn);
+    int ret = sair_broadcast(buf);
+    PLOG_I("IPC", "广播 0x23A sentiment=%s ret=%d", sentiment_cn, ret);
+}
+
+static const char *emotion_id_to_cn(int id)
+{
+    switch (id)
+    {
+        case 0:  return "安心";   /* neutral/thinking -> an_xin(relaxed) */
+        case 1:  return "高兴";   /* happy/laughing -> kai_xin */
+        case 2:  return "失望";   /* sad -> ke_lian */
+        case 3:  return "委屈";   /* crying -> wei_qu(cry) */
+        case 4:  return "生气";   /* angry -> sheng_qi */
+        case 5:  return "惊讶";   /* surprised -> jing_ya */
+        case 6:  return "恐惧";   /* shocked/fearful -> hai_pa */
+        case 7:  return "夸奖";   /* embarrassed -> hai_xiu(shy) */
+        case 8:  return "思念";   /* loving -> si_nian */
+        case 9:  return "思念";   /* kissy -> loving */
+        case 10: return "高兴";   /* confident/winking */
+        case 11: return "昏睡";   /* sleepy -> hun_shui */
+        case 12: return "疑惑";   /* confused -> mi_mang */
+        case 13: return "安心";   /* relaxed */
+        case 14: return "高兴";   /* cool */
+        default: return NULL;
+    }
+}
+
 /**
  * 原生字幕通道（2026-08-27 四次修正, 依 wiki.so _play_flash 内 0x233 分支
  * a6fc 反汇编定论 -- 实测 launcher 仅加载 wiki.so, 唤醒动画即 wiki 场景）：
@@ -1344,6 +1382,9 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
             int msg[4] = {MSG_SAIR_EMOTION, emotion_id, 0, 0};
             int ret = sair_broadcast(msg);
             PLOG_I("IPC", "广播 MSG_SAIR_EMOTION id=%d ret=%d", emotion_id, ret);
+            const char *cn = emotion_id_to_cn(emotion_id);
+            if (cn)
+                sair_send_sentiment(cn);
         }
     }
     else if (strcmp(type_str, "goodbye") == 0)
