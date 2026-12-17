@@ -411,6 +411,8 @@ int send_response(int fd, int status, const char *content_type, const char *body
         "Content-Length: %d\r\n"
         "Connection: close\r\n"
         "Access-Control-Allow-Origin: *\r\n"
+        "Access-Control-Allow-Methods: GET, POST, PUT, DELETE, OPTIONS\r\n"
+        "Access-Control-Allow-Headers: Content-Type, X-Filename\r\n"
         "%s"
         "\r\n",
         status, status_text, content_type, body_len,

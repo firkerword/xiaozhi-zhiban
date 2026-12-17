@@ -33,6 +33,66 @@
       "plugin_size": 13352,
       "plugin_sha256": "e30873cf88ea1093384fc82f82e1c472f7e08d97c5f6458293eacafea33ebfcf",
       "sticker_packs_count": 2
+    },
+    {
+      "id": "battery",
+      "name": "电池守护",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "电池采样记录、电压/电流估算与低电关机守护（内置插件）",
+      "manifest": "builtin/battery.json",
+      "file": "builtin/xwplug-battery",
+      "plugin_name": "battery",
+      "size": 9548,
+      "sha256": "ef79d1ba13c69862cebbed566770b009aedf4d8fe8a141547f2bf6a07674a4f5"
+    },
+    {
+      "id": "demo",
+      "name": "框架演示",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "插件框架演示与崩溃隔离测试（内置插件）",
+      "manifest": "builtin/demo.json",
+      "file": "builtin/xwplug-demo",
+      "plugin_name": "demo",
+      "size": 5408,
+      "sha256": "39a7578de852e10f0e076b1f3c16808cbcb8df55a0a6c75ee081fd2b6f1fba28"
+    },
+    {
+      "id": "files",
+      "name": "文件管理",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "设备文件浏览、下载、上传与清理（内置插件）",
+      "manifest": "builtin/files.json",
+      "file": "builtin/xwplug-files",
+      "plugin_name": "files",
+      "size": 9608,
+      "sha256": "8f340d9ca3616f449b6be188ee3bec8f1732cf259f4ff3ebf2f422f621d1555e"
+    },
+    {
+      "id": "lights",
+      "name": "灯控管理",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "屏幕背光、呼吸灯与按键背光控制（内置插件）",
+      "manifest": "builtin/lights.json",
+      "file": "builtin/xwplug-lights",
+      "plugin_name": "lights",
+      "size": 53312,
+      "sha256": "621e1637249170709b9d0a78ababdccb40528b9026969f8510f778e0620412cc"
+    },
+    {
+      "id": "procs",
+      "name": "进程管理",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "设备进程清单查看与启停控制（内置插件）",
+      "manifest": "builtin/procs.json",
+      "file": "builtin/xwplug-procs",
+      "plugin_name": "procs",
+      "size": 9544,
+      "sha256": "9919ada0ca96a85ddbd1a0f5784dcc538ffa9d11f3570d2aea06ccb0ece64085"
     }
   ]
 }

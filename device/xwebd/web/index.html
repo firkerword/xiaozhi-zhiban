@@ -151,6 +151,26 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       <div class="card-head"><h2>待机时钟风格</h2><div class="actions"><span class="hint" id="styleHint">点击卡片切换风格</span><button class="btn sm" id="clockRefresh" type="button">刷新</button></div></div>
       <div class="grid" id="styles"><div class="loading">加载时钟风格…</div></div>
     </div>
+    <div class="card" id="clockSettingsCard">
+      <div class="card-head"><h2>时间与亮度设置</h2><span class="hint">保存后写入设备 xclock.conf · 亮度即时生效</span></div>
+      <div class="form-grid">
+        <label class="field">无操作进入时钟（秒）<input id="clkIdle" type="number" min="3" max="7200"></label>
+        <label class="field">时钟显示时长（秒）<input id="clkClock" type="number" min="2" max="45"></label>
+        <label class="field">语音结束回时钟（秒）<input id="clkVoiceEnd" type="number" min="1" max="120"></label>
+        <label class="field">长按 HOME 唤出（毫秒）<input id="clkHome" type="number" min="300" max="5000" step="100"></label>
+        <label class="field">待机时钟功能<select id="clkEnabled"><option value="1">开启</option><option value="0">关闭</option></select></label>
+        <label class="field">低电量省电<select id="clkPowerSave"><option value="1">开启</option><option value="0">关闭</option></select></label>
+        <label class="field">省电电量阈值（%）<input id="clkPowerPct" type="number" min="5" max="50"></label>
+        <label class="field">省电背光亮度（50-400）<input id="clkPowerBright" type="number" min="50" max="400" step="10"></label>
+        <label class="field">省电显示时长（秒）<input id="clkPowerClock" type="number" min="2" max="45"></label>
+      </div>
+      <div style="margin-top:16px;padding-top:14px;border-top:1px dashed rgba(143,166,196,.22)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">屏幕亮度</span><b id="brightPct" style="color:var(--accent);font-size:14px">--%</b></div>
+        <input id="cfgBrightness" type="range" min="1" max="100" step="1" value="44" style="width:100%;accent-color:var(--accent)">
+        <div class="hint" style="margin-top:6px">拖动滑块即时调整设备背光（1–100%）</div>
+      </div>
+      <div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnClockSave" type="button">保存时间设置</button></div>
+    </div>
   </section>
 
   <section id="view-plugins" class="view" hidden>
@@ -293,8 +313,63 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         b.onclick = function(){ switchStyle(s.id, s.name); };
         grid.appendChild(b);
       });
+      fillClockSettings(d);
     }catch(e){ $('styles').innerHTML = '<div class="err" style="grid-column:1/-1">无法读取时钟风格：' + esc(e.message) + '</div>'; }
+    loadBrightness();
   }
+  function fillClockSettings(d){
+    function sv(id,v){ var el=$(id); if(el && v != null) el.value = v; }
+    sv('clkIdle', d.idle_sec != null ? d.idle_sec : 30);
+    sv('clkClock', d.clock_sec != null ? d.clock_sec : 30);
+    sv('clkVoiceEnd', d.voice_end_sec != null ? d.voice_end_sec : 20);
+    sv('clkHome', d.home_longpress_ms != null ? d.home_longpress_ms : 1600);
+    sv('clkEnabled', String(d.enabled != null ? d.enabled : 1));
+    sv('clkPowerSave', String(d.power_save != null ? d.power_save : 1));
+    sv('clkPowerPct', d.power_save_pct != null ? d.power_save_pct : 20);
+    sv('clkPowerBright', d.power_save_bright != null ? d.power_save_bright : 200);
+    sv('clkPowerClock', d.power_save_clock_sec != null ? d.power_save_clock_sec : 10);
+  }
+  async function saveClockSettings(){
+    var btn = $('btnClockSave'); btnBusy(btn, true, '保存中…');
+    try{
+      await getJson(CLOCK + '/api/config', jsonOpts('POST', {
+        idle_sec:Number($('clkIdle').value), clock_sec:Number($('clkClock').value),
+        voice_end_sec:Number($('clkVoiceEnd').value), home_longpress_ms:Number($('clkHome').value),
+        enabled:Number($('clkEnabled').value), power_save:Number($('clkPowerSave').value),
+        power_save_pct:Number($('clkPowerPct').value), power_save_bright:Number($('clkPowerBright').value),
+        power_save_clock_sec:Number($('clkPowerClock').value)
+      }));
+      btnBusy(btn, false, '保存时间设置');
+      toast('时间设置已保存'); loadStyles();
+    }catch(e){ btnBusy(btn, false, '保存时间设置'); toast('保存失败：' + e.message); }
+  }
+  async function loadBrightness(){
+    try{
+      var d = await getJson('/api/backlight');
+      if(d && d.brightness != null){
+        var pct = Math.max(1, Math.min(100, Math.round(Number(d.brightness) / 9)));
+        var sl = $('cfgBrightness'), out = $('brightPct');
+        if(sl) sl.value = pct;
+        if(out) out.textContent = pct + '%';
+      }
+    }catch(e){}
+  }
+  (function initBrightness(){
+    var sl = $('cfgBrightness'), out = $('brightPct'); if(!sl) return;
+    sl.addEventListener('input', function(){ if(out) out.textContent = sl.value + '%'; });
+    sl.addEventListener('change', async function(){
+      var pct = Math.max(1, Math.min(100, Number(sl.value) || 1));
+      var val = Math.max(10, Math.min(900, Math.round(pct * 9)));
+      try{
+        var d = await getJson('/api/backlight', jsonOpts('PUT', {brightness:val}));
+        var real = d.brightness != null ? Number(d.brightness) : val;
+        var shown = Math.max(1, Math.min(100, Math.round(real / 9)));
+        sl.value = shown; if(out) out.textContent = shown + '%';
+        toast('屏幕亮度已调整为 ' + shown + '%');
+      }catch(e){ toast('亮度调整失败：' + e.message); }
+    });
+  })();
+  bind('btnClockSave', saveClockSettings);
   async function switchStyle(id, name){
     if(state.busy) return; state.busy = true;
     try{
@@ -458,10 +533,22 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   async function loadAssistant(){
     var box = $('assistantBox'); box.innerHTML = '<div class="loading">加载语音助手…</div>';
     try{
-      var rs = await Promise.all([getJson('/api/assistant/status'), getJson('/api/assistant/config'), getJson('/api/plugin/wakecfg/config').catch(function(){ return {}; })]);
-      var st = rs[0], cfg = rs[1], wake = rs[2] || {};
+      var rs = await Promise.all([
+        getJson('/api/assistant/status'), getJson('/api/assistant/config'),
+        getJson('/api/plugin/wakecfg/config').catch(function(){ return {}; }),
+        getJson('/api/services').catch(function(){ return {}; })
+      ]);
+      var st = rs[0], cfg = rs[1], wake = rs[2] || {}, svcs = rs[3] || {};
       var wakeOk = wake.available !== false && wake.main_word !== undefined;
       var vol = (cfg.volume != null && cfg.volume >= 0) ? cfg.volume : 20;
+      var ul = cfg.use_limit || {}, sched = ul.sched || {};
+      var daysMask = sched.days != null ? sched.days : 127;
+      var dayHtml = ['日','一','二','三','四','五','六'].map(function(dn, idx){
+        return '<label style="display:inline-flex;align-items:center;gap:4px;margin-right:8px;color:var(--dim);font-size:12px"><input type="checkbox" class="asst-day" value="'+(1<<idx)+'"'+(daysMask&(1<<idx)?' checked':'')+'>'+dn+'</label>';
+      }).join('');
+      var limitStat = ul.enable ? ('今日已用 '+Math.floor((ul.spent_sec||0)/60)+' 分钟 / 上限 '+(ul.minutes||0)+' 分钟，剩余 '+Math.max(0,Math.floor((ul.remain_sec||0)/60))+' 分钟'+(ul.locked?'（已达限锁定）':'')) : ('今日已用 '+Math.floor((ul.spent_sec||0)/60)+' 分钟（限制未启用）');
+      var precacheOn = !!(svcs.audio_precache && svcs.audio_precache.enabled);
+      var mcpSet = !!(cfg.mcp_endpoint && String(cfg.mcp_endpoint).trim());
       box.innerHTML =
         '<div class="two">' +
           '<div class="card"><div class="card-head"><h2>语音助手状态</h2>'+(st.running?pill('运行中','ok'):pill('未运行','warn'))+'</div>' +
@@ -469,21 +556,41 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
               '<li><span>版本</span><b>'+esc(st.version||'--')+'</b></li>' +
               '<li><span>状态</span><b>'+esc(st.state||'--')+'</b></li>' +
               '<li><span>PID</span><b>'+esc(st.pid||'--')+'</b></li>' +
-              '<li><span>会话服务</span><b>'+esc(st.ws_url||'--')+'</b></li>' +
+              '<li><span>官方会话服务</span><b>'+esc(cfg.ws_url || st.ws_url || '--')+'</b></li>' +
             '</ul><div class="actions" style="margin-top:12px">' +
               '<button class="btn sm" id="btnWake" type="button">唤醒助手</button>' +
               '<button class="btn sm" id="btnAbort" type="button">中止对话</button>' +
               '<button class="btn sm" id="asstReload" type="button">刷新</button></div></div>' +
-          '<div class="card"><div class="card-head"><h2>基础设置</h2><span class="hint">保存后立即写入设备配置</span></div>' +
+          '<div class="card"><div class="card-head"><h2>基础与聆听参数</h2><span class="hint">保存后写入设备配置</span></div>' +
             '<div class="form-grid">' +
               '<label class="field">监听模式<select id="asstMode"><option value="autostop"'+(cfg.listening_mode==='realtime'?'':' selected')+'>AutoStop 一问一答</option><option value="realtime"'+(cfg.listening_mode==='realtime'?' selected':'')+'>Realtime 实时打断</option></select></label>' +
+              '<label class="field">AEC 回声消除<select id="asstAec"><option value="local"'+(cfg.aec_mode==='cloud'?'':' selected')+'>本地 AEC</option><option value="cloud"'+(cfg.aec_mode==='cloud'?' selected':'')+'>云端 AEC</option></select></label>' +
+              '<label class="field">Sair 日志级别<select id="asstLog">'+['DEBUG','INFO','WARN','ERROR'].map(function(lv){return '<option value="'+lv+'"'+((cfg.log_level||'INFO')===lv?' selected':'')+'>'+lv+'</option>';}).join('')+'</select></label>' +
+              '<label class="field">开机推送<select id="asstBootPush"><option value="0"'+(!cfg.boot_push_disable?' selected':'')+'>开启</option><option value="1"'+(cfg.boot_push_disable?' selected':'')+'>禁用</option></select></label>' +
               '<label class="field">监听超时（秒）<input id="asstListen" type="number" min="5" max="120" value="'+esc(Math.round((cfg.listen_timeout||30000)/1000))+'"></label>' +
-              '<label class="field">冷却时间（秒）<input id="asstCooldown" type="number" min="1" max="30" value="'+esc(Math.round((cfg.wakeup_cooldown||3000)/1000))+'"></label>' +
+              '<label class="field">会话超时（秒）<input id="asstSession" type="number" min="30" max="1800" value="'+esc(Math.round((cfg.session_timeout||300000)/1000))+'"></label>' +
+              '<label class="field">唤醒冷却（秒）<input id="asstCooldown" type="number" min="1" max="30" value="'+esc(Math.round((cfg.wakeup_cooldown||3000)/1000))+'"></label>' +
+              '<label class="field">WS 心跳（秒）<input id="asstPing" type="number" min="5" max="120" value="'+esc(Math.round((cfg.ws_ping_interval||25000)/1000))+'"></label>' +
               '<label class="field">息屏空闲（秒）<input id="asstScreenOff" type="number" min="0" max="3600" value="'+esc(cfg.screen_off_idle_sec != null ? cfg.screen_off_idle_sec : 0)+'"></label>' +
+              '<label class="field">DNS 缓存（分钟）<input id="asstDns" type="number" min="0" max="1440" value="'+esc(cfg.dns_cache_ttl_min != null ? cfg.dns_cache_ttl_min : 30)+'"></label>' +
+              '<label class="field">自定义 WS 地址<input id="asstCustomWs" type="text" value="'+esc(svcs.custom_ws_url || '')+'" placeholder="'+(cfg.ws_url ? '留空使用官方默认：'+esc(cfg.ws_url) : '留空恢复官方默认')+'"></label>' +
+              '<label class="field">MCP 接入点（留空保持）<input id="asstMcp" type="password" value="" placeholder="'+(mcpSet?'已配置，留空保持不变':'未配置，可粘贴新的 MCP 地址')+'" autocomplete="new-password"></label>' +
+              '<label class="field">音频预缓存<select id="asstPrecache"><option value="1"'+(precacheOn?' selected':'')+'>开启</option><option value="0"'+(!precacheOn?' selected':'')+'>关闭</option></select></label>' +
             '</div>' +
             '<div class="field" style="margin-top:12px">音量<div class="range"><input id="asstVol" type="range" min="0" max="40" step="2" value="'+esc(vol)+'"><output id="asstVolOut">'+esc(vol)+'</output></div></div>' +
             '<div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnAsstSave" type="button">保存助手设置</button></div>' +
           '</div>' +
+        '</div>' +
+        '<div class="card"><div class="card-head"><h2>每日使用时长限制</h2><span class="hint">'+esc(limitStat)+'</span></div>' +
+          '<div class="form-grid">' +
+            '<label class="field">启用限制<select id="ulEnable"><option value="0"'+(!ul.enable?' selected':'')+'>关闭</option><option value="1"'+(ul.enable?' selected':'')+'>开启</option></select></label>' +
+            '<label class="field">每日上限（分钟）<input id="ulMinutes" type="number" min="1" max="1440" value="'+esc(ul.minutes||60)+'"></label>' +
+            '<label class="field">允许延迟工具<select id="ulDelay"><option value="0"'+(!ul.delay_tool?' selected':'')+'>关闭</option><option value="1"'+(ul.delay_tool?' selected':'')+'>开启</option></select></label>' +
+            '<label class="field">定时时段生效<select id="ulSched"><option value="0"'+(!sched.enable?' selected':'')+'>关闭</option><option value="1"'+(sched.enable?' selected':'')+'>开启</option></select></label>' +
+          '</div>' +
+          '<div class="field" style="margin-top:12px">生效星期<div style="padding-top:4px">'+dayHtml+'</div></div>' +
+          '<label class="field" style="margin-top:12px">生效时间段（逗号分隔，如 1600-2000,2100-2200）<input id="ulSpans" type="text" value="'+esc(sched.spans||'')+'" placeholder="1600-2000,2100-2200"></label>' +
+          '<div class="actions" style="margin-top:12px"><button class="btn sm primary" id="btnUlSave" type="button">保存时长限制</button></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><h2>唤醒词设置</h2><span class="hint">'+(wakeOk?'修改后需重启设备生效':'未检测到 wakecfg 插件')+'</span></div>' +
         (wakeOk ?
@@ -502,13 +609,35 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       bind('btnAsstSave', async function(){
         var btn = $('btnAsstSave'); btnBusy(btn, true, '保存中…');
         try{
-          await getJson('/api/assistant/config', jsonOpts('PUT', {
-            listening_mode:$('asstMode').value, volume:Number($('asstVol').value),
-            listen_timeout:Number($('asstListen').value)*1000, wakeup_cooldown:Number($('asstCooldown').value)*1000,
-            screen_off_idle_sec:Number($('asstScreenOff').value)
-          }));
+          var payload = {
+            listening_mode:$('asstMode').value, aec_mode:$('asstAec').value, log_level:$('asstLog').value,
+            boot_push_disable:Number($('asstBootPush').value), volume:Number($('asstVol').value),
+            listen_timeout:Number($('asstListen').value)*1000, session_timeout:Number($('asstSession').value)*1000,
+            wakeup_cooldown:Number($('asstCooldown').value)*1000, ws_ping_interval:Number($('asstPing').value)*1000,
+            screen_off_idle_sec:Number($('asstScreenOff').value), dns_cache_ttl_min:Number($('asstDns').value),
+            custom_ws_url:($('asstCustomWs').value||'').trim()
+          };
+          var mcpVal = ($('asstMcp').value||'').trim(); if(mcpVal) payload.mcp_endpoint = mcpVal;
+          await getJson('/api/assistant/config', jsonOpts('PUT', payload));
+          var wantPre = $('asstPrecache').value === '1';
+          if(wantPre !== precacheOn) await getJson('/api/services/toggle', jsonOpts('POST', {service:'audio_precache', action: wantPre?'enable':'disable'}));
+          btnBusy(btn, false, '保存助手设置');
           toast('助手设置已保存'); loadAssistant();
         }catch(e){ btnBusy(btn, false, '保存助手设置'); toast('保存失败：'+e.message); }
+      });
+      bind('btnUlSave', async function(){
+        var btn = $('btnUlSave'); btnBusy(btn, true, '保存中…');
+        var mask = 0; box.querySelectorAll('.asst-day').forEach(function(cb){ if(cb.checked) mask |= Number(cb.value); });
+        var spans = ($('ulSpans').value||'').trim().replace(/\s+/g,'');
+        var spansField = [$('ulSched').value, mask].concat(spans ? spans.split(',') : []).join(',');
+        try{
+          await getJson('/api/assistant/config', jsonOpts('PUT', {
+            use_limit_enable:Number($('ulEnable').value), use_limit_minutes:Number($('ulMinutes').value),
+            use_limit_delay_tool:Number($('ulDelay').value), use_limit_spans:spansField
+          }));
+          btnBusy(btn, false, '保存时长限制');
+          toast('每日使用时长限制已保存'); loadAssistant();
+        }catch(e){ btnBusy(btn, false, '保存时长限制'); toast('保存失败：'+e.message); }
       });
       bind('btnWakeSave', async function(){
         var btn = $('btnWakeSave'); btnBusy(btn, true, '保存中…');
@@ -517,6 +646,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             main_word:($('wakeMain').value||'').trim(), main_thresh:($('wakeMainTh').value||'').trim(),
             custom_words:($('wakeCustom').value||'').trim(), custom_thresh:($('wakeCustomTh').value||'').trim()
           }));
+          btnBusy(btn, false, '保存唤醒词');
           toast('唤醒词已保存，重启设备后生效'); loadAssistant();
         }catch(e){ btnBusy(btn, false, '保存唤醒词'); toast('保存失败：'+e.message); }
       });

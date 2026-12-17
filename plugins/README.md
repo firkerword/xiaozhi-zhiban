@@ -26,6 +26,16 @@ plugins/
 - `chat/`：家庭聊天设备端 UI / 桥接
 - `eyes-neon/`、`eyes-neko/` 等眼睛风格
 
+## 内置插件（可重新安装）
+
+以下内置插件已随插件仓库 `index.json` 发布，设备上被删除或卸载后可在控制台「插件」页或 `:8080` 插件仓库中一键装回：
+
+- `builtin/xwplug-battery`：电池守护（电池采样记录、电压/电流估算、低电关机守护）
+- `builtin/xwplug-demo`：框架演示（插件框架演示与崩溃隔离测试）
+- `builtin/xwplug-files`：文件管理（设备文件浏览、下载、上传与清理）
+- `builtin/xwplug-lights`：灯控管理（屏幕背光、呼吸灯与按键背光；亮度调整自动开启持久化）
+- `builtin/xwplug-procs`：进程管理（进程清单查看与启停控制）
+
 ## 安装方式（无 HA 也可用）
 
 ### 方式一：设备端直接拉取（设备可访问 GitHub）

@@ -125,6 +125,14 @@
         <input id="cfgPowerClock" type="number" min="2" max="45">
       </label>
     </div>
+    <div style="margin-top:18px;padding-top:16px;border-top:1px dashed rgba(143,166,196,.22)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <span style="font-size:13px;font-weight:700">屏幕亮度</span>
+        <b id="brightPct" style="color:#5ad6ff;font-size:14px">--%</b>
+      </div>
+      <input id="cfgBrightness" type="range" min="1" max="100" step="1" value="44" style="width:100%;accent-color:#5ad6ff">
+      <div class="meta" style="margin-top:6px">拖动滑块即时调整设备背光（1–100%）</div>
+    </div>
     <div class="settings-actions">
       <button class="btn primary" id="btnSaveCfg">保存时间设置</button>
       <span class="meta">保存后立即生效并写入设备配置</span>
@@ -296,6 +304,40 @@ async function saveConfig(){
 $('btnShow').addEventListener('click', showNow);
 $('btnRefresh').addEventListener('click', fetchStyles);
 $('btnSaveCfg').addEventListener('click', saveConfig);
+
+/* 屏幕亮度（通过同局域网设备 xwebd :8080 背光接口，1–100% 滑块） */
+const BACKLIGHT_API = location.protocol + '//' + location.hostname + ':8080/api/backlight';
+async function loadBrightness(){
+  try{
+    const r = await fetch(BACKLIGHT_API, {cache:'no-store'});
+    const d = await r.json();
+    if(d && d.brightness != null){
+      const pct = Math.max(1, Math.min(100, Math.round(Number(d.brightness) / 9)));
+      const sl = $('cfgBrightness'), out = $('brightPct');
+      if(sl) sl.value = pct;
+      if(out) out.textContent = pct + '%';
+    }
+  }catch(e){}
+}
+(function initBrightness(){
+  const sl = $('cfgBrightness'), out = $('brightPct');
+  if(!sl) return;
+  sl.addEventListener('input', function(){ if(out) out.textContent = sl.value + '%'; });
+  sl.addEventListener('change', async function(){
+    const pct = Math.max(1, Math.min(100, Number(sl.value) || 1));
+    const brightness = Math.max(10, Math.min(900, Math.round(pct * 9)));
+    try{
+      const r = await fetch(BACKLIGHT_API, {method:'PUT', headers:{'Content-Type':'application/json'}, body: JSON.stringify({brightness: brightness})});
+      const d = await r.json();
+      if(!r.ok || d.error) throw new Error(d.error || '调整失败');
+      const real = d.brightness != null ? Number(d.brightness) : brightness;
+      const shown = Math.max(1, Math.min(100, Math.round(real / 9)));
+      sl.value = shown; if(out) out.textContent = shown + '%';
+      toast('屏幕亮度已调整为 ' + shown + '%');
+    }catch(e){ toast('亮度调整失败：' + e.message, true); }
+  });
+})();
+loadBrightness();
 
 /* 唤醒词插件（xwplug-wakecfg）配置：直接访问同设备 xwebd :8080 */
 const WAKE_API = location.protocol + '//' + location.hostname + ':8080/api/plugin/wakecfg/config';

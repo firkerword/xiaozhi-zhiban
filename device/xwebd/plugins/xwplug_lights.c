@@ -18,6 +18,7 @@
 
 #include "xwplug_common.h"
 #include <fcntl.h>
+#include <sys/time.h>
 
 #define BL_SYSFS_BASE  "/sys/class/backlight/owl_backlight/"
 #define BL_DEFVAL      400
@@ -183,6 +184,11 @@ static int handle_backlight(const xwplug_req_t *req, char *resp, int resp_size)
                 return 400;
             }
             xwplug_conf_set(PLUG, "backlight_value", v);
+            /* 仅传 brightness（网页 1–100% 滑块）时自动开启持久化，重启后仍应用该亮度 */
+            if (!en_s[0]) {
+                enable = 1;
+                xwplug_conf_set(PLUG, "backlight_enable", 1);
+            }
             bl_apply(1, v);
         } else if (enable) {
             bl_apply(enable, xwplug_conf_get(PLUG, "backlight_value", -1));

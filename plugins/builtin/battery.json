@@ -1,0 +1,11 @@
+{
+  "id": "battery",
+  "name": "电池守护",
+  "version": "1.0.0",
+  "type": "xwplug",
+  "description": "电池采样记录、电压/电流估算与低电关机守护（内置插件）",
+  "plugin_name": "battery",
+  "plugin_binary": "builtin/xwplug-battery",
+  "plugin_size": 9548,
+  "plugin_sha256": "ef79d1ba13c69862cebbed566770b009aedf4d8fe8a141547f2bf6a07674a4f5"
+}

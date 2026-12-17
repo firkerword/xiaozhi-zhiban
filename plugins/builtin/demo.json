@@ -1,0 +1,11 @@
+{
+  "id": "demo",
+  "name": "框架演示",
+  "version": "1.0.0",
+  "type": "xwplug",
+  "description": "插件框架演示与崩溃隔离测试（内置插件）",
+  "plugin_name": "demo",
+  "plugin_binary": "builtin/xwplug-demo",
+  "plugin_size": 5408,
+  "plugin_sha256": "39a7578de852e10f0e076b1f3c16808cbcb8df55a0a6c75ee081fd2b6f1fba28"
+}
