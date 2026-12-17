@@ -1,0 +1,3 @@
+名称: 凯伦像素眼
+简介: 凯伦风像素眼睛 SWF 风格包管理，支持应用/切换/恢复原厂动画。
+详情: 管理 /var/upgrade/eyes 下的眼睛风格包，将原厂 /usr/local/resource/swf 与风格文件在 /tmp 合并后整体 bind mount 覆盖，不修改只读系统分区；支持 apply/reset/status 与重启自动恢复。
