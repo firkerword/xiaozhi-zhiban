@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""生成 “OLED 灵动大眼” 表情包（参考 OLED-Moving-Eyes-Arduino 素材）。
+"""生成“OLED 灵动大眼”表情包（平滑矢量重绘版）。
 
-素材来源：OLED_Moving_Eyes_Arduino / OLED_Eyes_ONLY_MEGA_Arduino.ino
-- 128x64 单色 OLED 眼睛位图（29 帧）：左/右/上下/斜视、困惑、哭泣、难受、
-  瞪眼、生气、眼镜、睡觉、眨眼、疲惫、夜眼、眼睑等。
-- 参考 plugins/eyes-karen/tools/gen_karen.py 的 SWF 生成逻辑：
-  每个横向像素段使用一个矩形 DefineShape，按像素块放大到 800x480 屏幕，
-  避免 Swfdec/MMM 对复杂多路径 shape 的兼容问题。
+参考：https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web
+- 使用其 18 种情绪的 EyeConfig（宽/高/斜度/上下圆角）与镜像规则；
+- 用平滑矢量多边形（每段圆角 16 段近似）重绘到 800x480，避免 128x64 位图
+  直接放大造成的锯齿；
+- 每只眼加上黑色瞳孔与白色高光（细眼/闭眼表情自动省略瞳孔）；
+- 保留参考项目的眨眼、左右看、睡觉、头晕、触摸/重力感应等动画，
+  生成与凯伦像素眼相同目标文件名集合的 60 个 SWF + 18 张 PNG 预览。
 """
-import base64
 import hashlib
 import json
+import math
 import os
 import struct
 import sys
@@ -19,61 +20,84 @@ import zlib
 
 W, H = 800, 480
 SRC_W, SRC_H = 128, 64
-S = 6                              # 128x64 -> 768x384
-OX = (W - SRC_W * S) // 2          # 16
-OY = (H - SRC_H * S) // 2          # 48
+S = 6                               # 128x64 -> 768x384
+OX = (W - SRC_W * S) // 2           # 16
+OY = (H - SRC_H * S) // 2           # 48
+LEFT_CX = OX + 40 * S               # 256
+RIGHT_CX = OX + 88 * S              # 544
+EYE_CY = OY + 32 * S                # 240
 BG = (0, 0, 0)
-WHITE = (236, 250, 255)
+EYE_RGB = (236, 250, 255)
+PUPIL_RGB = (0, 0, 0)
+HILITE_RGB = (255, 255, 255)
+SEG_CORNER = 16
+SEG_CIRCLE = 28
+BLINK_WIDTH = 60.0
+BLINK_HEIGHT = 2.0
 
 _STYLE_ID = "oled"
 _STYLE_NAME = "OLED 灵动大眼"
 
-# 29 帧 128x64 单色位图（原始 ino 数组，按名称顺序拼接后 zlib+base64）
-_FRAME_NAMES = [
-    "WORD_HELLO", "WORD_BYE", "WHAT_WORD", "EYES_FRONT", "EYES_MIDDLE",
-    "EYES_NARROW", "EYES_WIDE", "EYES_CROSSED", "EYES_DOWN", "EYES_UP",
-    "EYES_RIGHT", "EYES_RIGHT_DOWN", "EYES_RIGHT_UP", "EYES_LEFT",
-    "EYES_LEFT_DOWN", "EYES_LEFT_UP", "CONFUSSED_1", "CONFUSSED_2",
-    "EYES_CRY", "EYES_DISTRESSED", "EYES_GLARE", "EYES_MAD",
-    "EYES_GLASSES", "EYES_SLEEP", "BLINK_UPPER", "EYES_TIRED",
-    "EYES_NIGHT", "UPPER_LIDS", "LOWER_LIDS",
-]
-_DATA_B64 = "eNrtnb2S2zYQx0EzE6TIGClTZAw/QkoXHiOPkkdI6cIR6bnCpR7JvOrKvAIy9wK4SYMCAbKLL4Iw7+SzFSfn27XH0s+QQAi7fywAUhRjZF/U1Fsng5kYN2zwyDOwPTCuGQ/zplwGvSlXwWzKE0P5wmL59M6m8pnF8mlEDrXcDy5xfn/D9yh/25XPTf17x99pX7BTeBdsbf+G1/Lm80de+ydx7D8ysv/UxhBmpUcvQlgya2m4a9gIC39Wtj1zJ03LY8tO2NErLUw+nuN2CNPSMtuwAA5zZTg+mwKD+ubSPlB1ywtTvmUYelzLlokNA9iVHXcMmrAef0zlLW/L/ba8e/9a/1KZb9h25aYr11353JaTkf2L5oWZVHz2nEndMqgQ8t+h8KgZBDbyITI3Q4CENknrE+shhJbN6KbMkikj/WiBlXROTcvkpGcGWQGHP4MHZvBXvf87cgAeMV+//x3ZTcAc87GfnDrq1woSNkpQ+smqd9A2SNhCZ+ZaBCwHAUmnkAOWy8p/hvc86VdEvsbXFDbIE05o4PXCyshhy1Cfj8wjQ3vHzEboWP9Fy/og3yYme3AmY95grnCIkcNTOsEBO5bE2V8qiPM8FXKCECgLEAKkgVRdSkQh5ApVHOhBPHl6OGFCwDQQ8uEwYUCtOX/1DG/EmuEoKV/0jBW5eNTUwJ6xIh9bUT7X3YwVh9jK9IHOwEfkm5U5sr6V/Yi8TOfiU8f7oH2b9t+3/07545Q/T8XDB/HTx1cff3189vHbx3cf/x/og/RP+r8PuwnZq8KwsAbGZfM+G4kMC5Iz8anj9e0j/ZP+Sf9nzP/nZot8XBnXGRO/nTUsWA7jJzLUo18x9mpc+8scoL/4LYzvw/4/kv5J/49R/5BOEx8TQ7pNzPcZ0nVkP56HTx2vb9+Jz0P5n/T/yPUf9/na/Iv5UW35jWzyr/yQX4tPZ6y/57Z+bF/L2P62fZ81npH+Sf+U/x8v39ZfN5W9QtZV/05i/+vqj8TLVPRvBfoPeNljBoz+B553ebJ4HmTUVf94QQMbdNW/iwF9U/WfzteQ/s+lf3eI/SeL/m3s34Mo+rdqjifeiv5N9I/jRf8Gz8ONjhf9G6yJu3LAjgdgjA/gEi8K2Yuif6swvoBLvE1R/5L0T/mf8j/l/39f/3LLXkS2HZvXZb7Od1m/+ETO9fdc68/tWzls20f6J/2T/h9u/t/bn7iLjbwH477+s9g/0mzYi8L2VcO4//8S+9/x4g/3puHqP8eXPa7+d3wbD15s9Y+j3Ca+npH+/0/6R6+3/sEoaf2Xlg2rf40s/r5uGRx7adNp7WWP8XrSqPe4rGjYqqL/OerbKrNhN2151f9lp6+er2n+T/mf9E/5f5evuv33i8jr/nzPQ+R1f/9z+dTxru53foD0T/on/X95PnbM7+b1+p2bjvUJXqY9rvXjxrtvr/fJfOy46l93/uh4uCH9P279y63/vIj+vS7+zXxZ9O94jI/LEi+Z5/p9PB7jay7x1jGeSMD4nEu8Qv17fFn1n66nuez0dk37/5T/Sf8POP/Lbbyu+1cbrvHvuD0re3E3B/lx+vSqu95Q3s1WfBZzK7Z6h/rv4hHaR/on/d+u/6tO/xedvy86/Q9dvAyd/ocu3oZO/0OXry7uZBGuHun5frk7Pt06Xjq+y1Xv6/7/hm/d//di2d3vr/qXpP+v17ju2DTwAtNaUxbjZeV4/U91F2Nhy1n/tvCY47W+Peu/vLroYWHd+fKOU8DQ93/vN/9nqsv3smPe5fuh8MKKoHV2YhF0Or+0+jfqf1njJep/5SexGfM24J6RBkn/pH9a/1P+J7uHfdfx9x2L7qViHejS9Xg1rsZWv2oRpH/S/wO0H8uTb9LDq26Gdaj7Drm7Sz/nGVn1g8rr/zITUDlebEnUS+M+dFiJtxInZf9vyWFR4lXnMCrs1jBLgZhevurB0P1/SP+k//+ljd06buz8xNeJfY3XJcXVhtX2/D9/rPf/Ymv7l6KvrO+6Xvdrd62LKNIHGdmjM5zlfYt3V2Xsh7K59n16/ryMzy8Z+wmepvwP/8JA8xSepfzv0n7OzMr1/zcx35s6H8z5/w/K/+exdN39YOv2WN7HqgnTpv5ZSv+5ZjqNHeWb9Fl2zoaSPtA/c75NdPHfEvOpz4f7C2sSxX/gfxH5mHjUbMD73ursf4yf3+JiIX0fhKf9wJclfr5JC+uf4eGXssiG//u1xB8ZGRkZ2cfb0PGTjp+mhx8KH9L4WxYE+Dsksux0jgtL9/8QdP+Pryn/56/P4QuPsTpV8z8m6jHelSPlf5zYcSNL/vejTret2+URGPO/keX3LbbMg4m/Y2Mxslg6UWib07kizT/rLmPen/+t64RfOp5J9WSP0+j+P/f7/o8Jm/tnw7tCHF/y9b5zPbMR78eB5wNHCjIyMrLzGY59OOeOG2ssToGGOH7h4Po0Dknpel28EYLHWZgImeN4F8p417NI5+s21zfdxTBdDPF3i/KEEeZn+LtKMCsv47PBmSLMyst8TuONGKQVZXzXeKMG/NoB22MGvMSvIZT8oVWcX675ZYprDlnyj4n5ya35Kb7woPT+/Laf//bz4y9q/wDXe/8f"
+# 参考 esp32-sh1106-oled-emojis-web / EyePresets.h 的 18 种情绪配置
+_PRESETS_RAW = {
+    "Normal": dict(OffsetX=0, OffsetY=0, Height=40, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=8, Radius_Bottom=8),
+    "Happy": dict(OffsetX=0, OffsetY=0, Height=10, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=10, Radius_Bottom=0),
+    "Glee": dict(OffsetX=0, OffsetY=0, Height=8, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=8, Radius_Bottom=0),
+    "Sad": dict(OffsetX=0, OffsetY=0, Height=15, Width=40, Slope_Top=-0.5, Slope_Bottom=0, Radius_Top=1, Radius_Bottom=10),
+    "Worried": dict(OffsetX=0, OffsetY=0, Height=25, Width=40, Slope_Top=-0.1, Slope_Bottom=0, Radius_Top=6, Radius_Bottom=10),
+    "Worried_Alt": dict(OffsetX=0, OffsetY=0, Height=35, Width=40, Slope_Top=-0.2, Slope_Bottom=0, Radius_Top=6, Radius_Bottom=10),
+    "Focused": dict(OffsetX=0, OffsetY=0, Height=14, Width=40, Slope_Top=0.2, Slope_Bottom=0, Radius_Top=3, Radius_Bottom=1),
+    "Annoyed": dict(OffsetX=0, OffsetY=0, Height=12, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=0, Radius_Bottom=10),
+    "Annoyed_Alt": dict(OffsetX=0, OffsetY=0, Height=5, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=0, Radius_Bottom=4),
+    "Surprised": dict(OffsetX=-2, OffsetY=0, Height=45, Width=45, Slope_Top=0, Slope_Bottom=0, Radius_Top=16, Radius_Bottom=16),
+    "Skeptic": dict(OffsetX=0, OffsetY=0, Height=40, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=10, Radius_Bottom=10),
+    "Skeptic_Alt": dict(OffsetX=0, OffsetY=-6, Height=26, Width=40, Slope_Top=0.3, Slope_Bottom=0, Radius_Top=1, Radius_Bottom=10),
+    "Frustrated": dict(OffsetX=3, OffsetY=-5, Height=12, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=0, Radius_Bottom=10),
+    "Unimpressed": dict(OffsetX=3, OffsetY=0, Height=12, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=1, Radius_Bottom=10),
+    "Unimpressed_Alt": dict(OffsetX=3, OffsetY=-3, Height=22, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=1, Radius_Bottom=16),
+    "Sleepy": dict(OffsetX=0, OffsetY=-2, Height=14, Width=40, Slope_Top=-0.5, Slope_Bottom=-0.5, Radius_Top=3, Radius_Bottom=3),
+    "Sleepy_Alt": dict(OffsetX=0, OffsetY=-2, Height=8, Width=40, Slope_Top=-0.5, Slope_Bottom=-0.5, Radius_Top=3, Radius_Bottom=3),
+    "Suspicious": dict(OffsetX=0, OffsetY=0, Height=22, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=8, Radius_Bottom=3),
+    "Suspicious_Alt": dict(OffsetX=0, OffsetY=-3, Height=16, Width=40, Slope_Top=0.2, Slope_Bottom=0, Radius_Top=6, Radius_Bottom=3),
+    "Squint": dict(OffsetX=-10, OffsetY=-3, Height=35, Width=35, Slope_Top=0, Slope_Bottom=0, Radius_Top=8, Radius_Bottom=8),
+    "Squint_Alt": dict(OffsetX=5, OffsetY=0, Height=20, Width=20, Slope_Top=0, Slope_Bottom=0, Radius_Top=5, Radius_Bottom=5),
+    "Angry": dict(OffsetX=-3, OffsetY=0, Height=20, Width=40, Slope_Top=0.3, Slope_Bottom=0, Radius_Top=2, Radius_Bottom=12),
+    "Furious": dict(OffsetX=-2, OffsetY=0, Height=30, Width=40, Slope_Top=0.4, Slope_Bottom=0, Radius_Top=2, Radius_Bottom=8),
+    "Scared": dict(OffsetX=-3, OffsetY=0, Height=40, Width=40, Slope_Top=-0.1, Slope_Bottom=0, Radius_Top=12, Radius_Bottom=8),
+    "Awe": dict(OffsetX=2, OffsetY=0, Height=35, Width=45, Slope_Top=-0.1, Slope_Bottom=0.1, Radius_Top=12, Radius_Bottom=12),
+}
 
+# 表情名 -> (右眼 preset, 左眼 preset)，对应参考项目 FaceExpression
+EXPRESSIONS = {
+    "normal": ("Normal", "Normal"),
+    "angry": ("Angry", "Angry"),
+    "glee": ("Glee", "Glee"),
+    "happy": ("Happy", "Happy"),
+    "sad": ("Sad", "Sad"),
+    "worried": ("Worried", "Worried_Alt"),
+    "focused": ("Focused", "Focused"),
+    "annoyed": ("Annoyed", "Annoyed_Alt"),
+    "surprised": ("Surprised", "Surprised"),
+    "skeptic": ("Skeptic", "Skeptic_Alt"),
+    "frustrated": ("Frustrated", "Frustrated"),
+    "unimpressed": ("Unimpressed", "Unimpressed_Alt"),
+    "sleepy": ("Sleepy", "Sleepy_Alt"),
+    "suspicious": ("Suspicious", "Suspicious_Alt"),
+    "squint": ("Squint", "Squint_Alt"),
+    "furious": ("Furious", "Furious"),
+    "scared": ("Scared", "Scared"),
+    "awe": ("Awe", "Awe"),
+}
 
-def _load_raw_frames():
-    raw = zlib.decompress(base64.b64decode(_DATA_B64))
-    if len(raw) != len(_FRAME_NAMES) * 1024:
-        raise RuntimeError("embedded OLED frame data corrupted")
-    return {name: raw[i * 1024:(i + 1) * 1024] for i, name in enumerate(_FRAME_NAMES)}
-
-
-_RAW_FRAMES = _load_raw_frames()
-_RUNS_CACHE = {}
-
-
-def frame_runs(name):
-    """把 128x64 黑白位图转成横向白色像素段 (x, y, width)。"""
-    cached = _RUNS_CACHE.get(name)
-    if cached is not None:
-        return cached
-    raw = _RAW_FRAMES[name]
-    runs = []
-    for y in range(SRC_H):
-        row = raw[y * 16:(y + 1) * 16]
-        x = 0
-        while x < SRC_W:
-            if (row[x >> 3] >> (7 - (x & 7))) & 1:
-                x0 = x
-                x += 1
-                while x < SRC_W and ((row[x >> 3] >> (7 - (x & 7))) & 1):
-                    x += 1
-                runs.append((x0, y, x - x0))
-            else:
-                x += 1
-    result = tuple(runs)
-    _RUNS_CACHE[name] = result
-    return result
+DERIVED = {"cry": "sad", "loving": "happy"}
+TOUCH_EXPRESSIONS = {
+    "touch_face_cute": "happy",
+    "touch_face_angery": "angry",
+    "touch_forehead": "worried",
+    "hit_mouth": "surprised",
+    "hit_nose": "skeptic",
+    "poke_eye_angry": "furious",
+}
 
 
 class BitWriter:
@@ -88,6 +112,7 @@ class BitWriter:
             self.bit((v >> i) & 1)
 
     def sb(self, n, v):
+        v = int(v)
         if v < 0:
             v += (1 << n)
         self.ub(n, v & ((1 << n) - 1))
@@ -110,10 +135,10 @@ class BitWriter:
 def rect_bits(xmin, xmax, ymin, ymax, nbits=15):
     bw = BitWriter()
     bw.ub(5, nbits)
-    bw.sb(nbits, int(xmin))
-    bw.sb(nbits, int(xmax))
-    bw.sb(nbits, int(ymin))
-    bw.sb(nbits, int(ymax))
+    bw.sb(nbits, int(round(xmin)))
+    bw.sb(nbits, int(round(xmax)))
+    bw.sb(nbits, int(round(ymin)))
+    bw.sb(nbits, int(round(ymax)))
     return bw.bytes()
 
 
@@ -136,7 +161,7 @@ def matrix_translate(x_px, y_px):
     return bw.bytes()
 
 
-def place_at(char_id, depth, x_px, y_px):
+def place_at(char_id, depth, x_px=0, y_px=0):
     payload = bytes([0x06]) + struct.pack("<HH", depth, char_id) + matrix_translate(x_px, y_px)
     return tag(26, payload)
 
@@ -149,52 +174,230 @@ def show_frame():
     return tag(1, b"")
 
 
-def define_rect_shape(cid, rgb, w_px, h_px):
+def define_polygon_shape(cid, rgb, points):
+    """把一块绝对坐标（屏幕像素）的多边形定义成单路径纯色 DefineShape。"""
+    pts = []
+    for (x, y) in points:
+        tx = int(round(x * 20))
+        ty = int(round(y * 20))
+        if not pts or pts[-1] != (tx, ty):
+            pts.append((tx, ty))
+    if len(pts) > 1 and pts[0] == pts[-1]:
+        pts.pop()
+    if len(pts) < 3:
+        return b""
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
     out = bytearray()
     out += struct.pack("<H", cid)
-    out += rect_bits(0, w_px * 20, 0, h_px * 20)
+    out += rect_bits(min(xs), max(xs), min(ys), max(ys))
     out += bytes([1, 0]) + bytes(rgb) + bytes([0, 0x10])
     sw = BitWriter()
     for b in (0, 0, 0, 1, 0, 1):
         sw.bit(b)
     sw.ub(5, 15)
-    sw.sb(15, 0)
-    sw.sb(15, 0)
+    sw.sb(15, pts[0][0])
+    sw.sb(15, pts[0][1])
     sw.ub(1, 1)
     eb = 15
-    for ex, ey in ((w_px * 20, 0), (0, h_px * 20), (-w_px * 20, 0), (0, -h_px * 20)):
+    prev = pts[0]
+    for cur in pts[1:] + [pts[0]]:
+        dx = cur[0] - prev[0]
+        dy = cur[1] - prev[1]
         sw.bit(1)
         sw.bit(1)
         sw.ub(4, eb - 2)
         sw.bit(1)
-        sw.sb(eb, ex)
-        sw.sb(eb, ey)
+        sw.sb(eb, dx)
+        sw.sb(eb, dy)
+        prev = cur
     for _ in range(6):
         sw.bit(0)
     out += sw.bytes()
     return tag(22, bytes(out))
 
 
+# ---------------- 眼睛几何（复刻 EyeDrawer） ----------------
+
+def apply_preset(name, mirrored):
+    c = dict(_PRESETS_RAW[name])
+    c["OffsetX"] = -c["OffsetX"] if mirrored else c["OffsetX"]
+    c["OffsetY"] = -c["OffsetY"]
+    c["Slope_Top"] = c["Slope_Top"] if mirrored else -c["Slope_Top"]
+    c["Slope_Bottom"] = c["Slope_Bottom"] if mirrored else -c["Slope_Bottom"]
+    c["Radius_Top"] = float(c["Radius_Top"])
+    c["Radius_Bottom"] = float(c["Radius_Bottom"])
+    c["Width"] = float(c["Width"])
+    c["Height"] = float(c["Height"])
+    c["OffsetX"] = float(c["OffsetX"])
+    c["OffsetY"] = float(c["OffsetY"])
+    c["Slope_Top"] = float(c["Slope_Top"])
+    c["Slope_Bottom"] = float(c["Slope_Bottom"])
+    return c
+
+
+def lerp_cfg(a, b, t):
+    out = {}
+    for k in ("OffsetX", "OffsetY", "Width", "Height", "Slope_Top", "Slope_Bottom", "Radius_Top", "Radius_Bottom"):
+        out[k] = a[k] * (1.0 - t) + b[k] * t
+    return out
+
+
+def blink_cfg(cfg, t):
+    out = dict(cfg)
+    out["Width"] = (BLINK_WIDTH - cfg["Width"]) * t + cfg["Width"]
+    out["Height"] = (BLINK_HEIGHT - cfg["Height"]) * t + cfg["Height"]
+    out["Slope_Top"] = cfg["Slope_Top"] * (1.0 - t)
+    out["Slope_Bottom"] = cfg["Slope_Bottom"] * (1.0 - t)
+    out["Radius_Top"] = cfg["Radius_Top"] * (1.0 - t)
+    out["Radius_Bottom"] = cfg["Radius_Bottom"] * (1.0 - t)
+    return out
+
+
+def look_cfg(cfg, x, y, is_left):
+    """复刻参考项目 LookAssistant / EyeTransformation（缩放幅度作设备适配）。"""
+    out = dict(cfg)
+    move_x = -25.0 * x
+    move_y = 20.0 * y
+    scale_y = (1.0 + (0.2 * x if is_left else -0.2 * x)) * (1.0 - abs(y) * 0.4)
+    out["OffsetX"] += move_x
+    out["OffsetY"] -= move_y
+    out["Height"] *= scale_y
+    return out
+
+
+def eye_outline(cx, cy, cfg, scale=S):
+    """生成圆角斜眼睑多边形（屏幕像素坐标）。"""
+    ox = cfg["OffsetX"]
+    oy = cfg["OffsetY"]
+    st = cfg["Slope_Top"]
+    sb = cfg["Slope_Bottom"]
+    h = cfg["Height"]
+    w = cfg["Width"]
+    rt = cfg["Radius_Top"]
+    rb = cfg["Radius_Bottom"]
+    dyt = h * st / 2.0
+    dyb = h * sb / 2.0
+    total_h = h + dyt - dyb
+    if rb > 0 and rt > 0 and total_h - 1 < rb + rt:
+        k = (total_h - 1.0) / (rb + rt)
+        rt *= k
+        rb *= k
+    x0 = cx + (ox - w / 2.0) * scale
+    x1 = cx + (ox + w / 2.0) * scale
+    yt0 = cy + (oy - h / 2.0 - dyt) * scale
+    yt1 = cy + (oy - h / 2.0 + dyt) * scale
+    yb0 = cy + (oy + h / 2.0 - dyb) * scale
+    yb1 = cy + (oy + h / 2.0 + dyb) * scale
+    rts = rt * scale
+    rbs = rb * scale
+    pts = []
+
+    def arc(ccx, ccy, r, a0, a1):
+        if r <= 0.01:
+            return
+        for i in range(SEG_CORNER + 1):
+            a = a0 + (a1 - a0) * i / SEG_CORNER
+            pts.append((ccx + r * math.cos(a), ccy + r * math.sin(a)))
+
+    if rts > 0.01:
+        pts.append((x0 + rts, yt0))
+        pts.append((x1 - rts, yt1))
+        arc(x1 - rts, yt1 + rts, rts, -math.pi / 2.0, 0.0)
+        if rbs > 0.01:
+            pts.append((x1, yb1 - rbs))
+        else:
+            pts.append((x1, yb1))
+    else:
+        pts.append((x0, yt0))
+        pts.append((x1, yt1))
+        if rbs > 0.01:
+            pts.append((x1, yb1 - rbs))
+        else:
+            pts.append((x1, yb1))
+    if rbs > 0.01:
+        arc(x1 - rbs, yb1 - rbs, rbs, 0.0, math.pi / 2.0)
+        pts.append((x0 + rbs, yb0))
+        arc(x0 + rbs, yb0 - rbs, rbs, math.pi / 2.0, math.pi)
+        if rts > 0.01:
+            pts.append((x0, yt0 + rts))
+    else:
+        pts.append((x0, yb0))
+        if rts > 0.01:
+            pts.append((x0, yt0 + rts))
+    if rts > 0.01:
+        arc(x0 + rts, yt0 + rts, rts, math.pi, 3.0 * math.pi / 2.0)
+    return pts
+
+
+def circle_poly(cx, cy, r, n=SEG_CIRCLE):
+    return [(cx + r * math.cos(2 * math.pi * i / n), cy + r * math.sin(2 * math.pi * i / n)) for i in range(n)]
+
+
+def scene_shapes(left_cfg, right_cfg, show_pupils=True, look=None):
+    """返回一帧需要绘制的形状列表 [(rgb, points), ...]，按叠放顺序。"""
+    if look is not None:
+        lx, ly = look
+        left_cfg = look_cfg(left_cfg, lx, ly, True)
+        right_cfg = look_cfg(right_cfg, lx, ly, False)
+    shapes = []
+    eyes = []
+    for cx, cfg in ((LEFT_CX, left_cfg), (RIGHT_CX, right_cfg)):
+        pts = eye_outline(cx, EYE_CY, cfg)
+        shapes.append((EYE_RGB, pts))
+        eyes.append((cx, cfg))
+    if show_pupils:
+        for cx, cfg in eyes:
+            if cfg["Height"] < 10.0:
+                continue
+            r = min(cfg["Width"], cfg["Height"]) * 0.17 * S
+            if r < 6.0:
+                continue
+            pcx = cx + cfg["OffsetX"] * S
+            pcy = EYE_CY + cfg["OffsetY"] * S
+            shapes.append((PUPIL_RGB, circle_poly(pcx, pcy, r)))
+            hr = max(2.2, r * 0.28)
+            hx = pcx - r * 0.35
+            hy = pcy - r * 0.35
+            shapes.append((HILITE_RGB, circle_poly(hx, hy, hr, 16)))
+    return shapes
+
+
 def build_swf(frames, fps=12):
-    widths = sorted({w for frame in frames for (_, _, w) in frame})
-    cid_of = {w: i + 1 for i, w in enumerate(widths)}
+    """frames: list[list[(rgb, points)]] -> 平滑矢量 SWF。"""
+    key_to_cid = {}
+    cid_shapes = {}
+    shape_order = []
+    frame_cids = []
+    for shapes in frames:
+        cids = []
+        for rgb, pts in shapes:
+            rounded = tuple((int(round(x * 20)), int(round(y * 20))) for (x, y) in pts)
+            key = (rgb, rounded)
+            cid = key_to_cid.get(key)
+            if cid is None:
+                cid = len(key_to_cid) + 1
+                key_to_cid[key] = cid
+                cid_shapes[cid] = (rgb, pts)
+                shape_order.append(cid)
+            cids.append(cid)
+        frame_cids.append(cids)
+
     body = bytearray()
     body += tag(69, b"\x10\x00\x00\x00")
     body += tag(9, bytes(BG))
-    for w in widths:
-        body += define_rect_shape(cid_of[w], WHITE, w * S, S)
+    for cid in shape_order:
+        rgb, pts = cid_shapes[cid]
+        body += define_polygon_shape(cid, rgb, pts)
 
-    prev_n = 0
-    prev_cells = None
-    for runs in frames:
-        cells = [(OX + x * S, OY + y * S, cid_of[w]) for (x, y, w) in runs]
-        if cells != prev_cells:
-            for d in range(1, prev_n + 1):
-                body += remove_at(d)
-            for idx, (x, y, cid) in enumerate(cells, 1):
-                body += place_at(cid, idx, x, y)
-            prev_n = len(cells)
-            prev_cells = cells
+    prev = []
+    for cids in frame_cids:
+        if cids != prev:
+            for depth in range(1, len(prev) + 1):
+                body += remove_at(depth)
+            for depth, cid in enumerate(cids, 1):
+                body += place_at(cid, depth, 0, 0)
+            prev = cids
         body += show_frame()
     body += tag(0, b"")
 
@@ -204,132 +407,164 @@ def build_swf(frames, fps=12):
     return b"FWS\x08" + struct.pack("<I", total) + rect + tail + bytes(body)
 
 
-# 18 种情绪 → OLED 原始帧（与凯伦像素眼相同的表情命名）
-EXPRESSIONS = {
-    "normal": "EYES_FRONT",
-    "angry": "EYES_GLARE",
-    "glee": "BLINK_UPPER",
-    "happy": "BLINK_UPPER",
-    "sad": "EYES_CRY",
-    "worried": "EYES_DISTRESSED",
-    "focused": "EYES_NARROW",
-    "annoyed": "EYES_TIRED",
-    "surprised": "EYES_WIDE",
-    "skeptic": "CONFUSSED_1",
-    "frustrated": "EYES_DISTRESSED",
-    "unimpressed": "EYES_GLARE",
-    "sleepy": "EYES_NIGHT",
-    "suspicious": "EYES_LEFT",
-    "squint": "EYES_GLASSES",
-    "furious": "EYES_MAD",
-    "scared": "EYES_WIDE",
-    "awe": "EYES_UP",
-}
-DERIVED = {"cry": "EYES_CRY", "loving": "BLINK_UPPER"}
-TOUCH_EXPRESSIONS = {
-    "touch_face_cute": "BLINK_UPPER",
-    "touch_face_angery": "EYES_MAD",
-    "touch_forehead": "EYES_DISTRESSED",
-    "hit_mouth": "EYES_WIDE",
-    "hit_nose": "CONFUSSED_1",
-    "poke_eye_angry": "EYES_MAD",
-}
+def expr_cfgs(expr, look=None, closed_scale=1.0):
+    rname, lname = EXPRESSIONS[expr]
+    left = apply_preset(lname, True)
+    right = apply_preset(rname, False)
+    if closed_scale != 1.0:
+        for c in (left, right):
+            c["Height"] *= closed_scale
+            c["Radius_Top"] *= closed_scale
+            c["Radius_Bottom"] *= closed_scale
+    if look is not None:
+        lx, ly = look
+        left = look_cfg(left, lx, ly, True)
+        right = look_cfg(right, lx, ly, False)
+    return left, right
 
 
-def blink_timeline(frame_name, open_frames=12):
-    base = frame_runs(frame_name)
-    if frame_name in ("BLINK_UPPER", "EYES_SLEEP"):
-        return [base] * max(4, open_frames)
-    frames = [base] * open_frames
-    half = frame_runs("EYES_TIRED")
-    closed = frame_runs("EYES_SLEEP")
-    frames += [half, closed, half, base, base]
+def frame_for(expr, pupils=None, look=None, closed_scale=1.0):
+    left, right = expr_cfgs(expr, look=look, closed_scale=closed_scale)
+    if pupils is None:
+        pupils = min(left["Height"], right["Height"]) >= 10.0
+    return scene_shapes(left, right, show_pupils=pupils)
+
+
+def blink_frames(expr, hold_open=10, look=None):
+    rname, lname = EXPRESSIONS[expr]
+    left0 = apply_preset(lname, True)
+    right0 = apply_preset(rname, False)
+    pupils = min(left0["Height"], right0["Height"]) >= 10.0
+    base = scene_shapes(left0, right0, show_pupils=pupils, look=look)
+    frames = [base] * max(1, hold_open)
+    # 闭眼速度：先快后慢，再恢复；t^2 与参考 EyeBlink 类似
+    for t in (0.12, 0.35, 0.65, 0.9, 1.0, 1.0, 0.8, 0.5, 0.22):
+        left = blink_cfg(left0, t)
+        right = blink_cfg(right0, t)
+        frames.append(scene_shapes(left, right, show_pupils=(pupils and t < 0.45), look=look))
     return frames
 
 
+def hold_frames(expr, count=8, look=None):
+    base = frame_for(expr, look=look)
+    return [base] * count
+
+
 def make_idle_frames():
-    f = frame_runs
-    return (
-        [f("EYES_FRONT")] * 10 +
-        [f("EYES_TIRED"), f("EYES_SLEEP"), f("EYES_SLEEP"), f("EYES_TIRED")] +
-        [f("EYES_FRONT")] * 8 +
-        [f("EYES_RIGHT")] * 3 +
-        [f("EYES_FRONT")] * 6 +
-        [f("EYES_LEFT")] * 3 +
-        [f("EYES_FRONT")] * 7
-    )
+    frames = []
+    frames += hold_frames("normal", 10)
+    frames += blink_frames("normal", hold_open=2)[2:]   # 去掉前两帧重复
+    frames += hold_frames("normal", 6)
+    frames += blink_frames("normal", hold_open=2, look=(-0.22, 0.0))[2:]
+    frames += hold_frames("normal", 5, look=(-0.22, 0.0))
+    frames += hold_frames("normal", 5)
+    frames += blink_frames("normal", hold_open=2, look=(0.22, 0.0))[2:]
+    frames += hold_frames("normal", 5, look=(0.22, 0.0))
+    frames += hold_frames("normal", 7)
+    return frames
 
 
 def make_listening_frames():
-    f = frame_runs
-    return (
-        [f("EYES_FRONT")] * 4 +
-        [f("EYES_RIGHT")] * 3 +
-        [f("EYES_RIGHT_UP")] * 2 +
-        [f("EYES_FRONT")] * 2 +
-        [f("EYES_LEFT")] * 3 +
-        [f("EYES_LEFT_UP")] * 2 +
-        [f("EYES_FRONT")] * 4 +
-        [f("EYES_TIRED"), f("EYES_SLEEP"), f("EYES_SLEEP"), f("EYES_TIRED")] +
-        [f("EYES_FRONT")] * 2
-    )
+    frames = []
+    frames += hold_frames("normal", 4)
+    for lx in (-0.15, -0.3, -0.42, -0.42, -0.42, -0.3, -0.15, 0.0):
+        frames += hold_frames("normal", 1, look=(lx, 0.0))
+    frames += hold_frames("normal", 2)
+    for lx in (0.15, 0.3, 0.42, 0.42, 0.42, 0.3, 0.15, 0.0):
+        frames += hold_frames("normal", 1, look=(lx, 0.0))
+    frames += hold_frames("normal", 2)
+    for ly in (0.18, 0.36, 0.42, 0.42, 0.36, 0.18, 0.0):
+        frames += hold_frames("normal", 1, look=(0.0, ly))
+    frames += hold_frames("normal", 2)
+    for ly in (-0.18, -0.36, -0.28, -0.1, 0.0):
+        frames += hold_frames("normal", 1, look=(0.0, ly))
+    frames += blink_frames("normal", hold_open=2)[2:]
+    frames += hold_frames("normal", 2)
+    return frames
 
 
 def make_sleep_frames():
-    return [frame_runs("EYES_SLEEP")] * 8
+    frames = []
+    # 缓慢呼吸：Sleepy 与稍闭上的形态之间缓动
+    rname, lname = EXPRESSIONS["sleepy"]
+    left0, right0 = expr_cfgs("sleepy")
+    for i in range(24):
+        phase = (math.sin(2.0 * math.pi * i / 24.0) + 1.0) / 2.0  # 0..1..0
+        k = 0.72 + 0.28 * phase
+        left = dict(left0)
+        right = dict(right0)
+        for c in (left, right):
+            c["Height"] *= k
+            c["Radius_Top"] *= k
+            c["Radius_Bottom"] *= k
+        frames.append(scene_shapes(left, right, show_pupils=False))
+    return frames
 
 
 def make_dizzy_frames():
-    f = frame_runs
-    seq = ["EYES_CROSSED", "CONFUSSED_1", "CONFUSSED_2", "EYES_CROSSED"]
-    return [f(seq[i % len(seq)]) for i in range(12)]
+    frames = []
+    base_l = apply_preset("Squint_Alt", True)
+    base_r = apply_preset("Squint", False)
+    swap_l = apply_preset("Squint", True)
+    swap_r = apply_preset("Squint_Alt", False)
+    for i in range(12):
+        k = (math.sin(2.0 * math.pi * i / 12.0) + 1.0) / 2.0
+        left = lerp_cfg(base_l, swap_l, k)
+        right = lerp_cfg(base_r, swap_r, k)
+        frames.append(scene_shapes(left, right, show_pupils=True))
+    return frames
 
 
 def make_confused_frames():
-    f = frame_runs
-    return [f("CONFUSSED_1")] * 6 + [f("CONFUSSED_2")] * 6
+    frames = []
+    frames += hold_frames("skeptic", 8)
+    frames += blink_frames("skeptic", hold_open=1)[2:]
+    frames += hold_frames("skeptic", 4, look=(-0.2, 0.1))
+    frames += hold_frames("skeptic", 6)
+    return frames
 
 
-def make_expr_frames(frame_name, open_frames=10):
-    return blink_timeline(frame_name, open_frames)
+def make_tired_frames():
+    frames = []
+    frames += hold_frames("sleepy", 10)
+    frames += blink_frames("sleepy", hold_open=2)[2:]
+    frames += hold_frames("sleepy", 8)
+    return frames
 
 
-def write_png(path, runs, out_size=256):
-    if not runs:
-        return
-    xs0 = min(r[0] for r in runs)
-    xs1 = max(r[0] + r[2] for r in runs)
-    ys0 = min(r[1] for r in runs)
-    ys1 = max(r[1] + 1 for r in runs)
-    bw, bh = xs1 - xs0, ys1 - ys0
-    pad = 16
-    scale = min((out_size - pad * 2) / bw, (out_size - pad * 2) / bh)
-    ox = (out_size - bw * scale) / 2
-    oy = (out_size - bh * scale) / 2
-    canvas = [[(0, 0, 0, 0) for _ in range(out_size)] for _ in range(out_size)]
-    for (x, y, w) in runs:
-        px0 = int(round(ox + (x - xs0) * scale))
-        px1 = int(round(ox + (x + w - xs0) * scale))
-        py0 = int(round(oy + (y - ys0) * scale))
-        py1 = int(round(oy + (y + 1 - ys0) * scale))
-        for yy in range(max(0, py0), min(out_size, py1)):
-            for xx in range(max(0, px0), min(out_size, px1)):
-                canvas[yy][xx] = (WHITE[0], WHITE[1], WHITE[2], 255)
-    raw = bytearray()
-    for row in canvas:
-        raw.append(0)
-        for (r, g, b, a) in row:
-            raw += bytes((r, g, b, a))
+def make_expr_frames(expr, open_frames=10):
+    return blink_frames(expr, hold_open=open_frames)
 
-    def chunk(t, d):
-        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
 
-    png = b"\x89PNG\r\n\x1a\n"
-    png += chunk(b"IHDR", struct.pack(">IIBBBBB", out_size, out_size, 8, 6, 0, 0, 0))
-    png += chunk(b"IDAT", zlib.compress(bytes(raw), 6))
-    png += chunk(b"IEND", b"")
-    with open(path, "wb") as f:
-        f.write(png)
+# ---------------- 表情 PNG 预览 ----------------
+
+def shapes_to_image(shapes, out_size=256):
+    if not shapes:
+        return None
+    xs = []
+    ys = []
+    for rgb, pts in shapes:
+        xs += [p[0] for p in pts]
+        ys += [p[1] for p in pts]
+    x0, x1, y0, y1 = min(xs), max(xs), min(ys), max(ys)
+    bw, bh = max(1e-6, x1 - x0), max(1e-6, y1 - y0)
+    pad = 14
+    sc = min((out_size - pad * 2) / bw, (out_size - pad * 2) / bh)
+    ox = (out_size - bw * sc) / 2.0
+    oy = (out_size - bh * sc) / 2.0
+    from PIL import Image, ImageDraw
+    ss = 3
+    im = Image.new("RGBA", (out_size * ss, out_size * ss), (0, 0, 0, 0))
+    dr = ImageDraw.Draw(im)
+    for rgb, pts in shapes:
+        p = [((ox + (x - x0) * sc) * ss, (oy + (y - y0) * sc) * ss) for (x, y) in pts]
+        dr.polygon(p, fill=(rgb[0], rgb[1], rgb[2], 255))
+    return im.resize((out_size, out_size), Image.Resampling.LANCZOS)
+
+
+def write_png(path, shapes, out_size=256):
+    im = shapes_to_image(shapes, out_size)
+    im.save(path)
 
 
 def sha256_file(path):
@@ -349,8 +584,10 @@ def main():
     os.makedirs(stickers_dir, exist_ok=True)
 
     all_faces = dict(EXPRESSIONS)
-    all_faces.update(DERIVED)
-    all_faces.update(TOUCH_EXPRESSIONS)
+    for k in DERIVED:
+        all_faces[k] = None
+    for k in TOUCH_EXPRESSIONS:
+        all_faces[k] = None
 
     outputs = {
         "idle.swf": make_idle_frames(),
@@ -361,7 +598,7 @@ def main():
     root_map = {
         "happy.swf": "happy",
         "sad.swf": "sad",
-        "cry.swf": "cry",
+        "cry.swf": "sad",
         "angery.swf": "angry",
         "be_cool.swf": "unimpressed",
         "complacent.swf": "glee",
@@ -388,11 +625,13 @@ def main():
             outputs[fname] = make_dizzy_frames()
         elif ex in TOUCH_EXPRESSIONS:
             outputs[fname] = make_expr_frames(TOUCH_EXPRESSIONS[ex], 8)
+        elif ex in DERIVED:
+            outputs[fname] = make_expr_frames(DERIVED[ex], 10)
         else:
-            outputs[fname] = make_expr_frames(all_faces[ex], 10)
+            outputs[fname] = make_expr_frames(ex, 10)
     cmd_map = {
         "cmd_emotion/happy.swf": "happy",
-        "cmd_emotion/cry.swf": "cry",
+        "cmd_emotion/cry.swf": "sad",
         "cmd_emotion/angry.swf": "angry",
         "cmd_emotion/sad.swf": "sad",
         "cmd_emotion/serious.swf": "focused",
@@ -401,20 +640,20 @@ def main():
         "cmd_emotion/shy.swf": "happy",
     }
     for fname, ex in cmd_map.items():
-        outputs[fname] = make_expr_frames(all_faces[ex], 10)
+        outputs[fname] = make_expr_frames(ex, 10)
     sentiment_map = {
         "hai_pa.swf": "scared", "hai_xiu.swf": "happy", "wei_qu.swf": "worried",
         "ke_lian.swf": "sad", "kai_xin.swf": "happy", "nan_guo.swf": "sad",
         "zhu_fu.swf": "glee", "sheng_qi.swf": "angry", "jing_ya.swf": "surprised",
         "ji_du.swf": "suspicious", "jing_ti.swf": "suspicious", "an_xin.swf": "normal",
-        "fang_song.swf": "squint", "cong_bai.swf": "awe", "si_nian.swf": "loving",
-        "qi_dai.swf": "loving", "mi_mang.swf": "skeptic", "hun_shui.swf": "sleepy",
+        "fang_song.swf": "squint", "cong_bai.swf": "awe", "si_nian.swf": "happy",
+        "qi_dai.swf": "happy", "mi_mang.swf": "skeptic", "hun_shui.swf": "sleepy",
         "de_yi.swf": "glee", "fan_zao.swf": "annoyed",
-        "jiao_lv.swf": "worried", "leng_ku.swf": "unimpressed", "tong_ku.swf": "cry",
+        "jiao_lv.swf": "worried", "leng_ku.swf": "unimpressed", "tong_ku.swf": "sad",
         "yan_su.swf": "focused", "zeng_hen.swf": "furious",
     }
     for fname, ex in sentiment_map.items():
-        outputs["sentiment/" + fname] = make_expr_frames(all_faces[ex], 10)
+        outputs["sentiment/" + fname] = make_expr_frames(ex, 10)
 
     total = 0
     file_entries = []
@@ -435,16 +674,10 @@ def main():
             print(rel, len(data), "frames", len(outputs[rel]))
     print("total files", len(outputs), "bytes", total)
 
-    # 表情预览 PNG：18 种情绪 + OLED 文字帧 HELLO/BYE/What?
-    sticker_names = {}
-    for name, frame_name in EXPRESSIONS.items():
-        sticker_names[name] = frame_runs(frame_name)
-    for name, frame_name in (("hello", "WORD_HELLO"), ("bye", "WORD_BYE"), ("what", "WHAT_WORD")):
-        sticker_names[name] = frame_runs(frame_name)
     sticker_entries = []
-    for name in sorted(sticker_names):
+    for name in sorted(EXPRESSIONS):
         path = os.path.join(stickers_dir, name + ".png")
-        write_png(path, sticker_names[name])
+        write_png(path, frame_for(name))
         sticker_entries.append({
             "path": "stickers/" + name + ".png",
             "size": os.path.getsize(path),
@@ -461,9 +694,9 @@ def main():
     manifest = {
         "id": "eyes-oled",
         "name": "OLED 灵动大眼表情包",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "type": "eyes_style",
-        "description": "参考 OLED-Moving-Eyes-Arduino 128x64 单色大眼素材制作：白底大眼 + 黑色瞳孔，支持上下左右斜视、眨眼、睡眼、困惑、哭泣、生气、瞪眼、眼镜等表情，包含 60 个动画 SWF 与 21 张 PNG 预览；与凯伦像素眼可独立共存、切换。",
+        "description": "参考 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：圆角斜眼睑 + 黑色瞳孔 + 白色高光，800x480 平滑矢量 SWF，无位图放大锯齿；支持眨眼、左右看、睡觉、头晕、触摸/重力感应表情，含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
         "plugin_name": "eyes",
         "plugin_binary": "xwplug-eyes",
         "plugin_size": os.path.getsize(plugin_bin) if os.path.exists(plugin_bin) else 0,
@@ -472,7 +705,7 @@ def main():
         "style_root": "eyes/" + _STYLE_ID,
         "files_list": "files.list",
         "api": "/api/plugin/eyes/apply",
-        "source": "OLED-Moving-Eyes-Arduino (Vin.X.Mod) / OLED_Eyes_ONLY_MEGA_Arduino.ino",
+        "source": "esp32-sh1106-oled-emojis-web (lsa709680-source, MIT) / EyePresets + EyeDrawer",
         "generator": "plugins/eyes-oled/tools/gen_oled.py",
         "files": file_entries,
         "stickers": sticker_entries,
