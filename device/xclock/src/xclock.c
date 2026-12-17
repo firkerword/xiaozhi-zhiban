@@ -1074,6 +1074,279 @@ static int fb_read_pan_page(void)
     return (y >= FB_H) ? 1 : 0;
 }
 
+/* ---------------- 字幕叠加层 ---------------- */
+#define SUB_OVERLAY_PATH "/tmp/sair_subtitle.txt"
+#define SUB_FONT_PATH    "/usr/local/resource/gb2312.ttf"
+#define SUB_BOX_X 20
+#define SUB_BOX_Y 398
+#define SUB_BOX_W 760
+#define SUB_BOX_H 68
+
+static int g_sub_visible = 0;
+static int g_sub_font_state = 0; /* 0未加载 1成功 -1失败 */
+static unsigned char *g_sub_font_data = NULL;
+static stbtt_fontinfo g_sub_font;
+static uint16_t g_sub_bg[2][SUB_BOX_W * SUB_BOX_H];
+static uint64_t g_sub_last_tick_ms = 0;
+static int g_sub_stopped_pid = 0;
+static uint64_t g_sub_stop_ms = 0;
+static char g_sub_last_text[512] = {0};
+
+static inline uint16_t *fb_xy(uint16_t *page, int x, int y)
+{
+    if (!page || x < 0 || x >= LS_W || y < 0 || y >= LS_H) return NULL;
+    return &page[(size_t)x * FB_W + (FB_W - 1 - y)];
+}
+
+static int sub_font_load(void)
+{
+    if (g_sub_font_state > 0) return 1;
+    if (g_sub_font_state < 0) return 0;
+    g_sub_font_state = -1;
+    FILE *fp = fopen(SUB_FONT_PATH, "rb");
+    if (!fp) {
+        log_msg("subtitle font open failed: %s", SUB_FONT_PATH);
+        return 0;
+    }
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    fseek(fp, 0, SEEK_SET);
+    if (sz <= 0 || sz > 8 * 1024 * 1024) {
+        fclose(fp);
+        return 0;
+    }
+    g_sub_font_data = (unsigned char *)malloc((size_t)sz);
+    if (!g_sub_font_data) {
+        fclose(fp);
+        return 0;
+    }
+    if (fread(g_sub_font_data, 1, (size_t)sz, fp) != (size_t)sz) {
+        fclose(fp);
+        free(g_sub_font_data);
+        g_sub_font_data = NULL;
+        return 0;
+    }
+    fclose(fp);
+    int off = stbtt_GetFontOffsetForIndex(g_sub_font_data, 0);
+    if (off < 0 || !stbtt_InitFont(&g_sub_font, g_sub_font_data, off)) {
+        free(g_sub_font_data);
+        g_sub_font_data = NULL;
+        return 0;
+    }
+    g_sub_font_state = 1;
+    log_msg("subtitle font loaded: %s (%ld bytes)", SUB_FONT_PATH, sz);
+    return 1;
+}
+
+static void sub_capture_bg(void)
+{
+    uint8_t *base = (uint8_t *)g_fb;
+    for (int p = 0; p < 2; p++) {
+        uint16_t *page = (uint16_t *)(base + (size_t)p * PAGE_BYTES);
+        for (int y = 0; y < SUB_BOX_H; y++) {
+            for (int x = 0; x < SUB_BOX_W; x++) {
+                uint16_t *src = fb_xy(page, SUB_BOX_X + x, SUB_BOX_Y + y);
+                g_sub_bg[p][y * SUB_BOX_W + x] = src ? *src : 0;
+            }
+        }
+    }
+}
+
+static void sub_restore_bg(void)
+{
+    if (!g_fb) return;
+    uint8_t *base = (uint8_t *)g_fb;
+    for (int p = 0; p < 2; p++) {
+        uint16_t *page = (uint16_t *)(base + (size_t)p * PAGE_BYTES);
+        for (int y = 0; y < SUB_BOX_H; y++) {
+            for (int x = 0; x < SUB_BOX_W; x++) {
+                uint16_t *dst = fb_xy(page, SUB_BOX_X + x, SUB_BOX_Y + y);
+                if (dst) *dst = g_sub_bg[p][y * SUB_BOX_W + x];
+            }
+        }
+    }
+}
+
+static inline uint16_t rgb565_dim(uint16_t v, int num, int den)
+{
+    int r = ((v >> 11) & 31) * num / den;
+    int g = ((v >> 5) & 63) * num / den;
+    int b = (v & 31) * num / den;
+    return (uint16_t)((r << 11) | (g << 5) | b);
+}
+
+static inline uint16_t rgb565_blend(uint16_t d, int tr, int tg, int tb, int a)
+{
+    int dr = ((d >> 11) & 31) * 255 / 31;
+    int dg = ((d >> 5) & 63) * 255 / 63;
+    int db = (d & 31) * 255 / 31;
+    int r = (dr * (255 - a) + tr * a) / 255;
+    int g = (dg * (255 - a) + tg * a) / 255;
+    int b = (db * (255 - a) + tb * a) / 255;
+    return (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+}
+
+static int utf8_decode_one(const unsigned char **pp, uint32_t *out)
+{
+    const unsigned char *p = *pp;
+    unsigned char c = *p;
+    if (!c) return 0;
+    if (c < 0x80) { *out = c; *pp = p + 1; return 1; }
+    if ((c & 0xE0) == 0xC0 && p[1]) { *out = ((uint32_t)(c & 0x1F) << 6) | (p[1] & 0x3F); *pp = p + 2; return 1; }
+    if ((c & 0xF0) == 0xE0 && p[1] && p[2]) { *out = ((uint32_t)(c & 0x0F) << 12) | ((uint32_t)(p[1] & 0x3F) << 6) | (p[2] & 0x3F); *pp = p + 3; return 1; }
+    if ((c & 0xF8) == 0xF0 && p[1] && p[2] && p[3]) { *out = 0xFFFD; *pp = p + 4; return 1; }
+    *out = 0xFFFD; *pp = p + 1; return 1;
+}
+
+static int sub_text_width(const uint32_t *cps, int n, float scale)
+{
+    int w = 0;
+    for (int i = 0; i < n; i++) {
+        int adv = 0, lsb = 0;
+        int gi = stbtt_FindGlyphIndex(&g_sub_font, (int)cps[i]);
+        stbtt_GetGlyphHMetrics(&g_sub_font, gi, &adv, &lsb);
+        w += (int)(adv * scale + 0.5f);
+    }
+    return w;
+}
+
+static void sub_draw_page_text(uint16_t *page, const uint32_t *cps, int n, float scale, int px_size, int text_x, int baseline)
+{
+    int pen_x = text_x;
+    for (int i = 0; i < n; i++) {
+        int cp = (int)cps[i];
+        int gi = stbtt_FindGlyphIndex(&g_sub_font, cp);
+        int adv = 0, lsb = 0;
+        stbtt_GetGlyphHMetrics(&g_sub_font, gi, &adv, &lsb);
+        int gw = 0, gh = 0, xoff = 0, yoff = 0;
+        unsigned char *bmp = stbtt_GetCodepointBitmap(&g_sub_font, 0, scale, cp, &gw, &gh, &xoff, &yoff);
+        if (bmp && gw > 0 && gh > 0) {
+            for (int gy = 0; gy < gh; gy++) {
+                for (int gx = 0; gx < gw; gx++) {
+                    int a = bmp[gy * gw + gx];
+                    if (a <= 8) continue;
+                    uint16_t *dst = fb_xy(page, pen_x + xoff + gx, baseline + yoff + gy);
+                    if (dst) *dst = rgb565_blend(*dst, 248, 251, 255, a);
+                }
+            }
+        }
+        if (bmp) stbtt_FreeBitmap(bmp, NULL);
+        pen_x += (int)(adv * scale + 0.5f);
+        (void)px_size;
+    }
+}
+
+static void sub_resume_launcher(void)
+{
+    if (g_sub_stopped_pid > 0) {
+        kill(g_sub_stopped_pid, SIGCONT);
+        g_sub_stopped_pid = 0;
+    }
+}
+
+static int sub_stop_launcher(void)
+{
+    if (g_sub_stopped_pid > 0) return 0;
+    int pid = find_pid_by_comm("launcher");
+    if (pid <= 0) return -1;
+    int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
+    if (wd >= 0 && wd < 20000) return -1;
+    if (kill(pid, SIGSTOP) != 0) return -1;
+    g_sub_stopped_pid = pid;
+    g_sub_stop_ms = mono_ms();
+    return 0;
+}
+
+static void subtitle_overlay_clear(void)
+{
+    if (g_sub_visible) {
+        sub_restore_bg();
+        g_sub_visible = 0;
+        log_msg("subtitle overlay cleared");
+    }
+    g_sub_last_text[0] = '\0';
+    sub_resume_launcher();
+}
+
+static void subtitle_overlay_tick(int active)
+{
+    if (!active) {
+        if (g_sub_visible) subtitle_overlay_clear();
+        return;
+    }
+    uint64_t now = mono_ms();
+    if (now - g_sub_last_tick_ms < 140) return;
+    g_sub_last_tick_ms = now;
+
+    char text[512];
+    if (read_file_str(SUB_OVERLAY_PATH, text, sizeof(text)) <= 0 || !text[0]) {
+        if (g_sub_visible) subtitle_overlay_clear();
+        return;
+    }
+    if (!g_fb && fb_open() != 0) return;
+    if (!sub_font_load()) return;
+
+    if (!g_sub_visible) {
+        sub_stop_launcher();
+        sub_capture_bg();
+        g_sub_visible = 1;
+    } else if (g_sub_stopped_pid > 0 && now - g_sub_stop_ms > 10000) {
+        /* 防止长时间暂停 launcher 触发其软件看门狗 */
+        subtitle_overlay_clear();
+        return;
+    }
+    /* 字幕文本未变化时无需重复重绘（省 CPU，避免闪烁） */
+    if (strcmp(g_sub_last_text, text) == 0)
+        return;
+    sub_restore_bg();
+
+    /* 暗色半透明字幕底栏 */
+    uint8_t *base = (uint8_t *)g_fb;
+    for (int p = 0; p < 2; p++) {
+        uint16_t *page = (uint16_t *)(base + (size_t)p * PAGE_BYTES);
+        for (int y = 0; y < SUB_BOX_H; y++) {
+            for (int x = 0; x < SUB_BOX_W; x++) {
+                uint16_t *dst = fb_xy(page, SUB_BOX_X + x, SUB_BOX_Y + y);
+                if (dst) *dst = rgb565_dim(*dst, 110, 255);
+            }
+        }
+    }
+
+    uint32_t cps[160];
+    int n = 0;
+    const unsigned char *up = (const unsigned char *)text;
+    uint32_t cp;
+    while (n < (int)(sizeof(cps) / sizeof(cps[0])) && utf8_decode_one(&up, &cp))
+        cps[n++] = cp;
+    while (n > 0 && (cps[n - 1] == '\r' || cps[n - 1] == '\n' || cps[n - 1] == ' '))
+        n--;
+    if (n <= 0) return;
+
+    int px_size = 28;
+    float scale = stbtt_ScaleForPixelHeight(&g_sub_font, (float)px_size);
+    while (px_size > 14 && sub_text_width(cps, n, scale) > SUB_BOX_W - 24) {
+        px_size -= 2;
+        scale = stbtt_ScaleForPixelHeight(&g_sub_font, (float)px_size);
+    }
+    while (n > 1 && sub_text_width(cps, n, scale) > SUB_BOX_W - 24)
+        n--;
+
+    int ascent = 0, descent = 0, lineGap = 0;
+    stbtt_GetFontVMetrics(&g_sub_font, &ascent, &descent, &lineGap);
+    int text_w = sub_text_width(cps, n, scale);
+    int text_x = SUB_BOX_X + (SUB_BOX_W - text_w) / 2;
+    int baseline = SUB_BOX_Y + (SUB_BOX_H - (int)((ascent - descent) * scale)) / 2 + (int)(ascent * scale);
+
+    for (int p = 0; p < 2; p++) {
+        uint16_t *page = (uint16_t *)(base + (size_t)p * PAGE_BYTES);
+        sub_draw_page_text(page, cps, n, scale, px_size, text_x, baseline);
+    }
+    log_msg("subtitle drawn: n=%d w=%d px=%d elapsed=%lums text=%s",
+            n, text_w, px_size, (unsigned long)(mono_ms() - now), text);
+    snprintf(g_sub_last_text, sizeof(g_sub_last_text), "%s", text);
+}
+
+
 
 
 /* 在 800x480 横屏坐标绘制 alpha 蒙版到可见页 (旋转 90° 原生布局) */
@@ -2878,6 +3151,7 @@ static int wait_launcher_stopped(int pid, int timeout_ms)
 
 static int enter_clock(const char *reason)
 {
+    subtitle_overlay_clear();
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     if (fb_open() != 0) return -1;
 
@@ -3106,6 +3380,7 @@ static void wake_from_screen_off(const char *reason)
 
 static void cleanup_on_exit(void)
 {
+    subtitle_overlay_clear();
     if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT) {
         if (g_fb)
             memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
@@ -5560,6 +5835,7 @@ int main(int argc, char **argv)
         if (g_state == ST_NORMAL) {
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) g_voice_end_ms = 0;
+            subtitle_overlay_tick(sair_active);
             if (g_sim_wake) g_sim_wake = 0;
             g_tap_pending = 0;
             g_abs_tap_ready = 0;

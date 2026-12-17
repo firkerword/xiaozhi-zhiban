@@ -218,7 +218,22 @@ static const char *emotion_id_to_cn(int id)
  * evaluation.so 的 0x23A 协议(文本@+4)仅在 evaluation 场景加载时有效, 当前不适用。
  * 经 send_async_msg("launcher") 定向推送。
  */
-/* 字幕直接由 launcher 原生蓝色字幕胶囊通过 0x233 渲染（不冻结动画、不写 framebuffer） */
+/* 供 xclock 在 framebuffer 上叠加显示的真实字幕文本（launcher 待机眼睛/idle_box 场景
+ * 不处理 0x233 字幕，必须由 xclock 自己画，恢复 4.2.2/4.2.3 的可靠兜底） */
+#define SUBTITLE_OVERLAY_PATH "/tmp/sair_subtitle.txt"
+#define SUBTITLE_OVERLAY_TMP  "/tmp/sair_subtitle.tmp"
+static void subtitle_overlay_sync(const char *text)
+{
+    FILE *fp = fopen(SUBTITLE_OVERLAY_TMP, "w");
+    if (!fp)
+        return;
+    if (text && text[0])
+        fwrite(text, 1, strlen(text), fp);
+    fclose(fp);
+    rename(SUBTITLE_OVERLAY_TMP, SUBTITLE_OVERLAY_PATH);
+}
+
+/* 字幕仍推送 launcher 原生 0x233；同时同步给 xclock 叠加层做兜底显示 */
 static void sair_subtitle_push(const char *text)
 {
     char buf[300];
@@ -264,6 +279,7 @@ static void subtitle_show_status(const char *text)
     g_subtitle_hide_ms = 0;
     pthread_mutex_unlock(&g_subtitle_mutex);
     sair_subtitle_push(text);
+    subtitle_overlay_sync("");
 
     PLOG_I("SUB", "状态字幕: %s", text);
 }
@@ -302,7 +318,7 @@ static void subtitle_set(int type, const char *text)
         pthread_mutex_unlock(&g_subtitle_mutex);
         head[bytes] = '\0';
         sair_subtitle_push(head);
-
+        subtitle_overlay_sync(head);
     }
     else if (type == SUBTITLE_TYPE_ASR)
     {
@@ -314,7 +330,7 @@ static void subtitle_set(int type, const char *text)
         g_subtitle_hide_ms = 0;
         pthread_mutex_unlock(&g_subtitle_mutex);
         sair_subtitle_clear();
-    
+        subtitle_overlay_sync("");
     }
 
     PLOG_I("SUB", "字幕更新: type=%d text='%.64s'", type, text ? text : "");
@@ -331,7 +347,7 @@ static void subtitle_clear(void)
     g_subtitle_hide_ms = 0;
     pthread_mutex_unlock(&g_subtitle_mutex);
     sair_subtitle_clear();
-
+    subtitle_overlay_sync("");
 }
 
 /** 打字机立即完成(整句全量上屏), TTS stop/打断兜底时调用 */
@@ -351,7 +367,7 @@ static void subtitle_finish_typing(void)
     if (need_push)
     {
         sair_subtitle_push(full);
-        
+        subtitle_overlay_sync(full);
     }
 }
 
@@ -373,7 +389,7 @@ static void subtitle_interrupt(void)
     g_subtitle_hide_ms = 0;
     pthread_mutex_unlock(&g_subtitle_mutex);
     sair_subtitle_clear();
-
+    subtitle_overlay_sync("");
 }
 
 /**
@@ -412,7 +428,7 @@ static void subtitle_typing_tick(void)
                 g_type_done = 1;
             pthread_mutex_unlock(&g_subtitle_mutex);
             sair_subtitle_push(full);
-            
+            subtitle_overlay_sync(full);
             return; /* 本 tick 已推送, 清屏下轮再看 */
         }
     }
@@ -2185,9 +2201,12 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         subtitle_show_status("小智正在聆听");
         if (protocol_handler_is_connected(&app->proto))
         {
-            /* 不再发送 listen detect 触发云端“我在呢”回复：
-             * 平台原厂唤醒提示音（say_hi_wav）已会回应“我在”，
-             * 再触发云端 TTS 会重复播报并延误用户开口。 */
+            /* 恢复 4.2.2/4.2.3 的唤醒回应：launcher 在待机屏保/idle_box 下收不到
+             * 0x235，平台 say_hi 不会响；由 sair 发 listen detect 让云端回“我在呢” */
+            if (from == kStateConnecting)
+            {
+                protocol_handler_send_wake_detected(&app->proto, "小智小智");
+            }
             if (app->listening_mode == LISTENING_MODE_REALTIME && from == kStateSpeaking)
             {
                 PLOG_I("STATE", "Realtime模式: Speaking→Listening, 跳过重复start_listening");
@@ -2807,6 +2826,8 @@ int main(int argc, char *argv[])
 {
     int ret;
 
+    unlink(SUBTITLE_OVERLAY_PATH);
+    unlink(SUBTITLE_OVERLAY_TMP);
     plog_init(PLOG_PATH);
     plog_set_level(PLOG_LEVEL_INFO);
 
