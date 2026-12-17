@@ -55,6 +55,7 @@
 #define BL_BRIGHTNESS      BL_BASE "brightness"
 #define GOODIX_KEY_HOME    102
 #define GOODIX_KEY_BACK    30
+#define GOODIX_KEY_WAKE    167  /* ?????(KEY_RECORD) */
 #define ENTER_TRIGGER_HOME_LONG    0
 #define ENTER_TRIGGER_HOME_DOUBLE  1
 #define ENTER_TRIGGER_BACK_LONG    2
@@ -798,31 +799,36 @@ static void grab_inputs(int on)
 
 /* Synthesize HOME key via goodix evdev: after leaving clock, first HOME exits system
  * screensaver, second HOME exits launcher idle eyes animation back to desktop menu. */
-static void inject_home_key(int hold_ms)
+static void inject_goodix_key(int code, int hold_ms)
 {
     char path[64];
     if (g_touch_path[0]) snprintf(path, sizeof(path), "%s", g_touch_path);
     else if (probe_event_path("goodix-ts", path, sizeof(path)) != 0) strcpy(path, "/dev/input/event2");
     int fd = open(path, O_WRONLY | O_NONBLOCK);
     if (fd < 0) {
-        log_msg("inject HOME open %s failed: %s", path, strerror(errno));
+        log_msg("inject key %d open %s failed: %s", code, path, strerror(errno));
         return;
     }
     struct input_event ev;
     memset(&ev, 0, sizeof(ev));
-    ev.type = EV_KEY; ev.code = GOODIX_KEY_HOME; ev.value = 1;
+    ev.type = EV_KEY; ev.code = code; ev.value = 1;
     write(fd, &ev, sizeof(ev));
     memset(&ev, 0, sizeof(ev));
     ev.type = EV_SYN; ev.code = SYN_REPORT; ev.value = 0;
     write(fd, &ev, sizeof(ev));
     msleep(hold_ms);
     memset(&ev, 0, sizeof(ev));
-    ev.type = EV_KEY; ev.code = GOODIX_KEY_HOME; ev.value = 0;
+    ev.type = EV_KEY; ev.code = code; ev.value = 0;
     write(fd, &ev, sizeof(ev));
     memset(&ev, 0, sizeof(ev));
     ev.type = EV_SYN; ev.code = SYN_REPORT; ev.value = 0;
     write(fd, &ev, sizeof(ev));
     close(fd);
+}
+
+static void inject_home_key(int hold_ms)
+{
+    inject_goodix_key(GOODIX_KEY_HOME, hold_ms);
 }
 
 static int msg_server_send_cmd(int cmd)
@@ -5692,7 +5698,15 @@ int main(int argc, char **argv)
                 log_msg("clock key=%d -> launcher menu", key_code);
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
+                int fwd_wake = (key_code == GOODIX_KEY_WAKE);
                 leave_clock_to_menu("input");
+                if (fwd_wake) {
+                    /* ?????????????????????? launcher?
+                     * ???????????????/???? */
+                    msleep(80);
+                    log_msg("forward wake key=%d to launcher after clock exit", key_code);
+                    inject_goodix_key(key_code, 40);
+                }
                 load_config();
                 continue;
             }
@@ -5925,6 +5939,15 @@ int main(int argc, char **argv)
                 g_tap_pending = 0;
                 g_abs_tap_armed = 0;
                 g_abs_tap_ready = 0;
+                if (key_code == GOODIX_KEY_WAKE && user_input && !sair_active) {
+                    /* ???????????????????? launcher??????? */
+                    log_msg("screen-off wake key=%d -> launcher wake", key_code);
+                    wake_from_screen_off("wake-key");
+                    load_config();
+                    msleep(80);
+                    inject_goodix_key(key_code, 40);
+                    continue;
+                }
                 if (user_input && !sair_active && g_cfg.enabled && g_sair_idle) {
                     int r = enter_clock("screen-wake");
                     if (r == 0) {
