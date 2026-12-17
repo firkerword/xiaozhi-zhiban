@@ -20,12 +20,10 @@ import zlib
 
 W, H = 800, 480
 SRC_W, SRC_H = 128, 64
-S = 6                               # 128x64 -> 768x384
-OX = (W - SRC_W * S) // 2           # 16
-OY = (H - SRC_H * S) // 2           # 48
-LEFT_CX = OX + 40 * S               # 256
-RIGHT_CX = OX + 88 * S              # 544
-EYE_CY = OY + 32 * S                # 240
+S = 4                               # 眼型缩到原来的约 2/3（常规眼睛约 160px 高）
+LEFT_CX = 245                       # 两眼中心间距 310px，避免靠太近
+RIGHT_CX = 555
+EYE_CY = 210                        # 整体上移，底部约 300px，避开底部对话字幕
 BG = (0, 0, 0)
 EYE_RGB = (236, 250, 255)
 PUPIL_RGB = (0, 0, 0)
@@ -694,7 +692,7 @@ def main():
     manifest = {
         "id": "eyes-oled",
         "name": "OLED 灵动大眼表情包",
-        "version": "2.0.0",
+        "version": "2.0.1",
         "type": "eyes_style",
         "description": "参考 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：圆角斜眼睑 + 黑色瞳孔 + 白色高光，800x480 平滑矢量 SWF，无位图放大锯齿；支持眨眼、左右看、睡觉、头晕、触摸/重力感应表情，含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
         "plugin_name": "eyes",
