@@ -72,8 +72,14 @@ body{min-height:100vh;background:radial-gradient(800px 420px at 10% -10%,rgba(40
 .field input,.field select,.input{background:rgba(6,11,21,.75);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:8px 10px;font-size:13px;outline:none;min-width:0}
 .field input:focus,.field select:focus,.input:focus{border-color:var(--accent)}
 .range{display:flex;align-items:center;gap:10px}
-.range input{flex:1;accent-color:var(--accent)}
-.range output{min-width:40px;text-align:right;font-weight:800;color:var(--txt)}
+.range input,.range input[type=range]{flex:1;min-width:0;width:auto;padding:0;border:0;background:transparent;box-shadow:none;height:22px;accent-color:var(--accent)}
+.range output{min-width:48px;text-align:right;font-weight:800;color:var(--txt)}
+.modal-mask{position:fixed;inset:0;background:rgba(2,6,14,.68);display:flex;align-items:center;justify-content:center;padding:16px;z-index:200}
+.modal-mask[hidden]{display:none}
+.modal{width:100%;max-width:560px;max-height:82vh;overflow:auto;background:#101b2f;border:1px solid var(--line);border-radius:14px;padding:14px;box-shadow:0 18px 50px rgba(0,0,0,.55)}
+.modal-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.modal-head h3{margin:0;font-size:15px;font-weight:800}
+.modal-pre{margin:0;white-space:pre-wrap;word-break:break-word;background:#050911;border:1px solid var(--line2);border-radius:10px;padding:10px 12px;font-size:12px;line-height:1.6;color:#cfdcef;font-family:ui-monospace,Consolas,monospace}
 .table-wrap{overflow-x:auto;border:1px solid var(--line2);border-radius:12px;background:rgba(6,11,21,.35)}
 table{width:100%;border-collapse:collapse;font-size:12.5px;min-width:520px}
 th,td{padding:8px 10px;border-bottom:1px solid rgba(143,166,196,.10);text-align:left;vertical-align:top}
@@ -220,6 +226,12 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   </section>
 
   <div class="foot" id="foot">智伴 1X · xwebd 设备控制台</div>
+</div>
+<div class="modal-mask" id="demoModal" hidden>
+  <div class="modal" role="dialog" aria-modal="true" aria-labelledby="demoModalTitle">
+    <div class="modal-head"><h3 id="demoModalTitle">框架演示测试</h3><button class="btn sm" id="demoModalClose" type="button">关闭</button></div>
+    <pre class="modal-pre" id="demoModalBody"></pre>
+  </div>
 </div>
 <div class="toast" id="toast"></div>
 <script>
@@ -554,8 +566,32 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     });});
     instBox.querySelectorAll('[data-demo-test]').forEach(function(b){ b.addEventListener('click', async function(){
       btnBusy(b, true, '测试中…');
-      try{ var d = await getJson('/api/plugin/demo/ping'); if(!d.ok) throw new Error('返回异常'); toast('框架演示测试通过：' + (d.plugin || 'demo')); btnBusy(b, false, '测试'); }
-      catch(e){ btnBusy(b, false, '测试'); toast('测试失败：' + e.message); }
+      var lines = ['测试时间: ' + new Date().toLocaleString()];
+      var pass = true;
+      try{
+        var t0 = Date.now();
+        var ping = await getJson('/api/plugin/demo/ping');
+        var t1 = Date.now();
+        if(!ping || ping.ok !== true) throw new Error('ping 返回异常');
+        lines.push('GET /api/plugin/demo/ping  (' + (t1 - t0) + ' ms)');
+        lines.push('  返回: ' + JSON.stringify(ping));
+        lines.push('');
+        var echo = await getJson('/api/plugin/demo/echo', jsonOpts('POST', {msg:'hello', source:'test'}));
+        var t2 = Date.now();
+        lines.push('POST /api/plugin/demo/echo  (' + (t2 - t1) + ' ms)');
+        lines.push('  返回: ' + JSON.stringify(echo));
+        lines.push('');
+        lines.push('测试结果: 通过');
+        toast('框架演示测试通过');
+      }catch(e){
+        pass = false;
+        lines.push('');
+        lines.push('测试结果: 失败 - ' + e.message);
+        toast('测试失败：' + e.message);
+      }
+      $('demoModalBody').textContent = lines.join('\n');
+      $('demoModal').hidden = false;
+      btnBusy(b, false, '测试');
     });});
 
     var blSl = $('plgBlSlider'), blOut = $('plgBlOut');
@@ -729,6 +765,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       var st = rs[0], cfg = rs[1], wake = rs[2] || {}, svcs = rs[3] || {};
       var wakeOk = wake.available !== false && wake.main_word !== undefined;
       var vol = (cfg.volume != null && cfg.volume >= 0) ? cfg.volume : 20;
+      var volPct = Math.max(0, Math.min(100, Math.round(Number(vol) * 100 / 40)));
       var ul = cfg.use_limit || {}, sched = ul.sched || {};
       var daysMask = sched.days != null ? sched.days : 127;
       var dayHtml = ['日','一','二','三','四','五','六'].map(function(dn, idx){
@@ -765,7 +802,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
               '<label class="field">MCP 接入点（留空保持）<input id="asstMcp" type="password" value="" placeholder="'+(mcpSet?'已配置，留空保持不变':'未配置，可粘贴新的 MCP 地址')+'" autocomplete="new-password"></label>' +
               '<label class="field">音频预缓存<span class="switch-field"><span>开启语音预缓存</span><input id="asstPrecache" class="switch" type="checkbox"'+(precacheOn?' checked':'')+'></span></label>' +
             '</div>' +
-            '<div class="field" style="margin-top:12px">音量<div class="range"><input id="asstVol" type="range" min="0" max="40" step="2" value="'+esc(vol)+'"><output id="asstVolOut">'+esc(vol)+'</output></div></div>' +
+            '<div class="field" style="margin-top:12px">音量<div class="range"><input id="asstVol" type="range" min="0" max="100" step="1" value="'+esc(volPct)+'"><output id="asstVolOut">'+esc(volPct)+'%</output></div></div>' +
             '<div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnAsstSave" type="button">保存助手设置</button></div>' +
           '</div>' +
         '</div>' +
@@ -790,7 +827,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
           '</div><div class="actions" style="margin-top:12px"><button class="btn sm primary" id="btnWakeSave" type="button">保存唤醒词</button></div>'
           : '<div class="banner warn">设备端未安装 wakecfg 插件，可在「插件」页安装。</div>') +
         '</div>';
-      var vl = $('asstVol'), vo = $('asstVolOut'); if(vl && vo) vl.addEventListener('input', function(){ vo.textContent = vl.value; });
+      var vl = $('asstVol'), vo = $('asstVolOut'); if(vl && vo) vl.addEventListener('input', function(){ vo.textContent = vl.value + '%'; });
       bind('asstReload', function(){ loadAssistant(); });
       bind('btnWake', async function(){ try{ await getJson('/api/assistant/wakeup', jsonOpts('POST', {})); toast('已发送唤醒指令'); }catch(e){ toast('唤醒失败：'+e.message); } });
       bind('btnAbort', async function(){ try{ await getJson('/api/assistant/abort', jsonOpts('POST', {})); toast('已中止当前对话'); }catch(e){ toast('操作失败：'+e.message); } });
@@ -799,7 +836,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         try{
           var payload = {
             listening_mode:$('asstMode').value, aec_mode:$('asstAec').value, log_level:$('asstLog').value,
-            boot_push_disable:$('asstBootPush').checked ? 0 : 1, volume:Number($('asstVol').value),
+            boot_push_disable:$('asstBootPush').checked ? 0 : 1, volume:Math.round(Number($('asstVol').value) * 40 / 100),
             listen_timeout:Number($('asstListen').value)*1000, session_timeout:Number($('asstSession').value)*1000,
             wakeup_cooldown:Number($('asstCooldown').value)*1000, ws_ping_interval:Number($('asstPing').value)*1000,
             screen_off_idle_sec:Number($('asstScreenOff').value), dns_cache_ttl_min:Number($('asstDns').value),
@@ -998,6 +1035,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   }
 
   /* ---------- init ---------- */
+  $('demoModalClose').onclick = function(){ $('demoModal').hidden = true; };
+  $('demoModal').addEventListener('click', function(e){ if(e.target === this) this.hidden = true; });
   $('linkClock').href = CLOCK + '/';
   $('linkWx').href = WX + '/';
   $('btnRefresh').onclick = function(){ setTab(state.tab); toast('已刷新'); };
