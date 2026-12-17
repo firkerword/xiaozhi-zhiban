@@ -547,6 +547,13 @@ def main():
                 UPGRADE + "/clock/xclock", 755, args.dry_run)
     upload_file(transport, ROOT / "device" / "xclock" / "xclock_supervisor.sh",
                 UPGRADE + "/clock/xclock_supervisor.sh", 755, args.dry_run)
+    # 4b. local wechat bridge (keeps original wechat.so UI, replaces dead vendor cloud)
+    wxh = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle"
+    if wxh.exists():
+        upload_file(transport, wxh, UPGRADE + "/mqtt_handle", 755, args.dry_run)
+        wxi = ROOT / "device" / "wxbridge" / "index.html"
+        if wxi.exists():
+            upload_file(transport, wxi, UPGRADE + "/wxbridge/index.html", 644, args.dry_run)
     conf_remote = UPGRADE + "/clock/xclock.conf"
     conf_local = ROOT / "device" / "xclock" / "xclock.conf"
     if args.dry_run:

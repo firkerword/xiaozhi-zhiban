@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>微聊 · 本地</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+         background: #f2f4f8; color: #1d2330; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: 12px 16px; background: #2b4593; color: #fff; font-size: 17px; font-weight: 600;
+           display: flex; justify-content: space-between; align-items: center; }
+  header small { font-weight: 400; opacity: .8; font-size: 12px; }
+  #list { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 10px; }
+  .msg { max-width: 82%; padding: 9px 12px; border-radius: 14px; font-size: 15px; line-height: 1.45;
+         word-break: break-word; white-space: pre-wrap; }
+  .in { align-self: flex-start; background: #fff; border: 1px solid #e2e6ef; }
+  .out { align-self: flex-end; background: #ffd35a; color: #2b2200; }
+  .meta { font-size: 11px; opacity: .65; margin-top: 4px; }
+  .voice a { color: inherit; font-weight: 600; text-decoration: none; }
+  .failed { border: 1px solid #e35b5b; }
+  .failed .meta { color: #b22; opacity: 1; }
+  footer { padding: 10px 12px; background: #fff; border-top: 1px solid #e2e6ef; display: flex; flex-wrap: wrap; gap: 8px; }
+  #text { flex: 1; min-width: 180px; padding: 10px 12px; border: 1px solid #cfd5e3; border-radius: 10px; font-size: 16px; outline: none; }
+  button { padding: 10px 16px; border: 0; border-radius: 10px; background: #2b4593; color: #fff; font-size: 15px; cursor: pointer; }
+  button:disabled { opacity: .5; }
+  .file-row { width: 100%; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #667; }
+  .file-row input { flex: 1; font-size: 12px; }
+  #hint { width: 100%; font-size: 12px; color: #778; }
+</style>
+</head>
+<body>
+<header><span>微聊 · 本地家庭</span><small>设备原版界面同步</small></header>
+<div id="list"></div>
+<footer>
+  <input id="text" placeholder="输入文字消息…" maxlength="300" autocomplete="off">
+  <button id="send">发送</button>
+  <div class="file-row">
+    语音(AMR)：<input id="voice" type="file" accept=".amr,audio/amr">
+    <button id="sendVoice">发送语音</button>
+  </div>
+  <div id="hint">文字会直接显示在设备原版「微聊」界面；设备按住说话录制的语音也会出现在这里。</div>
+</footer>
+<script>
+const listEl = document.getElementById('list');
+const textEl = document.getElementById('text');
+let lastSig = '';
+function fmtTs(ts) {
+  if (!ts || ts.length < 12) return '';
+  return ts.slice(4,6)+'-'+ts.slice(6,8)+' '+ts.slice(8,10)+':'+ts.slice(10,12)+':'+ts.slice(12,14);
+}
+function addLine(div, cls, text) {
+  const el = document.createElement('div');
+  el.className = 'meta ' + (cls || '');
+  el.textContent = text;
+  div.appendChild(el);
+}
+async function refresh() {
+  try {
+    const r = await fetch('/api/messages', {cache:'no-store'});
+    const j = await r.json();
+    if (!j.ok) return;
+    const sig = JSON.stringify(j.items.map(x => [x.type,x.dir,x.name,x.size||0,x.text||'']));
+    if (sig === lastSig) return;
+    lastSig = sig;
+    const nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 80;
+    listEl.innerHTML = '';
+    for (const it of j.items) {
+      const d = document.createElement('div');
+      d.className = 'msg ' + (it.dir === 'out' ? 'out' : 'in');
+      if (it.failed) d.classList.add('failed');
+      if (it.type === 'text') {
+        d.textContent = it.text || '';
+        addLine(d, '', (it.dir === 'in' ? '家人' : '我') + ' · ' + fmtTs(it.ts) + (it.failed ? ' · 未发送' : ''));
+      } else if (it.type === 'voice') {
+        const v = document.createElement('div');
+        v.className = 'voice';
+        const a = document.createElement('a');
+        a.href = '/files/' + (it.dir === 'out' || it.failed ? 'voice' : 'voice') + '/' + encodeURIComponent(it.name);
+        a.textContent = '▶ 语音消息';
+        a.target = '_blank';
+        v.appendChild(a);
+        d.appendChild(v);
+        addLine(d, '', (it.dir === 'in' ? '家人' : '我') + ' · ' + fmtTs(it.ts) + ' · ' + Math.round((it.size||0)/1024) + 'KB' + (it.failed ? ' · 未发送' : ''));
+        const au = document.createElement('audio');
+        au.controls = true; au.preload = 'none';
+        au.src = a.href; au.style.width = '100%'; au.style.marginTop = '6px';
+        d.appendChild(au);
+      } else {
+        d.textContent = '[' + it.type + '] ' + it.name;
+        addLine(d, '', fmtTs(it.ts));
+      }
+      listEl.appendChild(d);
+    }
+    if (nearBottom) listEl.scrollTop = listEl.scrollHeight;
+  } catch (e) {}
+}
+async function sendText() {
+  const t = textEl.value.trim();
+  if (!t) return;
+  textEl.disabled = true;
+  try {
+    const r = await fetch('/api/send_text', {method:'POST', headers:{'Content-Type':'text/plain; charset=utf-8'}, body:t});
+    const j = await r.json();
+    if (!j.ok) { alert('发送失败: ' + (j.error || r.status)); return; }
+    textEl.value = '';
+    lastSig = '';
+    await refresh();
+  } catch (e) { alert('发送失败: ' + e); }
+  finally { textEl.disabled = false; textEl.focus(); }
+}
+async function sendVoice() {
+  const f = document.getElementById('voice').files[0];
+  if (!f) { alert('请先选择 AMR 语音文件'); return; }
+  const buf = await f.arrayBuffer();
+  const r = await fetch('/api/send_voice', {method:'POST', headers:{'Content-Type':'audio/amr'}, body:buf});
+  const j = await r.json();
+  if (!j.ok) { alert('发送失败: ' + (j.error || r.status)); return; }
+  document.getElementById('voice').value = '';
+  lastSig = '';
+  await refresh();
+}
+document.getElementById('send').onclick = sendText;
+textEl.addEventListener('keydown', e => { if (e.key === 'Enter') sendText(); });
+document.getElementById('sendVoice').onclick = sendVoice;
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>
