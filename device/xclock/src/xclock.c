@@ -3091,7 +3091,7 @@ static void render_settings_page(void)
     ui_fill_rect(46, 39, 8, 2, c_accent);
 
     ui_draw_text(76, 16, "时钟设置", 28, c_txt);
-    ui_draw_text(76, 51, "点击 +/- 调整 · 点其他区域默认加 / 切换 · BACK 保存返回", 15, c_dim);
+    ui_draw_text(76, 51, "点击 - / + 调整 · 开关行点击切换 · BACK 保存返回", 15, c_dim);
 
     ui_round_panel(636, 22, 136, 36, 12, RGB565(20, 42, 68), c_line);
     ui_draw_text_centered(704, 31, "待机时钟", 16, c_accent);
@@ -3248,7 +3248,7 @@ static void settings_handle_tap(int x, int y)
         return;
     }
 
-    /* 7 行设置项：行内任意区域都可点击 */
+    /* 7 行设置项：点击行可选中，数值行只有明确点击 - / + 按钮才调整，其他区域不修改数值 */
     if (y < SET_ROW_Y0 || y >= SET_ROW_Y0 + SET_ROW_STEP * 7) return;
     if (x < 8 || x >= LS_W - 8) return;
     int row = (y - SET_ROW_Y0) / SET_ROW_STEP;
@@ -3259,12 +3259,14 @@ static void settings_handle_tap(int x, int y)
         /* 开关项：点击行内任何位置都切换 */
         settings_adjust(row, 1);
     } else {
-        /* 仅点击明确的减号按钮才减小，其余区域（含加号、数值、标签）默认加 */
-        int dir = 1;
         int ry = SET_ROW_Y0 + row * SET_ROW_STEP;
-        if (ui_pt_in(x, y, 530, ry + 4, 48, 32))
-            dir = -1;
-        settings_adjust(row, dir);
+        /* 减号按钮区域（含少量边缘容差） */
+        if (ui_pt_in(x, y, 528, ry + 2, 54, 36))
+            settings_adjust(row, -1);
+        /* 加号按钮区域（含少量边缘容差） */
+        else if (ui_pt_in(x, y, 586, ry + 2, 56, 36))
+            settings_adjust(row, 1);
+        /* 其他区域仅选中该行，不改变数值 */
     }
     render_settings_ui();
 }
