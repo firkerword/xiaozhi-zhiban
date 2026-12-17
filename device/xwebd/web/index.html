@@ -149,10 +149,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       <ul class="diag" id="batteryInfo"><li><span>加载电池详情…</span></li></ul>
     </div>
     <div class="card">
-      <div class="card-head"><h2>首次连接配置</h2><span class="hint" id="connectHint">小智助手连接信息</span></div>
-      <ul class="diag" id="connectInfo" style="grid-template-columns:1fr"><li><span>加载连接信息…</span></li></ul>
-    </div>
-    <div class="card">
       <div class="card-head"><h2>快捷入口</h2><span class="hint">不依赖 Home Assistant，手机/电脑同一局域网可直接使用</span></div>
       <div class="actions">
         <a class="btn sm" id="linkClock" href="#" target="_blank" rel="noopener">时钟风格中心 :8090</a>
@@ -292,10 +288,9 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     try{
       var rs = await Promise.all([
         getJson('/api/system'), getJson('/api/version'),
-        getJson('/api/plugin/battery/status').catch(function(){ return null; }),
-        getJson('/api/assistant/status').catch(function(){ return {}; })
+        getJson('/api/plugin/battery/status').catch(function(){ return null; })
       ]);
-      var sys = rs[0], ver = rs[1], bt = rs[2] || {}, asst = rs[3] || {};
+      var sys = rs[0], ver = rs[1], bt = rs[2] || {};
       $('dot').classList.add('on');
       $('sub').textContent = '设备在线 · ' + (sys.wifi_ip || HOST) + ' · xwebd v' + (ver.version || '--');
       var battPct = bt.capacity != null ? bt.capacity : sys.battery_cap;
@@ -338,33 +333,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       $('batteryInfo').innerHTML = bItems.map(function(x){
         return '<li><span>'+esc(x[0])+'</span><b>'+esc(x[1])+'</b></li>';
       }).join('');
-      var actCode = asst.activation_code || '';
-      var actOn = !!asst.activated;
-      var wsUrl = asst.ws_url || '';
-      var cItems = [];
-      cItems.push(['WiFi 地址', esc(sys.wifi_ip || HOST)]);
-      cItems.push(['小智助手', esc(asst.installed !== false ? (asst.running ? ('运行中 ' + (asst.version || '')) : (asst.installed ? '已安装未运行' : '未安装')) : '未安装')]);
-      cItems.push(['激活状态', esc(actOn ? '已激活' : (asst.running ? '待激活' : '未运行'))]);
-      if(actCode) cItems.push(['小智激活码', '<span id="statusActCode">' + esc(actCode) + '</span> <button class="btn sm" id="btnStatusCopyAct" type="button" style="margin-left:6px">复制</button>']);
-      else cItems.push(['小智激活码', esc(actOn ? '已激活' : '未获取（可在助手页点击「获取激活码」）')]);
-      if(wsUrl) cItems.push(['官方会话服务', esc(wsUrl)]);
-      cItems.push(['设备控制台', esc('http://' + HOST + ':8080/')]);
-      $('connectInfo').innerHTML = cItems.map(function(x){
-        return '<li><span>'+esc(x[0])+'</span><b>'+x[1]+'</b></li>';
-      }).join('');
-      var capBtn = $('btnStatusCopyAct');
-      if(capBtn) capBtn.addEventListener('click', function(){
-        var txt = (($('statusActCode') || {}).textContent || '').trim();
-        if(!txt){ toast('暂无激活码可复制'); return; }
-        try{
-          if(navigator.clipboard && navigator.clipboard.writeText){ navigator.clipboard.writeText(txt); toast('激活码已复制'); return; }
-        }catch(e){}
-        var ta = document.createElement('textarea'); ta.value = txt; ta.style.position = 'fixed'; ta.style.opacity = '0';
-        document.body.appendChild(ta); ta.select();
-        try{ document.execCommand('copy'); toast('激活码已复制'); }catch(e){ toast('复制失败'); }
-        document.body.removeChild(ta);
-      });
-      $('connectHint').textContent = actOn ? '已激活 · 连接信息' : (actCode ? '首次配置：请在小智平台绑定下方激活码' : '小智助手连接信息');
       $('foot').textContent = '智伴 1X · xwebd v' + (ver.version || '--') + ' · ' + (sys.model || '');
     }catch(e){
       $('dot').classList.remove('on');
