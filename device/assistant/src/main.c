@@ -2557,6 +2557,16 @@ static void process_pending_wakeup(app_context_t *app)
  *        在Speaking/Listening/Connecting状态下终止当前会话
  * @param app 应用上下文指针
  */
+static void mark_manual_key_exit(void)
+{
+    FILE *fp = fopen("/tmp/sair_manual_exit", "w");
+    if (fp)
+    {
+        fprintf(fp, "%llu\n", (unsigned long long)get_time_ms());
+        fclose(fp);
+    }
+}
+
 static void process_pending_key(app_context_t *app, volatile sig_atomic_t *flag,
                                 const char *key_name, const char *abort_reason)
 {
@@ -2577,10 +2587,12 @@ static void process_pending_key(app_context_t *app, volatile sig_atomic_t *flag,
             protocol_handler_send_abort(&app->proto, abort_reason);
             protocol_handler_clear_send_queue(&app->proto);
         }
+        mark_manual_key_exit();
         state_machine_transition(&app->sm, kStateCleaning);
         break;
     case kStateConnecting:
     case kStateListening:
+        mark_manual_key_exit();
         state_machine_transition(&app->sm, kStateCleaning);
         break;
     default:

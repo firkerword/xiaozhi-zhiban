@@ -5475,6 +5475,7 @@ int main(int argc, char **argv)
     g_last_activity_ms = mono_ms();
     g_state = ST_NORMAL;
     g_sair_idle = 0;
+    unlink("/tmp/sair_manual_exit");
 
     /* 若启动时已有旧锁存(不应该), 做一次清理提示 */
     while (!g_stop) {
@@ -5511,10 +5512,17 @@ int main(int argc, char **argv)
             int idle = 0;
             if (read_sair_state(&idle)) {
                 int active = !idle;
-                if (g_prev_sair_active && !active)
-                    g_voice_end_ms = now;      /* 语音会话结束, 稍后自动回时钟 */
-                else if (active)
+                if (g_prev_sair_active && !active) {
+                    if (access("/tmp/sair_manual_exit", F_OK) == 0) {
+                        unlink("/tmp/sair_manual_exit");
+                        g_voice_end_ms = 0; /* manual HOME/BACK exit: keep desktop, do not jump to clock */
+                        log_msg("manual key exit: stay on launcher desktop");
+                    } else {
+                        g_voice_end_ms = now;
+                    }
+                } else if (active) {
                     g_voice_end_ms = 0;
+                }
                 g_prev_sair_active = active;
                 g_sair_idle = idle;
             } else {
