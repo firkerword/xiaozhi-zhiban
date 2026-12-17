@@ -280,6 +280,8 @@ static int g_render_second = -1;
 static int g_render_date = -1;
 static int g_render_style = -1;
 static int g_clock_front = -1; /* 时钟双缓冲当前可见页(0/1), -1=未使用翻页 */
+static uint64_t g_cat_phase_ms = 0;   /* 像素点阵底部小猫动画相位 0..9999ms */
+static uint64_t g_cat_last_ms = 0;
 
 static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
@@ -1957,6 +1959,67 @@ static void draw_status_battery_pixel(const clock_theme_t *th, int left_x, int t
     }
 }
 
+/* 像素小猫在底部横线上奔跑：10 秒跑完一轮后从左侧重新开始 */
+static void draw_pixel_cat_scene(const clock_theme_t *th, uint64_t phase_ms)
+{
+    const int cell = 3;
+    const int line_y = 438;
+    /* 细横线（纯色像素线） */
+    draw_pixel_block(60, line_y, 680, 3, RGB565(76, 94, 118));
+
+    int phase = (int)(phase_ms % 10000ull);
+    const int x_left = 64;
+    const int x_right = 736 - 16 * cell;
+    int x = x_left + (int)((long long)phase * (x_right - x_left) / 10000);
+    int y = line_y - 11 * cell;
+    int frame = (phase / 100) & 3;
+    uint16_t col = th->col_time;
+
+    /* 身体：圆角像素块 */
+    for (int c = 3; c < 9; c++) draw_pixel_block(x + c * cell, y + 4 * cell, cell, cell, col);
+    for (int r = 5; r <= 6; r++)
+        for (int c = 2; c < 10; c++) draw_pixel_block(x + c * cell, y + r * cell, cell, cell, col);
+    for (int c = 3; c < 9; c++) draw_pixel_block(x + c * cell, y + 7 * cell, cell, cell, col);
+
+    /* 头部（朝右）与两只耳朵 */
+    draw_pixel_block(x + 10 * cell, y + 1 * cell, cell, cell, col);
+    draw_pixel_block(x + 14 * cell, y + 1 * cell, cell, cell, col);
+    for (int c = 9; c <= 11; c++) draw_pixel_block(x + c * cell, y + 2 * cell, cell, cell, col);
+    for (int c = 13; c <= 15; c++) draw_pixel_block(x + c * cell, y + 2 * cell, cell, cell, col);
+    for (int c = 9; c <= 15; c++) {
+        if (c != 13) draw_pixel_block(x + c * cell, y + 4 * cell, cell, cell, col); /* 右眼留黑 */
+        draw_pixel_block(x + c * cell, y + 3 * cell, cell, cell, col);
+        draw_pixel_block(x + c * cell, y + 5 * cell, cell, cell, col);
+    }
+    for (int c = 10; c <= 15; c++) draw_pixel_block(x + c * cell, y + 6 * cell, cell, cell, col);
+    for (int c = 11; c <= 14; c++) draw_pixel_block(x + c * cell, y + 7 * cell, cell, cell, col);
+
+    /* 尾巴：4 帧轻微摆动 */
+    static const signed char tail[4][5][2] = {
+        { {1,5}, {0,4}, {0,3}, {0,2}, {1,1} },
+        { {1,5}, {0,4}, {0,3}, {1,2}, {2,1} },
+        { {1,5}, {1,4}, {1,3}, {1,2}, {2,1} },
+        { {1,5}, {0,4}, {0,3}, {0,2}, {0,1} },
+    };
+    for (int i = 0; i < 5; i++) {
+        int tx = tail[frame][i][0], ty = tail[frame][i][1];
+        draw_pixel_block(x + tx * cell, y + ty * cell, cell, cell, col);
+    }
+
+    /* 四条腿交替奔跑 */
+    static const signed char legs[4][4] = {
+        {2, 5, 9, 11},
+        {4, 6, 8, 10},
+        {4, 7, 9, 11},
+        {3, 5, 8, 10},
+    };
+    for (int i = 0; i < 4; i++) {
+        int lx = legs[frame][i];
+        for (int r = 8; r <= 10; r++)
+            draw_pixel_block(x + lx * cell, y + r * cell, cell, cell, col);
+    }
+}
+
 static int draw_pixel_string(const char *s, int left_x, int top_y, int cell,
                              uint16_t col, int with_unlit)
 {
@@ -2605,6 +2668,9 @@ static void render_clock_page(void)
 
     }
 
+    if (style == STYLE_PIXEL)
+        draw_pixel_cat_scene(th, g_cat_phase_ms);
+
     /* --- 状态图标：按风格独立排版 --- */
     switch (style) {
     case STYLE_GRADIENT: /* 参考图1：WiFi 左上, 电量+电池右上 */
@@ -2785,14 +2851,16 @@ static int enter_clock(const char *reason)
     /* 确保背光亮起（即使之前被其它进程关闭也接管点亮） */
     g_clock_front = fb_read_pan_page();
     if (g_clock_front < 0) g_clock_front = 0;
+    g_clock_start_ms = mono_ms();
+    g_cat_phase_ms = 0;
+    g_cat_last_ms = g_clock_start_ms;
+    g_last_render_check_ms = g_clock_start_ms;
     render_clock_into_fb();
     write_sysfs_int(BL_BRIGHTNESS, eff_bright);
     write_sysfs_int(BL_POWER, 0);
     set_key_backlight(1);
     g_clock_input_guard_ms = mono_ms() + (from_screen_off ? 500 : 250);
     g_state = ST_CLOCK;
-    g_clock_start_ms = mono_ms();
-    g_last_render_check_ms = g_clock_start_ms;
     log_msg("enter CLOCK (%s): launcher pid=%d wd_remain=%lldms bright=%d low_power=%d pct=%d clock_sec=%d",
             reason ? reason : "?", pid, (long long)wd, eff_bright, low_power, pct_now, eff_sec);
     return 0;
@@ -3068,9 +3136,11 @@ static int config_update_fields(int has_enabled, int enabled,
     load_config();
     if (g_state == ST_CLOCK) {
         uint64_t t = mono_ms();
-        if (has_style) render_clock_into_fb();
-        g_last_render_check_ms = t;
         g_clock_start_ms = t;
+        g_last_render_check_ms = t;
+        g_cat_phase_ms = 0;
+        g_cat_last_ms = t;
+        if (has_style) render_clock_into_fb();
     }
     return 0;
 }
@@ -3425,6 +3495,8 @@ static void settings_finish(int save)
     uint64_t t = mono_ms();
     g_clock_start_ms = t;
     g_last_render_check_ms = t;
+    g_cat_phase_ms = 0;
+    g_cat_last_ms = t;
     render_clock_into_fb();
 }
 
@@ -5472,9 +5544,11 @@ int main(int argc, char **argv)
             if (g_web_show_request) {
                 g_web_show_request = 0;
                 uint64_t t = mono_ms();
-                render_clock_into_fb();
-                g_last_render_check_ms = t;
                 g_clock_start_ms = t;
+                g_last_render_check_ms = t;
+                g_cat_phase_ms = 0;
+                g_cat_last_ms = t;
+                render_clock_into_fb();
                 log_msg("web preview: re-render clock");
                 continue;
             }
@@ -5513,6 +5587,15 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
+            {
+                int pixel_cat = ((int)g_cfg.style == STYLE_PIXEL);
+                uint64_t cat_phase = (now >= g_clock_start_ms) ? ((now - g_clock_start_ms) % 10000ull) : 0;
+                if (pixel_cat && (now - g_cat_last_ms >= 60 || cat_phase < g_cat_phase_ms)) {
+                    g_cat_last_ms = now;
+                    g_cat_phase_ms = cat_phase;
+                    render_clock_into_fb();
+                }
+            }
             if (now - g_last_render_check_ms >= 500) {
                 g_last_render_check_ms = now;
                 time_t t = time(NULL);
@@ -5529,6 +5612,7 @@ int main(int argc, char **argv)
                 if (minute != g_render_minute || secChanged || dateKey != g_render_date ||
                     pct != g_render_pct || wifi != g_render_wifi || charging != g_render_charging ||
                     (int)g_cfg.style != g_render_style) {
+                    g_cat_phase_ms = (now >= g_clock_start_ms) ? ((now - g_clock_start_ms) % 10000ull) : 0;
                     render_clock_into_fb();
                 }
                 /* 看门狗兜底: 余量不足时提前进入息屏, 恢复 launcher */
@@ -5543,7 +5627,7 @@ int main(int argc, char **argv)
                 leave_clock(1, 1, "timeout");
                 continue;
             }
-            wait_for_events(100);
+            wait_for_events(((int)g_cfg.style == STYLE_PIXEL) ? 40 : 100);
         } else if (g_state == ST_MESSAGE) {
             if (g_tap_pending) {
                 g_tap_pending = 0;
