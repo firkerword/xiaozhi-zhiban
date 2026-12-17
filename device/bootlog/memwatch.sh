@@ -1,7 +1,8 @@
 #!/bin/sh
-# memwatch.sh - lightweight memory / launcher monitor for 57MB RAM device.
-# Logs a concise heartbeat every 5 minutes and immediately logs anomalies:
-# multiple launcher instances, no launcher, or MemFree below 2500kB.
+# memwatch.sh - lightweight memory / launcher / mqtt_handle monitor for 57MB RAM device.
+# - Heartbeat every 5 minutes, immediate anomaly logs every 10-15s.
+# - OOM score tuning: protects critical processes, marks optional media players sacrificial.
+# - Drops clean page cache when MemFree is very low (no flash writes).
 LOG=/var/upgrade/memwatch.log
 PIDF=/tmp/memwatch.pid
 MAXSZ=32768
@@ -29,24 +30,56 @@ launcher_pids() { pidof launcher 2>/dev/null; }
 rss_summary() {
     awk '/^Name:[ \t]/{n=$2} /^VmRSS:/{r[n]+=$2} END{printf "launcher=%dk sair=%dk xclock=%dk msg=%dk audio=%dk", r["launcher"], r["sair_main"], r["xclock"], r["msg_server"], r["audio_service"]}' /proc/[0-9]*/status 2>/dev/null
 }
+tune_oom() {
+    for name in manager launcher sair_main xclock msg_server mqtt_handle mqtt_handle.bin; do
+        for p in $(pidof "$name" 2>/dev/null); do
+            cur=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
+            if [ "$cur" != "-300" ]; then
+                echo -300 > "/proc/$p/oom_score_adj" 2>/dev/null
+            fi
+        done
+    done
+    for name in smart_player music_player olmedia_service; do
+        for p in $(pidof "$name" 2>/dev/null); do
+            cur=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
+            if [ "$cur" != "500" ]; then
+                echo 500 > "/proc/$p/oom_score_adj" 2>/dev/null
+            fi
+        done
+    done
+}
 
 now=$(date +%s)
 free=$(memfree); cache=$(cached)
 lp=$(launcher_pids); set -- $lp; n=$#
 detail=$(rss_summary)
+tune_oom
 log_line "memwatch start free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} $detail"
 last_alert=0
 last_beat=$now
+last_reclaim=0
 
 while true; do
     now=$(date +%s)
+    tune_oom
     free=$(memfree); cache=$(cached)
     lp=$(launcher_pids); set -- $lp; n=$#
+    wx=$(pidof mqtt_handle 2>/dev/null)
+    if [ -n "$free" ] && [ "$free" -lt 1800 ] && [ -n "$cache" ] && [ "$cache" -gt 4000 ] \
+       && [ $((now - last_reclaim)) -ge 60 ]; then
+        last_reclaim=$now
+        echo 1 > /proc/sys/vm/drop_caches 2>/dev/null
+        free2=$(memfree)
+        log_line "RECLAIM drop_caches free_before=${free}kB free_after=${free2}kB cached_before=${cache}kB"
+        free=$free2
+    fi
     alert=""
     if [ "$n" -gt 1 ]; then
         alert="MULTI_LAUNCHER"
     elif [ "$n" -eq 0 ]; then
         alert="NO_LAUNCHER"
+    elif [ -z "$wx" ]; then
+        alert="NO_WXBRIDGE"
     elif [ -n "$free" ] && [ "$free" -lt 2500 ]; then
         alert="LOW_MEM"
     fi
@@ -54,12 +87,12 @@ while true; do
         if [ $((now - last_alert)) -ge 10 ]; then
             last_alert=$now
             detail=$(rss_summary)
-            log_line "ALERT $alert free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} $detail"
+            log_line "ALERT $alert free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
         fi
     elif [ $((now - last_beat)) -ge 300 ]; then
         last_beat=$now
         detail=$(rss_summary)
-        log_line "ok free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} $detail"
+        log_line "ok free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
     sleep 15
 done
