@@ -20,7 +20,7 @@
 - **自动回滚保护**：新增菜单插件首次启动需实际点击确认，未确认或异常时下次启动自动回滚。
 - **小智控制台（独立仓库）**：Home Assistant 加载项，提供待机时钟、设备 Panel、家庭留言桥接、MQTT 发现和 MCP 服务。
 - **云端插件仓库 `plugins/`**：插件索引和预编译文件放在主仓库 `plugins/`，设备无需 HA 即可安装；已提供 `wakecfg` 唤醒词设置插件，设备网页 `http://<设备IP>:8090/` 内置「唤醒词设置」入口，修改后重启设备生效。
-- **眼睛/对话界面风格插件**：`plugins/eyes-karen/` 提供凯伦风像素电脑脸风格包（青色大号像素眼、白色高光、粉色声波条，已去掉嘴巴仅保留眼睛），18 种情绪参考 `esp32-sh1106-oled-emojis-web` 眼型重绘；含待机/聆听/睡眠动画、18 种情绪表情、触摸/重力感应头晕动画（60 个 SWF）和 256×256 PNG 表情包；通过 `xwplug-eyes` 插件用 `/tmp` 合并目录覆盖 `/usr/local/resource/swf/`（支持原厂根目录缺失的 `touch_*.swf`/`dizziness.swf` 等文件），不修改只读系统分区，支持 `/api/plugin/eyes/apply`、`/reset`、`/status`，重启后自动恢复上次风格；`sair` 通过 `0x23A` 广播 `sentiment` 使对话表情随 LLM `emotion` 变化。
+- **眼睛/对话界面风格插件**：`plugins/eyes-karen/` 提供凯伦风像素电脑脸风格包（青色像素眼、放大瞳孔与白色高光、粉色声波条，已去掉嘴巴仅保留眼睛），18 种情绪参考 `esp32-sh1106-oled-emojis-web` 眼型重绘；含待机/聆听/睡眠动画、18 种情绪表情、触摸/重力感应头晕动画（60 个 SWF）和 256×256 PNG 表情包；通过 `xwplug-eyes` 插件用 `/tmp` 合并目录覆盖 `/usr/local/resource/swf/`（支持原厂根目录缺失的 `touch_*.swf`/`dizziness.swf` 等文件），不修改只读系统分区，支持 `/api/plugin/eyes/apply`、`/reset`、`/status`，重启后自动恢复上次风格；`sair` 通过 `0x23A` 广播 `sentiment` 使对话表情随 LLM `emotion` 变化。
 
 详细模块文档见 `device/xclock/README.md`、`device/assistant/`、`device/xwebd/`、`plugins/README.md`。
 
@@ -275,14 +275,14 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 - 设备待机时钟网页 `:8090` 新增「唤醒词设置」卡片，手机在同一局域网可直接打开配置，不依赖 HA 或电脑 Panel。
 - 后续菜单插件、眼睛 SWF 样式、家庭聊天等按同一插件格式发布，大资源按需下载到 `/tmp` 或外置存储。
 
-**凯伦风像素眼与 `eyes` 插件（1.4.0）**
+**凯伦风像素眼与 `eyes` 插件（1.5.0）**
 
-- 表情包 1.4.0：还原原版表情大小，改为 9x10 像素眼 PX=20（单眼 212×236，左右对称居中，EYE_Y=94，整体与设备原厂圆眼大小接近），仅保留眼睛、去掉所有嘴巴；靠眼型、眉毛、腮红、眼泪、汗滴、星星表达情绪；18 种情绪命名与眼型参考 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 重绘（`normal / angry / glee / happy / sad / worried / focused / annoyed / surprised / skeptic / frustrated / unimpressed / sleepy / suspicious / squint / furious / scared / awe`），含 18 张同名无嘴 PNG 表情；聆听、睡眠、触摸和头晕动画同步改为纯眼睛版本。
+- 表情包 1.5.0：再次缩小像素眼到 9x10 像素格 PX=14（单眼 158×176，左右对称居中，EYE_Y=124），仅保留眼睛、去掉所有嘴巴；同时放大深色瞳孔与白色高光（`lively_pattern`）让眼神更有神、不呆板，聆听时瞳孔左右移动；18 种情绪命名与眼型参考 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 重绘（`normal / angry / glee / happy / sad / worried / focused / annoyed / surprised / skeptic / frustrated / unimpressed / sleepy / suspicious / squint / furious / scared / awe`），含 18 张同名无嘴 PNG 表情；聆听、睡眠、触摸和头晕动画同步改为纯眼睛版本。
 - 美化 `plugins/eyes-karen/` 像素电脑脸风格包：青色像素大眼上移、嘴巴与底部字幕保持间距、布局更舒展；含 `idle`/`recognize`/`sleep` 动画、18 种情绪表情 SWF、触摸/重力感应动画及 18 张 PNG 表情包，共 60 个 SWF（覆盖原厂根目录 / `cmd_emotion` / `sentiment` / `gsensor` / `idle` 触摸资源，并补齐 wiki `emoj_flash` 所需根目录 `touch_face_cute.swf`、`touch_face_angery.swf`、`touch_forehead.swf`、`dizziness.swf`、`fear.swf`、`hit_mouth.swf`）。
 - `xwplug-eyes` 改为 `/tmp/eyes_orig` + `/tmp/eyes_merged` 合并目录覆盖：先镜像原厂 `/usr/local/resource/swf/`（目录真实创建、原文件符号链接），再复制风格文件覆盖并整体 bind mount 到 `/usr/local/resource/swf/`；能够提供原厂根目录不存在的新文件，同时保留原厂其它资源。`GET /api/plugin/eyes/status`、`POST /apply`、`POST /reset` 和重启自动恢复均支持，失败自动回滚，不修改只读系统分区。
 - `sair` 4.2.8：处理 LLM `emotion` 时除原 `MSG_SAIR_EMOTION(0x236)` 外，映射为中文情绪并通过 wiki 实际处理的 `0x23A` 云自定义命令广播 `{"sentiment":"高兴/生气/失望/惊讶/恐惧/..."}`，对话表情可随情绪切换（`api_server` 增加调试命令 `emote`）。
 - 修复自生成 SWF 的设备播放兼容问题（Swfdec/MMM 播放器：StraightEdgeRecord 的 NumBits 实际位宽为 NumBits+2；单 shape 多条路径改用单像素块 shape + `PlaceObject2` 平移复用；补齐 uClibc `__isoc99_sscanf` 兼容转发）。
-- 已在设备验证：`xwplug-eyes` 在线，应用 `karen` 1.4.0 后 60 个 SWF 覆盖成功（`merged:true`）；纯眼睛无嘴表情与设备截图显示单眼约 212×236、布局居中协调，接近原厂表情大小；`reset` 可恢复原厂，重新 `apply` 正常；插件重启后自动恢复样式。`sair` 4.2.8 热更新运行正常。
+- 已在设备验证：`xwplug-eyes` 在线，应用 `karen` 1.5.0 后 60 个 SWF 覆盖成功（`merged:true`）；纯眼睛无嘴表情与设备截图显示单眼约 158×176、居中协调且瞳孔高光更有神，聆听/高兴表情正常；`reset` 可恢复原厂，重新 `apply` 正常；插件重启后自动恢复样式。`sair` 4.2.8 热更新运行正常。
 
 **设备端家庭聊天页（可选）**
 

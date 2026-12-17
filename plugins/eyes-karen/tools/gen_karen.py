@@ -3,7 +3,8 @@
 """生成“凯伦风”像素电脑脸 SWF 风格包（800x480）与 PNG 表情包。
 
 设计：
-- 仅保留眼睛表情，去掉嘴巴；9x10 像素眼 PX=20（参考原版表情大小）居中排布，左右完全对称
+- 仅保留眼睛表情，去掉嘴巴；9x10 像素眼 PX=14（单眼 158x176，再缩小一档并居中）左右完全对称
+- 瞳孔与白色高光放大（lively_pattern），眼神更有神、不呆板；聆听时瞳孔左右移动
 - 青色像素大眼 + 白色高光 + 深色瞳孔；表情主要通过眼型、眉毛、腮红、汗滴、眼泪、星星表达
 - 表情命名与眼型参考 esp32-sh1106-oled-emojis-web 的 18 种情绪
   （normal / angry / glee / happy / sad / worried / focused / annoyed /
@@ -20,7 +21,7 @@ import zlib
 
 W, H = 800, 480
 BG = (8, 31, 44)
-PX = 20
+PX = 14
 GAP = 4
 
 COLORS = {
@@ -32,11 +33,11 @@ COLORS = {
 }
 
 EYE_W, EYE_H = 9, 10
-EYE_GRID_W = EYE_W * PX + (EYE_W - 1) * GAP   # 212
-EYE_GRID_H = EYE_H * PX + (EYE_H - 1) * GAP   # 236
-LEFT_X = 136
+EYE_GRID_W = EYE_W * PX + (EYE_W - 1) * GAP   # 158
+EYE_GRID_H = EYE_H * PX + (EYE_H - 1) * GAP   # 176
+LEFT_X = 190
 RIGHT_X = 452
-EYE_Y = 94
+EYE_Y = 124
 
 OPEN = [
     "...###...",
@@ -508,10 +509,43 @@ def pattern_cells(pattern, x0, y0):
     return cells
 
 
+_LIVELY_CACHE = {}
+
+
+def lively_pattern(pat):
+    """放大高光与瞳孔，让像素眼更有神、不呆板。"""
+    key = tuple(pat)
+    cached = _LIVELY_CACHE.get(key)
+    if cached is not None:
+        return cached
+    p = list(pat)
+    for i, row in enumerate(p):
+        if "oo" not in row:
+            continue
+        if row == "###*oo###":
+            p[i] = "##**oo###"
+        elif row == "####oo###":
+            p[i] = "##*ooo###"
+        elif row == ".##*oo##.":
+            p[i] = ".#**oo##."
+        elif "*" not in row and "###oo" in row:
+            p[i] = row.replace("###oo", "##*oo", 1)
+    last = -1
+    for i, row in enumerate(p):
+        if "oo" in row:
+            last = i
+    if last >= 0 and last + 1 < len(p) and p[last + 1] == "#########":
+        p[last + 1] = "###ooo###"
+    _LIVELY_CACHE[key] = p
+    return p
+
+
 def eyes_cells(left_pat, right_pat=None, y=EYE_Y):
     if right_pat is None:
         right_pat = left_pat
-    return pattern_cells(left_pat, LEFT_X, y) + pattern_cells(right_pat, RIGHT_X, y)
+    lp = lively_pattern(left_pat)
+    rp = lively_pattern(right_pat)
+    return pattern_cells(lp, LEFT_X, y) + pattern_cells(rp, RIGHT_X, y)
 
 
 def extras_cells(extras):
@@ -574,12 +608,14 @@ def blink_timeline(face, open_frames=12):
 
 
 def make_listening_frames():
-    look_left = list(OPEN)
-    look_left[4] = "##*oo####"
-    look_left[5] = "###oo####"
-    look_right = list(OPEN)
-    look_right[4] = "####*oo##"
-    look_right[5] = "#####oo##"
+    look_left = list(lively_pattern(OPEN))
+    look_left[4] = "#**oo####"
+    look_left[5] = "#*ooo####"
+    look_left[6] = "##ooo####"
+    look_right = list(lively_pattern(OPEN))
+    look_right[4] = "###**oo##"
+    look_right[5] = "###*ooo##"
+    look_right[6] = "####ooo##"
     base = {'eyes': OPEN}
     left = {'eyes': look_left}
     right = {'eyes': look_right}
@@ -588,9 +624,9 @@ def make_listening_frames():
     for i, f in enumerate(seq):
         cells = cells_for_face(f)
         # 粉色像素声波条（左侧 3 格，右侧 2 格上下跳动）
-        cells += [(56, 172 + k * (PX + GAP), 3) for k in range(3)]
+        cells += [(112, 182 + k * (PX + GAP), 3) for k in range(3)]
         off = 0 if i % 2 == 0 else (PX + GAP)
-        cells += [(708, 196 + off + k * (PX + GAP), 3) for k in range(2)]
+        cells += [(668, 196 + off + k * (PX + GAP), 3) for k in range(2)]
         frames.append(cells)
         for _ in range(2):
             frames.append(cells)
@@ -604,9 +640,9 @@ def make_sleep_frames():
     z_big = ["####", "..#.", ".#..", "####"]
     z_small = ["###", ".#.", "###"]
     face = {'left': SLEEPY_L, 'right': SLEEPY_R,
-            'extras': [(z_big, 688, 12), (z_small, 714, 76)]}
+            'extras': [(z_big, 708, 30), (z_small, 728, 82)]}
     face2 = {'left': SLEEPY_L, 'right': SLEEPY_R,
-             'extras': [(z_big, 696, 6), (z_small, 716, 86)]}
+             'extras': [(z_big, 716, 22), (z_small, 730, 92)]}
     return [cells_for_face(face if i % 2 == 0 else face2) for i in range(8)]
 
 
@@ -617,7 +653,7 @@ def make_dizzy_frames():
         eyes = DIZZY_EYES_A if i % 2 == 0 else DIZZY_EYES_B
         face = {'eyes': eyes}
         cells = cells_for_face(face)
-        positions = [(24, 96), (704, 96), (704, 210), (24, 210)]
+        positions = [(24, 128), (710, 128), (710, 236), (24, 236)]
         for k in range(2):
             x, y = positions[(i + k * 2) % 4]
             cells += pattern_cells(star, x, y)
@@ -625,15 +661,15 @@ def make_dizzy_frames():
     return frames
 
 
-# 公共小装饰（20px 像素格，按原版表情大小重新排布）
-CHEEKS = [(["pp"], 88, 286), (["pp"], 668, 286)]
-TEARS = [(["p", "*"], 112, 266), (["p", "*"], 668, 266)]
-SWEAT = [(["p", "p"], 678, 136)]
-SWEAT2 = [(["p", "p"], 678, 136), (["p", "p"], 704, 226)]
-ANGRY_BROWS = [(["ppp", ".pp"], 108, 42), (["ppp", "pp."], 624, 42)]
-RAISED_BROWS = [(["###"], 208, 48), (["###"], 524, 48)]
-ONE_BROW = [(["ppp"], 524, 48)]
-SPARKLE_R = (["*.*", ".*.", "*.*"], 690, 84)
+# 公共小装饰（14px 像素格，按缩小后的表情大小排布）
+CHEEKS = [(["pp"], 154, 262), (["pp"], 614, 262)]
+TEARS = [(["p", "*"], 172, 246), (["p", "*"], 614, 246)]
+SWEAT = [(["p", "p"], 624, 152)]
+SWEAT2 = [(["p", "p"], 624, 152), (["p", "p"], 648, 230)]
+ANGRY_BROWS = [(["ppp", ".pp"], 164, 78), (["ppp", "pp."], 586, 78)]
+RAISED_BROWS = [(["###"], 244, 80), (["###"], 506, 80)]
+ONE_BROW = [(["ppp"], 506, 80)]
+SPARKLE_R = (["*.*", ".*.", "*.*"], 700, 96)
 SPARKLE_L = (["*.*", ".*.", "*.*"], 24, 140)
 
 # 18 种情绪表情（仅眼睛，命名参考 esp32-sh1106-oled-emojis-web）

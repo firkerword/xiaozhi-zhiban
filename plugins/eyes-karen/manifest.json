@@ -1,9 +1,9 @@
 {
   "id": "eyes-karen",
   "name": "凯伦风像素眼",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "type": "eyes_style",
-  "description": "凯伦风像素电脑脸 SWF 风格包：去掉嘴巴仅保留 9x10 像素眼（PX=20，参考原版表情大小居中排布），眼型与 18 种情绪参考 esp32-sh1106-oled-emojis-web 重绘，含待机眨眼、聆听、睡眠、18 种情绪、触摸与重力感应头晕动画，以及 18 张无嘴 PNG 表情包",
+  "description": "凯伦风像素电脑脸 SWF 风格包：去掉嘴巴仅保留 9x10 像素眼（PX=14，单眼 158x176，居中对称），放大瞳孔与高光使眼神更有神；眼型与 18 种情绪参考 esp32-sh1106-oled-emojis-web 重绘，含待机眨眼、聆听、睡眠、18 种情绪、触摸与重力感应头晕动画，以及 18 张无嘴 PNG 表情包",
   "plugin_name": "eyes",
   "plugin_binary": "xwplug-eyes",
   "plugin_size": 13352,
@@ -18,454 +18,454 @@
     {
       "path": "files/Confused.swf",
       "target": "Confused.swf",
-      "size": 5916,
-      "sha256": "aa6aac7a8910f9b23255600a8d1b55d64cf00ad4123934a88b08054bbb63358d"
+      "size": 5712,
+      "sha256": "729f3d42ed7c4decfc014bdfaabe1c536b2fcec5709213e7a128fb4bd62fd7c3"
     },
     {
       "path": "files/angery.swf",
       "target": "angery.swf",
-      "size": 6784,
-      "sha256": "492d41c38cef2c3e08baea5000620526203beb9d8f4689ffdc285b9e3ee26058"
+      "size": 6496,
+      "sha256": "97a3f10d0c5afe46896031ae01a6520362f661a16eb96ee0edd8e444da544a37"
     },
     {
       "path": "files/be_cool.swf",
       "target": "be_cool.swf",
-      "size": 4960,
-      "sha256": "c233ac805495666eff46b78ddd19382bd3e0c0b3e1ce54052fda6c3079c1cadd"
+      "size": 4784,
+      "sha256": "3b4c282ca6c0878fe971db6726d53061a4d0a0616967581d20f74711d5f2ec07"
     },
     {
       "path": "files/cmd_emotion/angry.swf",
       "target": "cmd_emotion/angry.swf",
-      "size": 6784,
-      "sha256": "492d41c38cef2c3e08baea5000620526203beb9d8f4689ffdc285b9e3ee26058"
+      "size": 6496,
+      "sha256": "97a3f10d0c5afe46896031ae01a6520362f661a16eb96ee0edd8e444da544a37"
     },
     {
       "path": "files/cmd_emotion/cry.swf",
       "target": "cmd_emotion/cry.swf",
-      "size": 6160,
-      "sha256": "4753b353dde4f6f5ac0e503a41251bad4ffc399d67e18c5e48c99952cf996f72"
+      "size": 5872,
+      "sha256": "045ef35cc24ebb8815b1a829424d14f92db67ddcc077bf796ccc473a3a38404a"
     },
     {
       "path": "files/cmd_emotion/fear.swf",
       "target": "cmd_emotion/fear.swf",
-      "size": 6608,
-      "sha256": "bc28cd9a0c34e31415bdda499ecee24170473e68c9e69ec3cf0baa36ec234de1"
+      "size": 6320,
+      "sha256": "c74e03c1bad97f46a5fc15cb083614ebed33fedbb2268d34beda39ddf9433406"
     },
     {
       "path": "files/cmd_emotion/grim.swf",
       "target": "cmd_emotion/grim.swf",
-      "size": 6840,
-      "sha256": "ead388dd0c7c4d926a7d5c1c84f86cf8219cdccf5eac10c67297a01e8eadd0f8"
+      "size": 6552,
+      "sha256": "fba4aeb793047d5c8705a5f48db9afc0ba121604b2a1fc63c45f08d4a6894005"
     },
     {
       "path": "files/cmd_emotion/happy.swf",
       "target": "cmd_emotion/happy.swf",
-      "size": 4200,
-      "sha256": "32373cc1d5db4d94aa0e236ceac02538d87eb1455872071ec899551966891600"
+      "size": 4136,
+      "sha256": "8d94647009f686074278d6ad0390799018178c5715a75a2cafec79121c156669"
     },
     {
       "path": "files/cmd_emotion/sad.swf",
       "target": "cmd_emotion/sad.swf",
-      "size": 6160,
-      "sha256": "4753b353dde4f6f5ac0e503a41251bad4ffc399d67e18c5e48c99952cf996f72"
+      "size": 5872,
+      "sha256": "045ef35cc24ebb8815b1a829424d14f92db67ddcc077bf796ccc473a3a38404a"
     },
     {
       "path": "files/cmd_emotion/serious.swf",
       "target": "cmd_emotion/serious.swf",
-      "size": 5464,
-      "sha256": "22422153891be28f0658bbac4aa5cfd16dd32ac91bd946c7de06eb323ad39777"
+      "size": 5176,
+      "sha256": "b94ef88fb2a23cf33a7163dfcda52942711af9ef91f65b0002571275ea98cf97"
     },
     {
       "path": "files/cmd_emotion/shy.swf",
       "target": "cmd_emotion/shy.swf",
-      "size": 4200,
-      "sha256": "32373cc1d5db4d94aa0e236ceac02538d87eb1455872071ec899551966891600"
+      "size": 4136,
+      "sha256": "8d94647009f686074278d6ad0390799018178c5715a75a2cafec79121c156669"
     },
     {
       "path": "files/complacent.swf",
       "target": "complacent.swf",
-      "size": 4412,
-      "sha256": "abc52209a3c4c4f702f4ffd027b07babdabaebef55d79bf75d3bb6770e39e87b"
+      "size": 4348,
+      "sha256": "0d679b8e6b81f576297a8f9393129715d3941f62b669a80025cb14f678c86d6b"
     },
     {
       "path": "files/cry.swf",
       "target": "cry.swf",
-      "size": 6160,
-      "sha256": "4753b353dde4f6f5ac0e503a41251bad4ffc399d67e18c5e48c99952cf996f72"
+      "size": 5872,
+      "sha256": "045ef35cc24ebb8815b1a829424d14f92db67ddcc077bf796ccc473a3a38404a"
     },
     {
       "path": "files/dizziness.swf",
       "target": "dizziness.swf",
       "size": 9026,
-      "sha256": "bd8caec9e97e1cf1645946d98111d2111da4731dae622b95e280930f01dc8432"
+      "sha256": "268e81a8d71cc79cf0d60bd67d98cc665551716793bcc4fea120c6de9d8cf661"
     },
     {
       "path": "files/fear.swf",
       "target": "fear.swf",
-      "size": 6608,
-      "sha256": "bc28cd9a0c34e31415bdda499ecee24170473e68c9e69ec3cf0baa36ec234de1"
+      "size": 6320,
+      "sha256": "c74e03c1bad97f46a5fc15cb083614ebed33fedbb2268d34beda39ddf9433406"
     },
     {
       "path": "files/gsensor/dizziness.swf",
       "target": "gsensor/dizziness.swf",
       "size": 9026,
-      "sha256": "bd8caec9e97e1cf1645946d98111d2111da4731dae622b95e280930f01dc8432"
+      "sha256": "268e81a8d71cc79cf0d60bd67d98cc665551716793bcc4fea120c6de9d8cf661"
     },
     {
       "path": "files/gsensor/fear.swf",
       "target": "gsensor/fear.swf",
-      "size": 6608,
-      "sha256": "bc28cd9a0c34e31415bdda499ecee24170473e68c9e69ec3cf0baa36ec234de1"
+      "size": 6320,
+      "sha256": "c74e03c1bad97f46a5fc15cb083614ebed33fedbb2268d34beda39ddf9433406"
     },
     {
       "path": "files/gsensor/pitiful.swf",
       "target": "gsensor/pitiful.swf",
-      "size": 6160,
-      "sha256": "4753b353dde4f6f5ac0e503a41251bad4ffc399d67e18c5e48c99952cf996f72"
+      "size": 5872,
+      "sha256": "045ef35cc24ebb8815b1a829424d14f92db67ddcc077bf796ccc473a3a38404a"
     },
     {
       "path": "files/happy.swf",
       "target": "happy.swf",
-      "size": 4200,
-      "sha256": "32373cc1d5db4d94aa0e236ceac02538d87eb1455872071ec899551966891600"
+      "size": 4136,
+      "sha256": "8d94647009f686074278d6ad0390799018178c5715a75a2cafec79121c156669"
     },
     {
       "path": "files/hit_mouth.swf",
       "target": "hit_mouth.swf",
-      "size": 6756,
-      "sha256": "a85489e33b25b845a259c730badc67772116a8d5a2538882ee9856900313afe7"
+      "size": 6524,
+      "sha256": "cecdb30e7c1690bcf1d43726a7f69f5a15454c1010dc68b20c734462c53cb156"
     },
     {
       "path": "files/idle.swf",
       "target": "idle.swf",
-      "size": 6368,
-      "sha256": "17bf0da506e6d5699e1f287a9825351e6aacbf66c2137fc68f548fa67a8985d3"
+      "size": 6080,
+      "sha256": "1891f4d5157326dc2566a3c883e92ae1a65e9742d0812447b7f0d5df3ff05feb"
     },
     {
       "path": "files/idle/hit_mouth.swf",
       "target": "idle/hit_mouth.swf",
-      "size": 6756,
-      "sha256": "a85489e33b25b845a259c730badc67772116a8d5a2538882ee9856900313afe7"
+      "size": 6524,
+      "sha256": "cecdb30e7c1690bcf1d43726a7f69f5a15454c1010dc68b20c734462c53cb156"
     },
     {
       "path": "files/idle/hit_nose.swf",
       "target": "idle/hit_nose.swf",
-      "size": 5684,
-      "sha256": "d170685f9d25da8b2994c92658661316fa6b1cb9986b11b145c26d46423e81fd"
+      "size": 5480,
+      "sha256": "2a96bc6ceced15c5a9c1e5ae5b85cca4fa0f1f784d6b8928ce58841e4dab909a"
     },
     {
       "path": "files/idle/poke_eye_angry.swf",
       "target": "idle/poke_eye_angry.swf",
-      "size": 6948,
-      "sha256": "d319e1ed5b6e2acaeca124c59ab34c21e06594560453cc4abaa63cc6ee764389"
+      "size": 6660,
+      "sha256": "8cb5964035e83e702b13aae53810203ca46e03a7967eded9b9e368e9017ecbc9"
     },
     {
       "path": "files/idle/touch_face_cute.swf",
       "target": "idle/touch_face_cute.swf",
-      "size": 4196,
-      "sha256": "47b6d33dd5cdddf8f52b2b9f25dafa650e199f408c1fc76a27d456d8e71ae663"
+      "size": 4132,
+      "sha256": "ced1bc510b5c772e5b5463ff151501cc6d6b7682a4ff76ac51ee6f366dec90a0"
     },
     {
       "path": "files/idle/touch_forehead.swf",
       "target": "idle/touch_forehead.swf",
-      "size": 6088,
-      "sha256": "0128306b0b5d639ebcd280f41312f676a90b5d1d009c8bbaefdc2c02cd495344"
+      "size": 5800,
+      "sha256": "875f773e97ed0279126160d213fac4df057ef1dcf151a69bd61df4a2ef2fe66b"
     },
     {
       "path": "files/recognize.swf",
       "target": "recognize.swf",
-      "size": 20914,
-      "sha256": "0ab6ba5cb8f5ef08af9b27eb2dfdd02301a047a42c2216a207d4fd28f3cc7a26"
+      "size": 19730,
+      "sha256": "d0ffd72c62ff0b6c6b8b313f8d82b1c10b88211ddb549d7df4e2b2dd0756640e"
     },
     {
       "path": "files/sad.swf",
       "target": "sad.swf",
-      "size": 6160,
-      "sha256": "4753b353dde4f6f5ac0e503a41251bad4ffc399d67e18c5e48c99952cf996f72"
+      "size": 5872,
+      "sha256": "045ef35cc24ebb8815b1a829424d14f92db67ddcc077bf796ccc473a3a38404a"
     },
     {
       "path": "files/sentiment/an_xin.swf",
       "target": "sentiment/an_xin.swf",
-      "size": 6360,
-      "sha256": "dc85dd633adb200370c452fad4ee4dee479ab934c8270b1399d48676d873c1d4"
+      "size": 6072,
+      "sha256": "f2380bda41f73885ea6c17e3209d2a6984a78692cb9fe1e8453b0da2248e0dde"
     },
     {
       "path": "files/sentiment/cong_bai.swf",
       "target": "sentiment/cong_bai.swf",
-      "size": 7424,
-      "sha256": "a6ab8b050df625f46af69d7c94c91f585b2a8a8d78ba7fee5603a61ac30fb466"
+      "size": 7136,
+      "sha256": "0463209774b80ce84c9d6d19ebfc1341a2afddf762c7b9bdaa934269d69d0422"
     },
     {
       "path": "files/sentiment/de_yi.swf",
       "target": "sentiment/de_yi.swf",
-      "size": 4412,
-      "sha256": "abc52209a3c4c4f702f4ffd027b07babdabaebef55d79bf75d3bb6770e39e87b"
+      "size": 4348,
+      "sha256": "0d679b8e6b81f576297a8f9393129715d3941f62b669a80025cb14f678c86d6b"
     },
     {
       "path": "files/sentiment/fan_zao.swf",
       "target": "sentiment/fan_zao.swf",
-      "size": 4008,
-      "sha256": "25b0ca4744ef8506c1444d612df5e4b43cb29cfa0741689ccc34df30b15c647c"
+      "size": 3860,
+      "sha256": "22515d98488ab7f2da8e5e41627be4d4183f9d2bed85c8bff1b87eb099801c6a"
     },
     {
       "path": "files/sentiment/fang_song.swf",
       "target": "sentiment/fang_song.swf",
-      "size": 5212,
-      "sha256": "278ec1745c77e0ea4211af2df25bfd673655c071d19342d8072403aa3fbc3d30"
+      "size": 5036,
+      "sha256": "c54dbf1a94be606846cd1bd205fcf4d05cb853e1b04ae8b4748d8551c65033ae"
     },
     {
       "path": "files/sentiment/hai_pa.swf",
       "target": "sentiment/hai_pa.swf",
-      "size": 6608,
-      "sha256": "bc28cd9a0c34e31415bdda499ecee24170473e68c9e69ec3cf0baa36ec234de1"
+      "size": 6320,
+      "sha256": "c74e03c1bad97f46a5fc15cb083614ebed33fedbb2268d34beda39ddf9433406"
     },
     {
       "path": "files/sentiment/hai_xiu.swf",
       "target": "sentiment/hai_xiu.swf",
-      "size": 4200,
-      "sha256": "32373cc1d5db4d94aa0e236ceac02538d87eb1455872071ec899551966891600"
+      "size": 4136,
+      "sha256": "8d94647009f686074278d6ad0390799018178c5715a75a2cafec79121c156669"
     },
     {
       "path": "files/sentiment/hun_shui.swf",
       "target": "sentiment/hun_shui.swf",
-      "size": 4988,
-      "sha256": "b2d80f098fbaa194799fc1178f30d712182e3b5b24b3811b5abd8a1ff0819390"
+      "size": 4784,
+      "sha256": "b6cdf46c1b3c09edbb86b693bce1304dacd835f8c1235ca0c048bd0fb00dac60"
     },
     {
       "path": "files/sentiment/ji_du.swf",
       "target": "sentiment/ji_du.swf",
-      "size": 5132,
-      "sha256": "99c973dedba3ebb09d616b64579a6ac02e63a770b8991d4e3ce93cc2e3847481"
+      "size": 4872,
+      "sha256": "456d087873d364440012ecd54304c21c74b1135c00a40d697a5ca4c52a402b61"
     },
     {
       "path": "files/sentiment/jiao_lv.swf",
       "target": "sentiment/jiao_lv.swf",
-      "size": 6092,
-      "sha256": "5f4a7269b77e3757b0b4222248460285dc98750f598e02e40e406ba68b4e3a07"
+      "size": 5804,
+      "sha256": "c2743bdedfcc5c9d083fff17fcdda3a1c9cc9cd8f559522e6b68a592f618c916"
     },
     {
       "path": "files/sentiment/jing_ti.swf",
       "target": "sentiment/jing_ti.swf",
-      "size": 5132,
-      "sha256": "99c973dedba3ebb09d616b64579a6ac02e63a770b8991d4e3ce93cc2e3847481"
+      "size": 4872,
+      "sha256": "456d087873d364440012ecd54304c21c74b1135c00a40d697a5ca4c52a402b61"
     },
     {
       "path": "files/sentiment/jing_ya.swf",
       "target": "sentiment/jing_ya.swf",
-      "size": 6760,
-      "sha256": "8850dc8591dcf231ef8f765452a117c43b2bb48b0ef34a2bbe5b79e2f82c50ba"
+      "size": 6528,
+      "sha256": "8992058c1c61b3acb350ecc85d81028fdca979988a5f4c9d1353ed838d9eff20"
     },
     {
       "path": "files/sentiment/kai_xin.swf",
       "target": "sentiment/kai_xin.swf",
-      "size": 4200,
-      "sha256": "32373cc1d5db4d94aa0e236ceac02538d87eb1455872071ec899551966891600"
+      "size": 4136,
+      "sha256": "8d94647009f686074278d6ad0390799018178c5715a75a2cafec79121c156669"
     },
     {
       "path": "files/sentiment/ke_lian.swf",
       "target": "sentiment/ke_lian.swf",
-      "size": 6160,
-      "sha256": "4753b353dde4f6f5ac0e503a41251bad4ffc399d67e18c5e48c99952cf996f72"
+      "size": 5872,
+      "sha256": "045ef35cc24ebb8815b1a829424d14f92db67ddcc077bf796ccc473a3a38404a"
     },
     {
       "path": "files/sentiment/leng_ku.swf",
       "target": "sentiment/leng_ku.swf",
-      "size": 4960,
-      "sha256": "c233ac805495666eff46b78ddd19382bd3e0c0b3e1ce54052fda6c3079c1cadd"
+      "size": 4784,
+      "sha256": "3b4c282ca6c0878fe971db6726d53061a4d0a0616967581d20f74711d5f2ec07"
     },
     {
       "path": "files/sentiment/mi_mang.swf",
       "target": "sentiment/mi_mang.swf",
-      "size": 5916,
-      "sha256": "aa6aac7a8910f9b23255600a8d1b55d64cf00ad4123934a88b08054bbb63358d"
+      "size": 5712,
+      "sha256": "729f3d42ed7c4decfc014bdfaabe1c536b2fcec5709213e7a128fb4bd62fd7c3"
     },
     {
       "path": "files/sentiment/nan_guo.swf",
       "target": "sentiment/nan_guo.swf",
-      "size": 6160,
-      "sha256": "4753b353dde4f6f5ac0e503a41251bad4ffc399d67e18c5e48c99952cf996f72"
+      "size": 5872,
+      "sha256": "045ef35cc24ebb8815b1a829424d14f92db67ddcc077bf796ccc473a3a38404a"
     },
     {
       "path": "files/sentiment/qi_dai.swf",
       "target": "sentiment/qi_dai.swf",
-      "size": 7424,
-      "sha256": "a6ab8b050df625f46af69d7c94c91f585b2a8a8d78ba7fee5603a61ac30fb466"
+      "size": 7136,
+      "sha256": "0463209774b80ce84c9d6d19ebfc1341a2afddf762c7b9bdaa934269d69d0422"
     },
     {
       "path": "files/sentiment/sheng_qi.swf",
       "target": "sentiment/sheng_qi.swf",
-      "size": 6784,
-      "sha256": "492d41c38cef2c3e08baea5000620526203beb9d8f4689ffdc285b9e3ee26058"
+      "size": 6496,
+      "sha256": "97a3f10d0c5afe46896031ae01a6520362f661a16eb96ee0edd8e444da544a37"
     },
     {
       "path": "files/sentiment/si_nian.swf",
       "target": "sentiment/si_nian.swf",
-      "size": 7424,
-      "sha256": "a6ab8b050df625f46af69d7c94c91f585b2a8a8d78ba7fee5603a61ac30fb466"
+      "size": 7136,
+      "sha256": "0463209774b80ce84c9d6d19ebfc1341a2afddf762c7b9bdaa934269d69d0422"
     },
     {
       "path": "files/sentiment/tong_ku.swf",
       "target": "sentiment/tong_ku.swf",
-      "size": 6160,
-      "sha256": "4753b353dde4f6f5ac0e503a41251bad4ffc399d67e18c5e48c99952cf996f72"
+      "size": 5872,
+      "sha256": "045ef35cc24ebb8815b1a829424d14f92db67ddcc077bf796ccc473a3a38404a"
     },
     {
       "path": "files/sentiment/wei_qu.swf",
       "target": "sentiment/wei_qu.swf",
-      "size": 6092,
-      "sha256": "5f4a7269b77e3757b0b4222248460285dc98750f598e02e40e406ba68b4e3a07"
+      "size": 5804,
+      "sha256": "c2743bdedfcc5c9d083fff17fcdda3a1c9cc9cd8f559522e6b68a592f618c916"
     },
     {
       "path": "files/sentiment/yan_su.swf",
       "target": "sentiment/yan_su.swf",
-      "size": 5464,
-      "sha256": "22422153891be28f0658bbac4aa5cfd16dd32ac91bd946c7de06eb323ad39777"
+      "size": 5176,
+      "sha256": "b94ef88fb2a23cf33a7163dfcda52942711af9ef91f65b0002571275ea98cf97"
     },
     {
       "path": "files/sentiment/zeng_hen.swf",
       "target": "sentiment/zeng_hen.swf",
-      "size": 6952,
-      "sha256": "c54ab51a6b3add6df1ba65e6ee6453f31ceb9b02189e057da1636fbe65e31acd"
+      "size": 6664,
+      "sha256": "681bace464f78deb5926ddc1dc61541c0ffeb4bf12bd801c30b2e5960f72f859"
     },
     {
       "path": "files/sentiment/zhu_fu.swf",
       "target": "sentiment/zhu_fu.swf",
-      "size": 4412,
-      "sha256": "abc52209a3c4c4f702f4ffd027b07babdabaebef55d79bf75d3bb6770e39e87b"
+      "size": 4348,
+      "sha256": "0d679b8e6b81f576297a8f9393129715d3941f62b669a80025cb14f678c86d6b"
     },
     {
       "path": "files/serious.swf",
       "target": "serious.swf",
-      "size": 5464,
-      "sha256": "22422153891be28f0658bbac4aa5cfd16dd32ac91bd946c7de06eb323ad39777"
+      "size": 5176,
+      "sha256": "b94ef88fb2a23cf33a7163dfcda52942711af9ef91f65b0002571275ea98cf97"
     },
     {
       "path": "files/sleep.swf",
       "target": "sleep.swf",
-      "size": 11626,
-      "sha256": "b32a8aa8684348a1a037d0febd20cf41556c03efac691435aeafe53829550193"
+      "size": 11006,
+      "sha256": "1d5b34c5ebc42fee2cd3ed12ab11eee204e9bbd0a827ec2f389f1df7e3b0cbed"
     },
     {
       "path": "files/touch_face_angery.swf",
       "target": "touch_face_angery.swf",
-      "size": 6780,
-      "sha256": "118cfd59ae6d289eff70335400003614f57f42c8a1be6302b3470b8aef19b563"
+      "size": 6492,
+      "sha256": "2dd2a84c5a88326ddd6cd53e28a6e3adca1f690a939dca3fb545f2a5f93f33ca"
     },
     {
       "path": "files/touch_face_cute.swf",
       "target": "touch_face_cute.swf",
-      "size": 4196,
-      "sha256": "47b6d33dd5cdddf8f52b2b9f25dafa650e199f408c1fc76a27d456d8e71ae663"
+      "size": 4132,
+      "sha256": "ced1bc510b5c772e5b5463ff151501cc6d6b7682a4ff76ac51ee6f366dec90a0"
     },
     {
       "path": "files/touch_forehead.swf",
       "target": "touch_forehead.swf",
-      "size": 6088,
-      "sha256": "0128306b0b5d639ebcd280f41312f676a90b5d1d009c8bbaefdc2c02cd495344"
+      "size": 5800,
+      "sha256": "875f773e97ed0279126160d213fac4df057ef1dcf151a69bd61df4a2ef2fe66b"
     },
     {
       "path": "files/worship.swf",
       "target": "worship.swf",
-      "size": 7424,
-      "sha256": "a6ab8b050df625f46af69d7c94c91f585b2a8a8d78ba7fee5603a61ac30fb466"
+      "size": 7136,
+      "sha256": "0463209774b80ce84c9d6d19ebfc1341a2afddf762c7b9bdaa934269d69d0422"
     },
     {
       "path": "files/百科问答形象.swf",
       "target": "百科问答形象.swf",
-      "size": 6360,
-      "sha256": "dc85dd633adb200370c452fad4ee4dee479ab934c8270b1399d48676d873c1d4"
+      "size": 6072,
+      "sha256": "f2380bda41f73885ea6c17e3209d2a6984a78692cb9fe1e8453b0da2248e0dde"
     }
   ],
   "stickers": [
     {
       "path": "stickers/angry.png",
-      "size": 1038,
-      "sha256": "b717c1143fa465277898f2d27c6c1b81f91ba2b2962239aae5f6209e3d9c9fe7"
+      "size": 913,
+      "sha256": "9f5d36b3caa19f13011765c0fc361757e8fc2d98f849ec9c660bc5b77880cf03"
     },
     {
       "path": "stickers/annoyed.png",
-      "size": 559,
-      "sha256": "9ce7e36a917ebadc31b5dde48c936f315c93d15cdbbe32d4277307c7354a7e66"
+      "size": 581,
+      "sha256": "be94c1f459a3222c7aabca3b079ac045202fc867b52ae0559f05442d10b62b10"
     },
     {
       "path": "stickers/awe.png",
-      "size": 853,
-      "sha256": "194ed584c3e80abda675adf8e4f9b493a06c48bb9a6d174c0e672147e5da7e86"
+      "size": 752,
+      "sha256": "8df45f1110f84421c37ebebcc714d31cc7a943faa209f34e25c4a3726818faea"
     },
     {
       "path": "stickers/focused.png",
-      "size": 847,
-      "sha256": "90ab883927b8b7f31cdb14974bad115cd648c238d5aaca41891043c836d92b2c"
+      "size": 830,
+      "sha256": "8dabcfd77d8a71cf63ca2621ba39b1ca10e581e4b846bb4a82f3b745ab4d3a47"
     },
     {
       "path": "stickers/frustrated.png",
-      "size": 1048,
-      "sha256": "91ba73e7ac16d746ce367cbf7a669430d91756225581652e497a280a82c487e7"
+      "size": 927,
+      "sha256": "a5afeed7a51c488a33996c0f103438170f8e88859de8be5ffb0baf25c8f8010f"
     },
     {
       "path": "stickers/furious.png",
-      "size": 1074,
-      "sha256": "74c9af30addaf5f735d956834f79d991a408dfa5faf93ae15a380bede1124032"
+      "size": 947,
+      "sha256": "49116ec6c3e8c85d255d81ea39fd9506690798d3f2cbda1ed5d270b67b9e6736"
     },
     {
       "path": "stickers/glee.png",
-      "size": 737,
-      "sha256": "9ec7b37d893e84ff73d0249838824fa1c8157704eb9bd8680a4ff49e3b8e9ad5"
+      "size": 634,
+      "sha256": "0338a8c412540f1c8440c9e63191b66f2a15f8977dd8776d5c70613dd08a6c5c"
     },
     {
       "path": "stickers/happy.png",
-      "size": 717,
-      "sha256": "dbb08aeb7e75b9e74815202190805312c924e588d973d63b2da2913d1f3f39eb"
+      "size": 674,
+      "sha256": "916736486f593e8039801f4bbfebc7096f73f5c5f85bdca12ee2dfc3bf7e71ba"
     },
     {
       "path": "stickers/normal.png",
-      "size": 997,
-      "sha256": "a930814e148ed0efa71af65d7036aa474d43e95aafaaf5425a06eb5ff2b7dffe"
+      "size": 998,
+      "sha256": "c1a4aeced2f239deb1c83307ab4a78de056493621a297e3ae0266fb60c678b26"
     },
     {
       "path": "stickers/sad.png",
-      "size": 958,
-      "sha256": "1dc2d6500b4789f1ded403c35378b1ff0398a804243b1b825e727f1fb48bdc3e"
+      "size": 937,
+      "sha256": "9e37bbe7797fef562f6bfcd0e806716c733c6f934eea4fa426ea8c7ddccdb602"
     },
     {
       "path": "stickers/scared.png",
-      "size": 1025,
-      "sha256": "27a3320d46aefd7f128871af062286fa6d4ac6f19713f6b56d458be0b9351d8b"
+      "size": 931,
+      "sha256": "2c37815e442e0b8b8eb622a18592fdf34f77fcc080472ccf820b12462bf84a8f"
     },
     {
       "path": "stickers/skeptic.png",
-      "size": 997,
-      "sha256": "44a4e5f236f3e917ece5146f2966993f6372628382cedc47dc2c74d831f1661a"
+      "size": 876,
+      "sha256": "58571892ec77188884d93e3dbb163363daaf050233674ffaa869499be6fc9c61"
     },
     {
       "path": "stickers/sleepy.png",
-      "size": 782,
-      "sha256": "43583bb95300187e6a2d902a076e9db5ec2dcf3243af503273c555422ca6b75f"
+      "size": 697,
+      "sha256": "983a4e343b1b29caa4630235b043af1066ddedad35c9672f1aa8c13639770ec8"
     },
     {
       "path": "stickers/squint.png",
-      "size": 889,
-      "sha256": "0d2d9737da5a3605be0c2811fbb78d5075c47dc35b63a068f3adb38287af665a"
+      "size": 863,
+      "sha256": "8f6721436d6b602f192237825b2061f7eb713aab799d8fd1ea7339d79f7d0540"
     },
     {
       "path": "stickers/surprised.png",
-      "size": 1049,
-      "sha256": "4c2f92bfc39f52da8deb2840d12f8690cbb5316e5bf167a14e95f5436d7ef9cd"
+      "size": 1032,
+      "sha256": "13f8916f6b48e23379dd6eeddbebd2d0e0bea67cd8fe47ada7bc2cf160140cf1"
     },
     {
       "path": "stickers/suspicious.png",
-      "size": 816,
-      "sha256": "5e054c4496e73a47cfefc5f3c715a01eb5f756f3330fc79b0beac7dd492e170c"
+      "size": 735,
+      "sha256": "eef194643efbb06e42a9e1fd9c2927950494f53fb8f6ed23895da6da5d7a10bd"
     },
     {
       "path": "stickers/unimpressed.png",
-      "size": 775,
-      "sha256": "d216d0ea10950aeeea655d88f63aaee7a28db8fe47176f6fb42960645b1acd52"
+      "size": 706,
+      "sha256": "a4d1e4fa71ff2d0c5575eae2f65366df400092a04379d29b42c3ce00c1e9f615"
     },
     {
       "path": "stickers/worried.png",
-      "size": 951,
-      "sha256": "398848bf86e8f410a8269067cf307aa5037bf7a3cac2d083cbf583864e92722d"
+      "size": 930,
+      "sha256": "0f194223b424bfbee4f5870d14124188399d5f90dbe7ee42010573985319b976"
     }
   ]
 }
