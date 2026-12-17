@@ -20,6 +20,7 @@
 - **自动回滚保护**：新增菜单插件首次启动需实际点击确认，未确认或异常时下次启动自动回滚。
 - **小智控制台（独立仓库）**：Home Assistant 加载项，提供待机时钟、设备 Panel、家庭留言桥接、MQTT 发现和 MCP 服务。
 - **云端插件仓库 `plugins/`**：插件索引和预编译文件放在主仓库 `plugins/`，设备无需 HA 即可安装；已提供 `wakecfg` 唤醒词设置插件，设备网页 `http://<设备IP>:8090/` 内置「唤醒词设置」入口，修改后重启设备生效。
+- **眼睛/对话界面风格插件**：`plugins/eyes-karen/` 提供凯伦风像素电脑脸风格包（青色像素大眼、白色高光、像素嘴、粉色声波条），含待机/聆听/睡眠动画、18 种表情 SWF 和 256×256 PNG 表情包；通过 `xwplug-eyes` 插件按需 bind mount 覆盖 `/usr/local/resource/swf/`，不修改只读系统分区，支持 `/api/plugin/eyes/apply`、`/reset`、`/status`，重启后自动恢复上次风格。
 
 详细模块文档见 `device/xclock/README.md`、`device/assistant/`、`device/xwebd/`、`plugins/README.md`。
 
@@ -273,6 +274,13 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 - 新增 `xwplug-wakecfg` 插件：远程读取/修改主唤醒词、自定义唤醒词与阈值，带拼音/阈值校验，修改后写入设备配置分区并提示重启生效。
 - 设备待机时钟网页 `:8090` 新增「唤醒词设置」卡片，手机在同一局域网可直接打开配置，不依赖 HA 或电脑 Panel。
 - 后续菜单插件、眼睛 SWF 样式、家庭聊天等按同一插件格式发布，大资源按需下载到 `/tmp` 或外置存储。
+
+**凯伦风像素眼与 `eyes` 插件**
+
+- 新增 `plugins/eyes-karen/` 像素电脑脸风格包：凯伦风青色像素大眼、白色高光、像素嘴、粉色声波条；含 `idle`/`recognize`/`sleep` 动画、18 种表情 SWF（覆盖原厂根目录 / `cmd_emotion` / `sentiment` / `gsensor` / `idle` 触摸资源）及 18 张 PNG 表情包。
+- 新增 `xwplug-eyes` 插件：`GET /api/plugin/eyes/status`、`POST /api/plugin/eyes/apply {"style":"karen"}`、`POST /api/plugin/eyes/reset`；按 `files.list` 将风格文件 bind mount 到 `/usr/local/resource/swf/`，卸载/失败自动回滚，重启由插件初始化自动恢复当前风格；不修改原厂只读分区。
+- 修复自生成 SWF 的设备播放兼容问题（Swfdec/MMM 播放器：StraightEdgeRecord 的 NumBits 实际位宽为 NumBits+2；单 shape 多条路径改用单像素块 shape + `PlaceObject2` 平移复用）。
+- 已在设备验证：`xwplug-eyes` 在线，应用 `karen` 后 54 个 SWF 挂载成功，语音聆听界面显示凯伦像素脸；`reset` 可一键恢复原厂眼睛，重新 `apply` 正常。
 
 ### 2026-12-16
 

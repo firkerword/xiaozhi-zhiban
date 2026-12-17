@@ -15,6 +15,21 @@
       "plugin_name": "wakecfg",
       "size": 14952,
       "sha256": "212bab95f3236d24334dbf00810c6a4e292ebbff4c4dfe63a3d0c0b6ff31f121"
+    },
+    {
+      "id": "eyes-karen",
+      "name": "??????????",
+      "version": "1.0.0",
+      "type": "eyes_style",
+      "description": "???????? SWF ??????/??/?? + 18 ??? + ??? PNG",
+      "manifest": "eyes-karen/manifest.json",
+      "plugin_name": "eyes",
+      "plugin_binary": "eyes-karen/xwplug-eyes",
+      "style_id": "karen",
+      "style_root": "eyes/karen",
+      "files_count": 54,
+      "size": 258792,
+      "stickers_count": 18
     }
   ]
 }

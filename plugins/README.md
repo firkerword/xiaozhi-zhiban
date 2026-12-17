@@ -48,6 +48,20 @@ POST http://<设备IP>:8080/api/plugin/wakecfg/config
 
 设备自带网页 `http://<设备IP>:8090/` 已内置「唤醒词设置」入口，手机在同一局域网可直接打开使用，不依赖 HA。
 
+## 眼睛风格插件（eyes-karen）
+
+- 管理插件：`xwplug-eyes`（源码 `device/xwebd/plugins/xwplug_eyes.c`），安装为 `/var/upgrade/plugins/xwplug-eyes`
+- 风格目录：`/var/upgrade/eyes/karen/`，内含 `files.list` 和与 `/usr/local/resource/swf/` 对应的 SWF 文件
+- 激活/恢复：
+
+```sh
+curl -X POST http://<设备IP>:8080/api/plugin/eyes/apply -H 'Content-Type: application/json' -d '{"style":"karen"}'
+curl -X POST http://<设备IP>:8080/api/plugin/eyes/reset
+curl http://<设备IP>:8080/api/plugin/eyes/status
+```
+
+风格文件只做 bind mount，不修改只读系统分区；重启后 `xwplug-eyes` 会按 `/var/upgrade/xwplug_eyes.conf` 自动恢复，失败不影响原厂动画。`plugins/eyes-karen/stickers/` 提供 18 张 PNG 表情包，可单独用于聊天表情。
+
 ## 编译 wakecfg 插件
 
 源码在 `device/xwebd/plugins/xwplug_wakecfg.c`，会随 `device/xwebd/build_plugins.sh` 一起编译。编译产物复制到 `plugins/wakecfg/xwplug-wakecfg` 并更新 `index.json` 中的 `sha256` 即可。
