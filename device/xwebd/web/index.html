@@ -445,11 +445,12 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     });});
 
     try{
-      var idx = await getJson(REPO + 'index.json');
+      var bust = '?ts=' + Date.now();
+      var idx = await getJson(REPO + 'index.json' + bust);
       var plugins = idx.plugins || [];
       var manifests = {};
       await Promise.all(plugins.map(async function(p){
-        if(p.manifest){ try{ manifests[p.id] = await getJson(REPO + p.manifest); }catch(e){} }
+        if(p.manifest){ try{ manifests[p.id] = await getJson(REPO + p.manifest + bust); }catch(e){} }
       }));
       state.repo = {plugins:plugins, manifests:manifests};
       var rhtml = '<div class="card-head"><h2>插件仓库 · 可安装</h2><div class="actions"><span class="hint">'+esc(idx.repo || 'firkerword/xiaozhi-zhiban')+' · '+esc(idx.updated || '')+'</span><button class="btn sm" id="repoReload" type="button">刷新插件源</button></div></div>' +
@@ -494,8 +495,9 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     if(!confirm('确定从插件仓库安装/更新「' + (p.name || id) + '」到设备？')) return;
     state.busy = true; var oldText = btn.textContent; btnBusy(btn, true, '下载中…');
     try{
+      var bust = '?ts=' + Date.now();
       if(p.type === 'eyes_style'){
-        var bin = await (await fetch(REPO + p.plugin_binary, {cache:'no-store'})).arrayBuffer();
+        var bin = await (await fetch(REPO + p.plugin_binary + bust, {cache:'no-store'})).arrayBuffer();
         await uploadRaw('xwplug-' + p.plugin_name, bin);
         await getJson('/api/plugins/install', jsonOpts('POST', {name:p.plugin_name, path:'/var/upgrade/xwplug-' + p.plugin_name}));
         var styleId = mf.style_id || p.style_id || 'karen';
@@ -505,7 +507,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         for(var i=0;i<files.length;i++){
           var f = files[i]; var target = f.target || f.path;
           btn.textContent = '上传 ' + (i+1) + '/' + files.length;
-          var resp = await fetch(REPO + id + '/' + f.path);
+          var resp = await fetch(REPO + id + '/' + f.path + bust);
           if(!resp.ok) throw new Error(target + ' 下载失败 HTTP ' + resp.status);
           await uploadRaw(styleRoot + '/' + target, await resp.arrayBuffer());
           uploaded++;
@@ -515,7 +517,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         await getJson('/api/plugin/eyes/apply', jsonOpts('POST', {style:styleId}));
         toast('安装完成：' + (p.name || id) + '（' + (uploaded+1) + ' 个文件，已应用 ' + styleId + '）');
       }else{
-        var resp2 = await fetch(REPO + p.file, {cache:'no-store'});
+        var resp2 = await fetch(REPO + p.file + bust, {cache:'no-store'});
         if(!resp2.ok) throw new Error('插件下载失败 HTTP ' + resp2.status);
         await uploadRaw('xwplug-' + p.plugin_name, await resp2.arrayBuffer());
         await getJson('/api/plugins/install', jsonOpts('POST', {name:p.plugin_name, path:'/var/upgrade/xwplug-' + p.plugin_name}));
