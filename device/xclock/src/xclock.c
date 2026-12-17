@@ -552,8 +552,8 @@ static void load_config(void)
     if (g_cfg.voice_end_sec > 120) g_cfg.voice_end_sec = 120;
     if (g_cfg.power_save_pct < 5) g_cfg.power_save_pct = 5;
     if (g_cfg.power_save_pct > 50) g_cfg.power_save_pct = 50;
-    if (g_cfg.power_save_bright < 50) g_cfg.power_save_bright = 50;
-    if (g_cfg.power_save_bright > 400) g_cfg.power_save_bright = 400;
+    if (g_cfg.power_save_bright < 10) g_cfg.power_save_bright = 10;
+    if (g_cfg.power_save_bright > 900) g_cfg.power_save_bright = 900;
     if (g_cfg.power_save_clock_sec < 2) g_cfg.power_save_clock_sec = 2;
     if (g_cfg.power_save_clock_sec > CLOCK_SEC_MAX) g_cfg.power_save_clock_sec = CLOCK_SEC_MAX;
     struct stat st;
@@ -4970,8 +4970,8 @@ static void web_api_config(int fd, const char *body)
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"power_save_pct out of range 5-50\"}");
         return;
     }
-    if (has_pbright && (power_bright < 50 || power_bright > 400)) {
-        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"power_save_bright out of range 50-400\"}");
+    if (has_pbright && (power_bright < 10 || power_bright > 900)) {
+        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"power_save_bright out of range 10-900\"}");
         return;
     }
     if (has_pclock && (power_clock < 2 || power_clock > CLOCK_SEC_MAX)) {

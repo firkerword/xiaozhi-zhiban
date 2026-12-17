@@ -161,8 +161,12 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         <label class="field">待机时钟功能<select id="clkEnabled"><option value="1">开启</option><option value="0">关闭</option></select></label>
         <label class="field">低电量省电<select id="clkPowerSave"><option value="1">开启</option><option value="0">关闭</option></select></label>
         <label class="field">省电电量阈值（%）<input id="clkPowerPct" type="number" min="5" max="50"></label>
-        <label class="field">省电背光亮度（50-400）<input id="clkPowerBright" type="number" min="50" max="400" step="10"></label>
         <label class="field">省电显示时长（秒）<input id="clkPowerClock" type="number" min="2" max="45"></label>
+      </div>
+      <div style="margin-top:16px;padding-top:14px;border-top:1px dashed rgba(143,166,196,.22)">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">省电模式亮度</span><b id="powerBrightPct" style="color:var(--accent);font-size:14px">--%</b></div>
+        <input id="clkPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:var(--accent)">
+        <div class="hint" style="margin-top:6px">低电量省电时使用的背光亮度（1–100%，100% 为满亮度），随「保存时间设置」写入</div>
       </div>
       <div style="margin-top:16px;padding-top:14px;border-top:1px dashed rgba(143,166,196,.22)">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">屏幕亮度</span><b id="brightPct" style="color:var(--accent);font-size:14px">--%</b></div>
@@ -326,7 +330,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     sv('clkEnabled', String(d.enabled != null ? d.enabled : 1));
     sv('clkPowerSave', String(d.power_save != null ? d.power_save : 1));
     sv('clkPowerPct', d.power_save_pct != null ? d.power_save_pct : 20);
-    sv('clkPowerBright', d.power_save_bright != null ? d.power_save_bright : 200);
+    var pbRaw = Number(d.power_save_bright != null ? d.power_save_bright : 200);
+    var pbPct = Math.max(1, Math.min(100, Math.round(pbRaw / 9)));
+    sv('clkPowerBright', pbPct);
+    var pbo = $('powerBrightPct'); if(pbo) pbo.textContent = pbPct + '%';
     sv('clkPowerClock', d.power_save_clock_sec != null ? d.power_save_clock_sec : 10);
   }
   async function saveClockSettings(){
@@ -336,7 +343,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         idle_sec:Number($('clkIdle').value), clock_sec:Number($('clkClock').value),
         voice_end_sec:Number($('clkVoiceEnd').value), home_longpress_ms:Number($('clkHome').value),
         enabled:Number($('clkEnabled').value), power_save:Number($('clkPowerSave').value),
-        power_save_pct:Number($('clkPowerPct').value), power_save_bright:Number($('clkPowerBright').value),
+        power_save_pct:Number($('clkPowerPct').value),
+        power_save_bright:Math.max(10, Math.min(900, Math.round(Number($('clkPowerBright').value) * 9))),
         power_save_clock_sec:Number($('clkPowerClock').value)
       }));
       btnBusy(btn, false, '保存时间设置');
@@ -354,6 +362,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       }
     }catch(e){}
   }
+  (function initPowerBrightSlider(){
+    var sl = $('clkPowerBright'), out = $('powerBrightPct'); if(!sl) return;
+    sl.addEventListener('input', function(){ if(out) out.textContent = sl.value + '%'; });
+  })();
   (function initBrightness(){
     var sl = $('cfgBrightness'), out = $('brightPct'); if(!sl) return;
     sl.addEventListener('input', function(){ if(out) out.textContent = sl.value + '%'; });

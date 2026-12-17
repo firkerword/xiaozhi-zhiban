@@ -118,12 +118,17 @@
       <label class="field">省电电量阈值（%）
         <input id="cfgPowerPct" type="number" min="5" max="50">
       </label>
-      <label class="field">省电背光亮度（50-400）
-        <input id="cfgPowerBright" type="number" min="50" max="400" step="10">
-      </label>
       <label class="field">省电显示时长（秒）
         <input id="cfgPowerClock" type="number" min="2" max="45">
       </label>
+    </div>
+    <div style="margin-top:18px;padding-top:16px;border-top:1px dashed rgba(143,166,196,.22)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
+        <span style="font-size:13px;font-weight:700">省电模式亮度</span>
+        <b id="powerBrightPct" style="color:#5ad6ff;font-size:14px">--%</b>
+      </div>
+      <input id="cfgPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:#5ad6ff">
+      <div class="meta" style="margin-top:6px">低电量省电时使用的背光亮度（1–100%，100% 为满亮度），保存时间设置后生效</div>
     </div>
     <div style="margin-top:18px;padding-top:16px;border-top:1px dashed rgba(143,166,196,.22)">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -212,7 +217,10 @@ function render(){
   if($('cfgEnabled')) $('cfgEnabled').value = String(state.enabled ?? 1);
   if($('cfgPowerSave')) $('cfgPowerSave').value = String(state.power_save ?? 1);
   if($('cfgPowerPct')) $('cfgPowerPct').value = state.power_save_pct ?? 20;
-  if($('cfgPowerBright')) $('cfgPowerBright').value = state.power_save_bright ?? 200;
+  const powerBrightRaw = Number(state.power_save_bright ?? 200);
+  const powerBrightPct = Math.max(1, Math.min(100, Math.round(powerBrightRaw / 9)));
+  if($('cfgPowerBright')) $('cfgPowerBright').value = powerBrightPct;
+  if($('powerBrightPct')) $('powerBrightPct').textContent = powerBrightPct + '%';
   if($('cfgPowerClock')) $('cfgPowerClock').value = state.power_save_clock_sec ?? 10;
   const grid = $('grid');
   grid.innerHTML = '';
@@ -277,7 +285,7 @@ async function saveConfig(){
     enabled: Number($('cfgEnabled').value),
     power_save: Number($('cfgPowerSave').value),
     power_save_pct: Number($('cfgPowerPct').value),
-    power_save_bright: Number($('cfgPowerBright').value),
+    power_save_bright: Math.max(10, Math.min(900, Math.round(Number($('cfgPowerBright').value) * 9))),
     power_save_clock_sec: Number($('cfgPowerClock').value)
   };
   busy = true;
@@ -304,6 +312,13 @@ async function saveConfig(){
 $('btnShow').addEventListener('click', showNow);
 $('btnRefresh').addEventListener('click', fetchStyles);
 $('btnSaveCfg').addEventListener('click', saveConfig);
+
+/* 省电模式亮度滑块 1–100%（100% = 满亮度 900） */
+(function initPowerBrightSlider(){
+  const sl = $('cfgPowerBright'), out = $('powerBrightPct');
+  if(!sl) return;
+  sl.addEventListener('input', function(){ if(out) out.textContent = sl.value + '%'; });
+})();
 
 /* 屏幕亮度（通过同局域网设备 xwebd :8080 背光接口，1–100% 滑块） */
 const BACKLIGHT_API = location.protocol + '//' + location.hostname + ':8080/api/backlight';
