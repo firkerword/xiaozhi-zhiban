@@ -1959,37 +1959,34 @@ static void draw_status_battery_pixel(const clock_theme_t *th, int left_x, int t
     }
 }
 
-/* 顶部中间像素小猫表情包：每 2 秒切换一个表情 */
+/* 顶部中间简洁小号像素猫脸：33x27px，4 种表情每 2.5 秒切换 */
 static void draw_pixel_cat_face(const clock_theme_t *th, uint64_t phase_ms)
 {
-    static const char *head[11] = {
-        ".##........##.",
-        ".####....####.",
-        ".############.",
-        "##############",
-        "##############",
-        "##############",
-        "##############",
-        "##############",
-        "##############",
-        ".############.",
-        "..##########..",
+    static const char *head[9] = {
+        ".#.......#.",
+        ".##.....##.",
+        ".#########.",
+        "###########",
+        "###########",
+        "###########",
+        "###########",
+        ".#########.",
+        "..#######..",
     };
-    static const uint16_t holes[5][11] = {
-        /* 0 正常 */ {0,0,0,0, 0x618,0x618,0,0x0C0,0,0,0},
-        /* 1 眨眼 */ {0,0,0,0, 0,0x618,0,0x0C0,0,0,0},
-        /* 2 开心 */ {0,0,0,0, 0x408,0xA14,0,0x0C0,0x0C0,0,0},
-        /* 3 惊讶 */ {0,0,0,0, 0x618,0x618,0x618,0x0C0,0x0C0,0,0},
-        /* 4 眨眼笑 */ {0,0,0,0, 0x018,0x618,0x100,0x0C0,0,0,0},
+    static const uint16_t holes[4][9] = {
+        /* 正常 */ {0,0,0,0, 0x088,0,0x020,0,0},
+        /* 眨眼 */ {0,0,0,0, 0,0x18C,0x020,0,0},
+        /* 开心 */ {0,0,0,0, 0x088,0x154,0,0x070,0},
+        /* 惊讶 */ {0,0,0,0, 0x088,0x088,0x020,0x020,0},
     };
-    int kind = (int)((phase_ms % 10000ull) / 2000ull);
-    if (kind < 0 || kind > 4) kind = 0;
+    int kind = (int)((phase_ms % 10000ull) / 2500ull);
+    if (kind < 0 || kind > 3) kind = 0;
     const int cell = 3;
-    int x0 = 400 - (14 * cell) / 2;
-    int y0 = 26;
-    for (int r = 0; r < 11; r++) {
+    int x0 = 400 - (11 * cell) / 2;
+    int y0 = 30;
+    for (int r = 0; r < 9; r++) {
         uint16_t h = holes[kind][r];
-        for (int c = 0; c < 14; c++) {
+        for (int c = 0; c < 11; c++) {
             if (head[r][c] != '#') continue;
             if (h & (1u << c)) continue;
             draw_pixel_block(x0 + c * cell, y0 + r * cell, cell, cell, th->col_time);
@@ -1997,12 +1994,11 @@ static void draw_pixel_cat_face(const clock_theme_t *th, uint64_t phase_ms)
     }
 }
 
-/* 像素小猫在底部横线上奔跑（4 帧腾跃跑姿，带身体起伏与速度线）：10 秒一轮 */
+/* 像素小猫底部奔跑：前腿/后腿成对摆动的腾跃跑姿 + 轻微起伏 + 速度线，10 秒一轮 */
 static void draw_pixel_cat_scene(const clock_theme_t *th, uint64_t phase_ms)
 {
     const int cell = 3;
     const int line_y = 438;
-    /* 细横线 */
     draw_pixel_block(60, line_y, 680, 3, RGB565(76, 94, 118));
 
     int phase = (int)(phase_ms % 10000ull);
@@ -2010,12 +2006,12 @@ static void draw_pixel_cat_scene(const clock_theme_t *th, uint64_t phase_ms)
     const int x_right = 736 - 18 * cell;
     int x = x_left + (int)((long long)phase * (x_right - x_left) / 10000);
     int frame = (phase / 80) & 3;
-    int yoff = (frame == 1 || frame == 2) ? -1 : 0;
-    int y = line_y - 11 * cell + yoff * cell;
+    int yoff = (frame == 1 || frame == 2) ? -2 : 0;
+    int y = line_y - 11 * cell + yoff;
     uint16_t col = th->col_time;
 
-    /* 速度线（猫身后两条短横线，随猫一起前进） */
-    if (x > 40) {
+    /* 身后两条速度线 */
+    if (x > 42) {
         draw_pixel_block(x - 12, y + 5 * cell, 6, 3, RGB565(72, 88, 112));
         draw_pixel_block(x - 24, y + 5 * cell, 6, 3, RGB565(52, 66, 88));
     }
@@ -2026,7 +2022,7 @@ static void draw_pixel_cat_scene(const clock_theme_t *th, uint64_t phase_ms)
         for (int c = 3; c <= 11; c++) draw_pixel_block(x + c * cell, y + r * cell, cell, cell, col);
     for (int c = 4; c <= 10; c++) draw_pixel_block(x + c * cell, y + 7 * cell, cell, cell, col);
 
-    /* 头部（朝右）和耳朵 */
+    /* 头部（朝右）与两只耳朵 */
     draw_pixel_block(x + 12 * cell, y + 1 * cell, cell, cell, col);
     draw_pixel_block(x + 16 * cell, y + 1 * cell, cell, cell, col);
     for (int c = 11; c <= 13; c++) draw_pixel_block(x + c * cell, y + 2 * cell, cell, cell, col);
@@ -2039,44 +2035,36 @@ static void draw_pixel_cat_scene(const clock_theme_t *th, uint64_t phase_ms)
     for (int c = 12; c <= 17; c++) draw_pixel_block(x + c * cell, y + 6 * cell, cell, cell, col);
     for (int c = 13; c <= 16; c++) draw_pixel_block(x + c * cell, y + 7 * cell, cell, cell, col);
 
-    /* 尾巴（向后飘动，保持 4 连通） */
-    static const signed char tail[4][5][2] = {
-        { {2,5}, {1,5}, {0,5}, {-1,-1}, {-1,-1} },
-        { {2,5}, {1,5}, {1,4}, {0,4},  {-1,-1} },
-        { {2,5}, {1,5}, {1,6}, {0,6},  {-1,-1} },
-        { {2,5}, {1,5}, {0,5}, {-1,-1}, {-1,-1} },
+    /* 尾巴：向后飘动 */
+    static const signed char tail[4][4][2] = {
+        { {2,5}, {1,5}, {0,5}, {-1,-1} },
+        { {2,5}, {1,5}, {1,4}, {0,4} },
+        { {2,5}, {1,5}, {1,6}, {0,6} },
+        { {2,5}, {1,5}, {0,5}, {-1,-1} },
     };
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 4; i++) {
         int tx = tail[frame][i][0], ty = tail[frame][i][1];
         if (tx < 0) continue;
         draw_pixel_block(x + tx * cell, y + ty * cell, cell, cell, col);
     }
 
-    /* 4 帧腾跃腿部：接触伸展 → 腾空收腿 → 腾空伸腿 → 落地 */
+    /* 4 帧跑姿：伸展 → 收腿腾空 → 伸展腾空 → 落地 */
     static const signed char legs0[][2] = {
-        {4,8},{4,9},{3,9},{3,10},{2,10},
-        {6,8},{6,9},{5,9},{5,10},{4,10},
-        {9,8},{9,9},{10,9},{10,10},{11,10},
-        {11,8},{11,9},{12,9},{12,10},{13,10},
+        {4,8},{3,9},{4,9},{3,10},
+        {6,8},{5,9},{6,9},{5,10},
+        {9,8},{9,9},{10,9},{10,10},
+        {11,8},{11,9},{12,9},{12,10},
     };
     static const signed char legs1[][2] = {
-        {4,8},{4,9},{5,9}, {5,8},{5,9},{6,9},
-        {11,8},{11,9},{10,9}, {10,8},{10,9},{9,9},
-    };
-    static const signed char legs2[][2] = {
-        {4,8},{3,8},{3,9},{2,9},
-        {11,8},{12,8},{12,9},{13,9},
+        {4,8},{4,9}, {6,8},{6,9}, {9,8},{9,9}, {11,8},{11,9},
     };
     static const signed char legs3[][2] = {
-        {4,8},{4,9},{4,10},
-        {6,8},{5,8},{5,9},{5,10},
-        {10,8},{10,9},{11,9},{11,10},
-        {11,8},{11,9},{12,9},{12,10},{13,10},
+        {4,8},{4,9},{4,10}, {6,8},{6,9},{6,10},
+        {9,8},{9,9},{9,10}, {11,8},{11,9},{11,10},
     };
     const signed char (*legs)[2] = legs0;
     int leg_n = (int)(sizeof(legs0) / sizeof(legs0[0]));
     if (frame == 1) { legs = legs1; leg_n = (int)(sizeof(legs1) / sizeof(legs1[0])); }
-    else if (frame == 2) { legs = legs2; leg_n = (int)(sizeof(legs2) / sizeof(legs2[0])); }
     else if (frame == 3) { legs = legs3; leg_n = (int)(sizeof(legs3) / sizeof(legs3[0])); }
     for (int i = 0; i < leg_n; i++) {
         int lx = legs[i][0], ly = legs[i][1];
