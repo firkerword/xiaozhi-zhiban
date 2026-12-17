@@ -44,9 +44,9 @@ tune_oom() {
         name=""
         read name 2>/dev/null < "$p/comm" || continue
         case "$name" in
-            manager|launcher|sair_main|xclock|msg_server|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|smart_player|audio_service|wifiNetd|eventlogd|xwebd)
+            manager|launcher|sair_main|xclock|msg_server|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|smart_player|audio_service|olmedia_service|wifiNetd|eventlogd|xwebd)
                 target=-300 ;;
-            music_player|olmedia_service)
+            music_player)
                 target=500 ;;
             *)
                 continue ;;
@@ -59,12 +59,13 @@ tune_oom() {
     done
 }
 
-# smart_player is required by launcher/wiki UI (missing it causes 3s timeouts and
-# menu lag), so keep it protected. Only gracefully stop music_player/olmedia_service
-# to free RAM; OOM-killing smart_player/music_player triggers manager reboot.
+# smart_player and olmedia_service are required by launcher UI (missing either
+# causes ~3s timeout on every menu launch), so keep them protected. Only stop
+# music_player (about 14MB) to free RAM; OOM-killing smart_player/music_player
+# triggers manager reboot.
 disable_optional_media() {
     killed=""
-    for name in music_player olmedia_service; do
+    for name in music_player; do
         pids=$(pidof "$name" 2>/dev/null)
         if [ -n "$pids" ]; then
             kill $pids 2>/dev/null
@@ -124,8 +125,8 @@ while true; do
         detail=$(rss_summary)
         log_line "ok free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
-    # Poll quickly right after boot so music_player/olmedia are stopped before
-    # they can exhaust RAM; settle to a 15s interval afterwards.
-    if [ "$loop" -lt 10 ]; then sleep 2; else sleep 15; fi
+    # Poll quickly right after boot and keep a short interval so music_player
+    # (spawned on demand by wechat) is stopped before it exhausts RAM.
+    if [ "$loop" -lt 15 ]; then sleep 2; else sleep 5; fi
     loop=$((loop + 1))
 done
