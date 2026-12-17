@@ -45,7 +45,7 @@ tune_oom() {
         name=""
         read name 2>/dev/null < "$p/comm" || continue
         case "$name" in
-            manager|launcher|sair_main|xclock|msg_server|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|smart_player|audio_service|olmedia_service|music_player|wifiNetd|eventlogd|xwebd)
+            init|memwatch.sh|manager|launcher|sair_main|xclock|msg_server|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|smart_player|audio_service|olmedia_service|music_player|wifiNetd|eventlogd|xwebd)
                 target=-300 ;;
             *)
                 continue ;;
@@ -59,9 +59,9 @@ tune_oom() {
 }
 
 # Original media services stay enabled. Only as a last-resort emergency, when
-# free memory is nearly zero AND page cache is also exhausted, stop music_player
-# (local media playback; manager restarts it on demand). Never stop
-# olmedia_service/smart_player here: launcher menu clicks wait ~3s without them.
+# free memory gets critically low, gracefully stop music_player (local media
+# playback; manager restarts it on demand). Never stop olmedia_service or
+# smart_player here: launcher menu clicks wait ~3s without them.
 disable_optional_media() {
     pids=$(pidof music_player 2>/dev/null)
     if [ -n "$pids" ]; then
@@ -85,7 +85,7 @@ while true; do
     now=$(date +%s)
     tune_oom
     read_mem; free=$MEMFREE; cache=$MEMCACHED
-    if [ -n "$free" ] && [ "$free" -lt 300 ] && [ -n "$cache" ] && [ "$cache" -lt 2000 ]; then
+    if [ -n "$free" ] && [ "$free" -lt 800 ]; then
         disable_optional_media
     fi
     lp=$(launcher_pids); set -- $lp; n=$#
@@ -119,7 +119,7 @@ while true; do
         detail=$(rss_summary)
         log_line "ok free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
-    # Poll quickly right after boot, then settle to a light 10s interval.
-    if [ "$loop" -lt 15 ]; then sleep 2; else sleep 10; fi
+    # Poll quickly right after boot and whenever memory is tight.
+    if [ "$loop" -lt 15 ] || { [ -n "$free" ] && [ "$free" -lt 1000 ]; }; then sleep 2; else sleep 10; fi
     loop=$((loop + 1))
 done
