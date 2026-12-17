@@ -4,6 +4,11 @@
 
 设计：
 - 青色像素大眼 + 白色高光 + 深色瞳孔；眼睛整体上移，嘴巴与底部字幕留出足够间距
+- 表情命名与眼型参考 esp32-sh1106-oled-emojis-web 的 18 种情绪
+  （normal / angry / glee / happy / sad / worried / focused / annoyed /
+    surprised / skeptic / frustrated / unimpressed / sleepy / suspicious /
+    squint / furious / scared / awe），重绘为凯伦像素风
+- 嘴巴不使用 O 型/空心圆嘴，改用微笑、平线、波浪、咬牙、撇嘴等形状
 - 每个像素块定义为一个单矩形 DefineShape，用 PlaceObject2 矩阵平移到目标位置
   （避开设备 Swfdec/MMM 播放器对单 shape 多路径的兼容问题）
 - 支持待机眨眼、聆听左右看、睡眠 Zzz、18 种情绪表情，以及触摸/重力感应表情
@@ -21,7 +26,7 @@ GAP = 4
 COLORS = {
     '#': (1, (0, 229, 255)),     # 青色主像素
     '*': (2, (235, 250, 255)),   # 白色高光
-    'p': (3, (255, 105, 150)),   # 粉色（爱心/腮红/嘴）
+    'p': (3, (255, 105, 150)),   # 粉色（眉毛/腮红/爱心/汗水）
     'd': (4, (0, 120, 150)),     # 暗青（辅助）
     'o': None,                    # 瞳孔留空（露出背景）
 }
@@ -74,24 +79,224 @@ HAPPY_EYES = [
     ".......",
     ".......",
 ]
-RELAXED_EYES = [
+GLEE_EYES = [
     ".......",
     ".......",
-    ".......",
-    "..###..",
-    ".#...#.",
+    ".#####.",
+    "##...##",
+    "#.....#",
     ".......",
     ".......",
     ".......",
 ]
-ANGRY_EYES = [
+ANGRY_L = [
     ".......",
-    ".......",
+    "##.....",
+    "####...",
     "#######",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+]
+ANGRY_R = [
+    ".......",
+    ".....##",
+    "...####",
+    "#######",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+]
+FURIOUS_L = [
+    "##.....",
+    "####...",
+    "######.",
+    "#######",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+]
+FURIOUS_R = [
+    ".....##",
+    "...####",
+    ".######",
+    "#######",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+]
+SAD_L = [
+    ".......",
+    "....##.",
+    "..####.",
+    ".#####.",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+]
+SAD_R = [
+    ".......",
+    ".##....",
+    ".####..",
+    ".#####.",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+]
+SCARED_L = [
+    "....##.",
+    "..####.",
+    ".#####.",
+    "#######",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+]
+SCARED_R = [
+    ".##....",
+    ".####..",
+    ".#####.",
+    "#######",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+]
+WORRIED_SMALL = [
+    ".......",
+    "..###..",
+    ".#####.",
     "##*oo##",
     "###oo##",
     ".#####.",
     "..###..",
+    ".......",
+]
+FOCUSED_EYES = [
+    ".......",
+    ".......",
+    ".#####.",
+    "##*oo##",
+    "###oo##",
+    ".#####.",
+    ".......",
+    ".......",
+]
+ANNOYED_L = [
+    ".......",
+    ".......",
+    "#######",
+    "##*oo##",
+    "#######",
+    ".......",
+    ".......",
+    ".......",
+]
+ANNOYED_R = [
+    ".......",
+    ".......",
+    ".#####.",
+    "##*oo##",
+    ".#####.",
+    ".......",
+    ".......",
+    ".......",
+]
+SURPRISED_EYES = [
+    "..###..",
+    ".#####.",
+    "#######",
+    "##**o##",
+    "###oo##",
+    "#######",
+    ".#####.",
+    "..###..",
+]
+SKEPTIC_SMALL = [
+    ".......",
+    ".......",
+    "..####.",
+    ".#####.",
+    "##*oo##",
+    "###oo##",
+    ".#####.",
+    ".......",
+]
+UNIMPRESSED_L = [
+    ".......",
+    ".......",
+    "#######",
+    "##*oo##",
+    ".#####.",
+    ".......",
+    ".......",
+    ".......",
+]
+UNIMPRESSED_R = [
+    ".......",
+    ".......",
+    ".#####.",
+    "##*oo##",
+    "###oo##",
+    "#######",
+    ".#####.",
+    ".......",
+]
+SLEEPY_L = [
+    ".......",
+    ".......",
+    "..###..",
+    ".#####.",
+    "##*oo##",
+    ".#####.",
+    ".......",
+    ".......",
+]
+SLEEPY_R = [
+    ".......",
+    ".......",
+    ".#####.",
+    "##*oo##",
+    "###oo##",
+    ".#####.",
+    ".......",
+    ".......",
+]
+SUSPICIOUS_L = [
+    ".......",
+    ".......",
+    "..###..",
+    ".#####.",
+    "##*oo##",
+    "###oo##",
+    ".#####.",
+    ".......",
+]
+SUSPICIOUS_R = [
+    ".......",
+    ".......",
+    "#######",
+    "##*oo##",
+    "#######",
+    ".......",
+    ".......",
+    ".......",
+]
+SQUINT_SMALL = [
+    ".......",
+    ".......",
+    "..###..",
+    ".#####.",
+    ".##*##.",
+    "..###..",
+    ".......",
     ".......",
 ]
 LOVE_EYES = [
@@ -102,26 +307,6 @@ LOVE_EYES = [
     ".ppppp.",
     "..ppp..",
     "...p...",
-    ".......",
-]
-COOL_EYES = [
-    ".......",
-    ".......",
-    "#######",
-    "##*oooo",
-    "#######",
-    ".......",
-    ".......",
-    ".......",
-]
-SLEEP_EYES = [
-    ".......",
-    ".......",
-    ".......",
-    ".......",
-    "#######",
-    ".......",
-    ".......",
     ".......",
 ]
 DIZZY_EYES_A = [
@@ -145,15 +330,18 @@ DIZZY_EYES_B = [
     ".......",
 ]
 
-MOUTH_LINE = ["..###.."]
+# 所有嘴巴均为实心/线条/弧线，不使用 O 型或空心环
+MOUTH_LINE = [".#####."]
+MOUTH_TINY = ["..###.."]
 MOUTH_SMILE = [".#...#.", "..###.."]
 MOUTH_HAPPY = ["##...##", ".#####."]
+MOUTH_GLEE = ["##...##", "#######", ".#####."]
+MOUTH_SMIRK = ["..####.", ".##...."]
 MOUTH_FROWN = [".#####.", "##...##"]
 MOUTH_SMALL_FROWN = ["..###..", ".#...#."]
-MOUTH_OPEN = [".#####.", "#.....#", ".#####."]
-MOUTH_O = ["..###..", ".#...#.", "..###.."]
-MOUTH_KISS = ["..ppp.."]
-MOUTH_WAVY = ["#.#.#.#"]
+MOUTH_WAVY = ["#.#.#.#", ".#.#.#."]
+MOUTH_TEETH = [".#####.", "#.#.#.#", ".#####."]
+MOUTH_GASP = ["..###..", "..###.."]
 
 
 class BitWriter:
@@ -221,7 +409,8 @@ def define_block_shape(cid, rgb):
     eb = 12
     for ex, ey in ((PX * 20, 0), (0, PX * 20), (-PX * 20, 0), (0, -PX * 20)):
         sw.bit(1); sw.bit(1); sw.ub(4, eb - 2); sw.bit(1)
-        sw.sb(eb, ex); sw.sb(eb, ey)
+        sw.sb(eb, ex)
+        sw.sb(eb, ey)
     for _ in range(6):
         sw.bit(0)
     out += sw.bytes()
@@ -344,9 +533,9 @@ def make_listening_frames():
     look_right = list(OPEN)
     look_right[3] = "###*oo#"
     look_right[4] = "###ooo#"
-    base = {'eyes': OPEN, 'mouth': MOUTH_O}
-    left = {'eyes': look_left, 'mouth': MOUTH_O}
-    right = {'eyes': look_right, 'mouth': MOUTH_O}
+    base = {'eyes': OPEN, 'mouth': MOUTH_SMILE}
+    left = {'eyes': look_left, 'mouth': MOUTH_SMILE}
+    right = {'eyes': look_right, 'mouth': MOUTH_SMILE}
     frames = []
     seq = [base, left, left, base, right, right, base, base]
     for i, f in enumerate(seq):
@@ -358,8 +547,8 @@ def make_listening_frames():
         frames.append(cells)
         for _ in range(2):
             frames.append(cells)
-    half = {'eyes': BLINK_HALF, 'mouth': MOUTH_O}
-    closed = {'eyes': BLINK_CLOSED, 'mouth': MOUTH_O}
+    half = {'left': BLINK_HALF, 'right': BLINK_HALF, 'mouth': MOUTH_SMILE}
+    closed = {'left': BLINK_CLOSED, 'right': BLINK_CLOSED, 'mouth': MOUTH_SMILE}
     frames += [cells_for_face(half), cells_for_face(closed), cells_for_face(half), cells_for_face(base)]
     return frames
 
@@ -367,9 +556,9 @@ def make_listening_frames():
 def make_sleep_frames():
     z1 = ["#####", "...#.", "..#..", ".#...", "#####"]
     z2 = ["####", "..#.", ".#..", "####"]
-    face = {'eyes': SLEEP_EYES, 'mouth': MOUTH_LINE,
+    face = {'left': SLEEPY_L, 'right': SLEEPY_R, 'mouth': MOUTH_TINY,
             'extras': [(z1, 628, 60), (z2, 694, 24)]}
-    face2 = {'eyes': SLEEP_EYES, 'mouth': MOUTH_LINE,
+    face2 = {'left': SLEEPY_L, 'right': SLEEPY_R, 'mouth': MOUTH_TINY,
              'extras': [(z2, 636, 52), (z1, 700, 18)]}
     return [cells_for_face(face if i % 2 == 0 else face2) for i in range(8)]
 
@@ -382,7 +571,6 @@ def make_dizzy_frames():
         eyes = DIZZY_EYES_A if i % 2 == 0 else DIZZY_EYES_B
         face = {'eyes': eyes, 'mouth': MOUTH_WAVY}
         cells = cells_for_face(face)
-        # 两颗环绕星星
         positions = [(150, 40), (596, 40), (620, 96), (150, 96)]
         for k in range(2):
             x, y = positions[(i + k * 2) % 4]
@@ -391,47 +579,70 @@ def make_dizzy_frames():
     return frames
 
 
-# 表情定义
+# 公共小装饰
+CHEEKS = [(["p", "p"], 190, 236), (["p", "p"], 566, 236)]
+ANGRY_BROWS = [(["ppp", ".pp"], 180, 32), (["ppp", "pp."], 540, 32)]
+TEARS = [(["p", "*"], 200, 228), (["p", "*"], 552, 228)]
+SWEAT = [(["p", "p"], 620, 86), (["p", "p"], 640, 126)]
+RAISED_BROWS = [(["##"], 196, 36), (["##"], 556, 36)]
+ONE_BROW = [(["ppp"], 540, 32)]
+SPARKLES = [(["*.*", ".*.", "*.*"], 630, 52), (["*.*", ".*.", "*.*"], 110, 116)]
+
+
+# 18 种情绪表情（命名参考 esp32-sh1106-oled-emojis-web）
 EXPRESSIONS = {
-    'neutral': {'eyes': OPEN, 'mouth': MOUTH_LINE},
+    'normal': {'eyes': OPEN, 'mouth': MOUTH_LINE},
+    'angry': {'left': ANGRY_L, 'right': ANGRY_R, 'mouth': MOUTH_FROWN,
+              'extras': ANGRY_BROWS},
+    'glee': {'eyes': GLEE_EYES, 'mouth': MOUTH_GLEE,
+             'extras': CHEEKS + [SPARKLES[0]]},
     'happy': {'eyes': HAPPY_EYES, 'mouth': MOUTH_HAPPY,
-              'extras': [(["p", "p"], 196, 240), (["p", "p"], 574, 240)]},
-    'sad': {'eyes': OPEN, 'mouth': MOUTH_FROWN,
-            'extras': [(["p"], 210, 240), (["p"], 560, 240)]},
-    'cry': {'eyes': BLINK_HALF, 'mouth': MOUTH_FROWN,
-            'extras': [(["p", "*"], 200, 232), (["p", "*"], 552, 232)]},
-    'angry': {'eyes': ANGRY_EYES, 'mouth': MOUTH_FROWN,
-              'extras': [(["ppp", ".pp"], 180, 36), (["ppp", "pp."], 540, 36)]},
-    'serious': {'eyes': COOL_EYES, 'mouth': MOUTH_LINE},
-    'surprised': {'eyes': OPEN, 'mouth': MOUTH_OPEN,
-                  'extras': [(["##"], 196, 40), (["##"], 556, 40)]},
-    'shy': {'eyes': OPEN, 'mouth': MOUTH_SMILE,
-            'extras': [(["ppp"], 190, 238), (["ppp"], 566, 238)]},
+              'extras': CHEEKS},
+    'sad': {'left': SAD_L, 'right': SAD_R, 'mouth': MOUTH_FROWN,
+            'extras': TEARS},
+    'worried': {'left': WORRIED_SMALL, 'right': OPEN, 'mouth': MOUTH_SMALL_FROWN,
+                'extras': SWEAT[:1]},
+    'focused': {'eyes': FOCUSED_EYES, 'mouth': MOUTH_LINE},
+    'annoyed': {'left': ANNOYED_L, 'right': ANNOYED_R, 'mouth': MOUTH_WAVY},
+    'surprised': {'eyes': SURPRISED_EYES, 'mouth': MOUTH_GASP,
+                  'extras': RAISED_BROWS},
+    'skeptic': {'left': OPEN, 'right': SKEPTIC_SMALL, 'mouth': MOUTH_SMIRK,
+                'extras': ONE_BROW},
+    'frustrated': {'left': ANGRY_L, 'right': ANGRY_R, 'mouth': MOUTH_TEETH,
+                   'extras': ANGRY_BROWS},
+    'unimpressed': {'left': UNIMPRESSED_L, 'right': UNIMPRESSED_R, 'mouth': MOUTH_LINE},
+    'sleepy': {'left': SLEEPY_L, 'right': SLEEPY_R, 'mouth': MOUTH_TINY},
+    'suspicious': {'left': SUSPICIOUS_L, 'right': SUSPICIOUS_R, 'mouth': MOUTH_SMIRK,
+                   'extras': ONE_BROW},
+    'squint': {'left': OPEN, 'right': SQUINT_SMALL, 'mouth': MOUTH_SMILE},
+    'furious': {'left': FURIOUS_L, 'right': FURIOUS_R, 'mouth': MOUTH_TEETH,
+                'extras': ANGRY_BROWS},
+    'scared': {'left': SCARED_L, 'right': SCARED_R, 'mouth': MOUTH_WAVY,
+               'extras': SWEAT},
+    'awe': {'eyes': OPEN, 'mouth': MOUTH_HAPPY,
+            'extras': CHEEKS + SPARKLES},
+}
+
+# 内部衍生表情（不单独出贴纸）
+DERIVED = {
+    'cry': {'left': SAD_L, 'right': SAD_R, 'mouth': MOUTH_SMALL_FROWN,
+            'extras': TEARS},
     'loving': {'eyes': LOVE_EYES, 'mouth': MOUTH_SMILE},
-    'kiss': {'eyes': HAPPY_EYES, 'mouth': MOUTH_KISS},
-    'confident': {'eyes': COOL_EYES, 'mouth': MOUTH_HAPPY},
-    'sleepy': {'eyes': BLINK_HALF, 'mouth': MOUTH_LINE},
-    'confused': {'left': OPEN, 'right': BLINK_HALF, 'mouth': MOUTH_WAVY,
-                 'extras': [(["ppp", "..p", ".p.", "ppp"], 640, 50)]},
-    'relaxed': {'eyes': RELAXED_EYES, 'mouth': MOUTH_SMILE},
-    'cool': {'eyes': COOL_EYES, 'mouth': MOUTH_HAPPY},
-    'fear': {'eyes': OPEN, 'mouth': MOUTH_OPEN,
-             'extras': [(["#", "#"], 238, 226), (["#", "#"], 514, 226)]},
-    'dizzy': {'eyes': DIZZY_EYES_A, 'mouth': MOUTH_WAVY},
-    'grim': {'eyes': ANGRY_EYES, 'mouth': MOUTH_LINE},
 }
 
 # 触摸/重力感应单独动画
 TOUCH_EXPRESSIONS = {
     'touch_face_cute': {'eyes': HAPPY_EYES, 'mouth': MOUTH_HAPPY,
-                        'extras': [(["p.p"], 190, 242), (["p.p"], 566, 242)]},
-    'touch_face_angery': {'eyes': ANGRY_EYES, 'mouth': MOUTH_FROWN,
-                          'extras': [(["ppp", ".pp"], 180, 36), (["ppp", "pp."], 540, 36)]},
-    'touch_forehead': {'eyes': BLINK_HALF, 'mouth': MOUTH_OPEN,
-                       'extras': [(["ppp"], 640, 50), (["#"], 400, 238)]},
-    'hit_mouth': {'eyes': OPEN, 'mouth': MOUTH_OPEN},
-    'hit_nose': {'eyes': OPEN, 'mouth': MOUTH_O},
-    'poke_eye_angry': {'eyes': ANGRY_EYES, 'mouth': MOUTH_FROWN},
+                        'extras': CHEEKS},
+    'touch_face_angery': {'left': ANGRY_L, 'right': ANGRY_R, 'mouth': MOUTH_FROWN,
+                          'extras': ANGRY_BROWS},
+    'touch_forehead': {'left': WORRIED_SMALL, 'right': OPEN, 'mouth': MOUTH_WAVY,
+                       'extras': SWEAT[:1]},
+    'hit_mouth': {'eyes': SURPRISED_EYES, 'mouth': MOUTH_GASP,
+                  'extras': RAISED_BROWS},
+    'hit_nose': {'left': OPEN, 'right': SKEPTIC_SMALL, 'mouth': MOUTH_SMALL_FROWN},
+    'poke_eye_angry': {'left': FURIOUS_L, 'right': FURIOUS_R, 'mouth': MOUTH_WAVY,
+                       'extras': ANGRY_BROWS},
 }
 
 
@@ -481,8 +692,12 @@ def main():
     os.makedirs(files_dir, exist_ok=True)
     os.makedirs(stickers_dir, exist_ok=True)
 
+    all_faces = dict(EXPRESSIONS)
+    all_faces.update(DERIVED)
+    all_faces.update(TOUCH_EXPRESSIONS)
+
     outputs = {
-        "idle.swf": blink_timeline(EXPRESSIONS['neutral'], 14),
+        "idle.swf": blink_timeline(EXPRESSIONS['normal'], 14),
         "recognize.swf": make_listening_frames(),
         "sleep.swf": make_sleep_frames(),
     }
@@ -491,14 +706,14 @@ def main():
         "sad.swf": "sad",
         "cry.swf": "cry",
         "angery.swf": "angry",
-        "serious.swf": "serious",
-        "be_cool.swf": "cool",
-        "complacent.swf": "relaxed",
-        "Confused.swf": "confused",
-        "worship.swf": "happy",
-        "\u767e\u79d1\u95ee\u7b54\u5f62\u8c61.swf": "neutral",
+        "serious.swf": "focused",
+        "be_cool.swf": "unimpressed",
+        "complacent.swf": "glee",
+        "Confused.swf": "skeptic",
+        "worship.swf": "awe",
+        "百科问答形象.swf": "normal",
         "gsensor/dizziness.swf": "__DIZZY__",
-        "gsensor/fear.swf": "fear",
+        "gsensor/fear.swf": "scared",
         "gsensor/pitiful.swf": "sad",
         "idle/hit_mouth.swf": "hit_mouth",
         "idle/hit_nose.swf": "hit_nose",
@@ -511,7 +726,7 @@ def main():
         "touch_face_angery.swf": "touch_face_angery",
         "touch_forehead.swf": "touch_forehead",
         "dizziness.swf": "__DIZZY__",
-        "fear.swf": "fear",
+        "fear.swf": "scared",
         "hit_mouth.swf": "hit_mouth",
     }
     for fname, ex in root_map.items():
@@ -520,32 +735,32 @@ def main():
         elif ex in TOUCH_EXPRESSIONS:
             outputs[fname] = blink_timeline(TOUCH_EXPRESSIONS[ex], 8)
         else:
-            outputs[fname] = blink_timeline(EXPRESSIONS[ex], 10)
+            outputs[fname] = blink_timeline(all_faces[ex], 10)
     cmd_map = {
         "cmd_emotion/happy.swf": "happy",
         "cmd_emotion/cry.swf": "cry",
         "cmd_emotion/angry.swf": "angry",
         "cmd_emotion/sad.swf": "sad",
-        "cmd_emotion/serious.swf": "serious",
-        "cmd_emotion/grim.swf": "grim",
-        "cmd_emotion/fear.swf": "fear",
-        "cmd_emotion/shy.swf": "shy",
+        "cmd_emotion/serious.swf": "focused",
+        "cmd_emotion/grim.swf": "frustrated",
+        "cmd_emotion/fear.swf": "scared",
+        "cmd_emotion/shy.swf": "happy",
     }
     for fname, ex in cmd_map.items():
-        outputs[fname] = blink_timeline(EXPRESSIONS[ex], 10)
+        outputs[fname] = blink_timeline(all_faces[ex], 10)
     sentiment_map = {
-        "hai_pa.swf": "fear", "hai_xiu.swf": "shy", "wei_qu.swf": "sad",
+        "hai_pa.swf": "scared", "hai_xiu.swf": "happy", "wei_qu.swf": "worried",
         "ke_lian.swf": "sad", "kai_xin.swf": "happy", "nan_guo.swf": "sad",
-        "zhu_fu.swf": "happy", "sheng_qi.swf": "angry", "jing_ya.swf": "surprised",
-        "ji_du.swf": "loving", "jing_ti.swf": "fear", "an_xin.swf": "relaxed",
-        "fang_song.swf": "relaxed", "cong_bai.swf": "shy", "si_nian.swf": "loving",
-        "qi_dai.swf": "loving", "mi_mang.swf": "confused", "hun_shui.swf": "dizzy",
-        "de_yi.swf": "confident", "fan_zao.swf": "angry",
-        "jiao_lv.swf": "fear", "leng_ku.swf": "cool", "tong_ku.swf": "cry",
-        "yan_su.swf": "serious", "zeng_hen.swf": "angry",
+        "zhu_fu.swf": "glee", "sheng_qi.swf": "angry", "jing_ya.swf": "surprised",
+        "ji_du.swf": "suspicious", "jing_ti.swf": "suspicious", "an_xin.swf": "normal",
+        "fang_song.swf": "squint", "cong_bai.swf": "awe", "si_nian.swf": "loving",
+        "qi_dai.swf": "loving", "mi_mang.swf": "skeptic", "hun_shui.swf": "sleepy",
+        "de_yi.swf": "glee", "fan_zao.swf": "annoyed",
+        "jiao_lv.swf": "worried", "leng_ku.swf": "unimpressed", "tong_ku.swf": "cry",
+        "yan_su.swf": "focused", "zeng_hen.swf": "furious",
     }
     for fname, ex in sentiment_map.items():
-        outputs[f"sentiment/{fname}"] = blink_timeline(EXPRESSIONS[ex], 10)
+        outputs[f"sentiment/{fname}"] = blink_timeline(all_faces[ex], 10)
 
     total = 0
     for rel, frames in outputs.items():
