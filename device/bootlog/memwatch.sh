@@ -31,7 +31,7 @@ rss_summary() {
     awk '/^Name:[ \t]/{n=$2} /^VmRSS:/{r[n]+=$2} END{printf "launcher=%dk sair=%dk xclock=%dk msg=%dk audio=%dk", r["launcher"], r["sair_main"], r["xclock"], r["msg_server"], r["audio_service"]}' /proc/[0-9]*/status 2>/dev/null
 }
 tune_oom() {
-    for name in manager launcher sair_main xclock msg_server mqtt_handle mqtt_handle.bin; do
+    for name in manager launcher sair_main xclock msg_server mqtt_handle mqtt_handle.bin smart_player; do
         for p in $(pidof "$name" 2>/dev/null); do
             cur=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
             if [ "$cur" != "-300" ]; then
@@ -39,7 +39,7 @@ tune_oom() {
             fi
         done
     done
-    for name in smart_player music_player olmedia_service; do
+    for name in music_player olmedia_service; do
         for p in $(pidof "$name" 2>/dev/null); do
             cur=$(cat "/proc/$p/oom_score_adj" 2>/dev/null)
             if [ "$cur" != "500" ]; then
@@ -49,16 +49,29 @@ tune_oom() {
     done
 }
 
-# NOTE: do NOT kill smart_player/music_player/olmedia_service here. launcher/wiki
-# call smart_player via send_service_cmd on every menu paint/app launch; when the
-# service is dead each call blocks ~3s on sock_connect timeout, making menu swipe
-# very laggy and voice wake take ~10s. Keep factory media services running.
+# smart_player is required by launcher/wiki UI (missing it causes 3s timeouts and
+# menu lag), so keep it protected. Only gracefully stop music_player/olmedia_service
+# to free RAM; OOM-killing smart_player/music_player triggers manager reboot.
+disable_optional_media() {
+    killed=""
+    for name in music_player olmedia_service; do
+        pids=$(pidof "$name" 2>/dev/null)
+        if [ -n "$pids" ]; then
+            kill $pids 2>/dev/null
+            killed="$killed $name"
+        fi
+    done
+    if [ -n "$killed" ]; then
+        log_line "MEDIA stopped optional:$killed"
+    fi
+}
 
 now=$(date +%s)
 free=$(memfree); cache=$(cached)
 lp=$(launcher_pids); set -- $lp; n=$#
 detail=$(rss_summary)
 tune_oom
+disable_optional_media
 log_line "memwatch start free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} $detail"
 last_alert=0
 last_beat=$now
@@ -67,6 +80,7 @@ last_reclaim=0
 while true; do
     now=$(date +%s)
     tune_oom
+    disable_optional_media
     free=$(memfree); cache=$(cached)
     lp=$(launcher_pids); set -- $lp; n=$#
     wx=$(pidof mqtt_handle 2>/dev/null)

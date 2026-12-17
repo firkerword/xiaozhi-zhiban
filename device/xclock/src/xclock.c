@@ -328,6 +328,9 @@ static int g_tap_x = 0;
 static int g_tap_y = 0;
 static int g_key_input = 0;
 static int g_last_key_code = 0;
+static uint64_t g_status_dbl_tap_ms = 0;
+static int g_status_dbl_tap_x = 0;
+static int g_status_dbl_tap_y = 0;
 static uint64_t g_touch_abs_ms = 0;
 static int g_settings_sel = 0;
 static int g_abs_tap_armed = 0;
@@ -5594,6 +5597,33 @@ int main(int argc, char **argv)
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) g_voice_end_ms = 0;
             if (g_sim_wake) g_sim_wake = 0;
+            /* ???????????????? */
+            if ((g_abs_tap_ready || g_tap_pending) && g_cfg.enabled && g_sair_idle && !sair_active) {
+                int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
+                int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
+                if (ty >= 0 && ty <= 90) {
+                    uint64_t tnow = mono_ms();
+                    if (g_status_dbl_tap_ms && tnow - g_status_dbl_tap_ms <= 600 &&
+                        abs(tx - g_status_dbl_tap_x) <= 200 && abs(ty - g_status_dbl_tap_y) <= 90) {
+                        g_status_dbl_tap_ms = 0;
+                        int gr = enter_clock("status-double-tap");
+                        if (gr == 0) {
+                            log_msg("status bar double-tap -> enter clock");
+                            g_tap_pending = 0;
+                            g_abs_tap_ready = 0;
+                            g_abs_tap_armed = 0;
+                            continue;
+                        }
+                        if (gr != -2) log_msg("status double-tap enter clock failed (%d)", gr);
+                    } else {
+                        g_status_dbl_tap_ms = tnow;
+                        g_status_dbl_tap_x = tx;
+                        g_status_dbl_tap_y = ty;
+                    }
+                } else {
+                    g_status_dbl_tap_ms = 0;
+                }
+            }
             g_tap_pending = 0;
             g_abs_tap_ready = 0;
             g_abs_tap_armed = 0;
