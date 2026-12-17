@@ -18,24 +18,23 @@
     },
     {
       "id": "eyes-karen",
-      "name": "像素眼表情包",
-      "version": "1.6.0",
+      "name": "凯伦像素眼表情包",
+      "version": "1.7.0",
       "type": "eyes_style",
-      "description": "融合凯伦像素眼与经典 emo 表情包：一个入口安装，安装后可切换原厂动画 / 凯伦像素眼 / 经典 emo 三种表情包（120 个动画 + 36 张预览表情）",
+      "description": "参考 esp32-sh1106-oled-emojis-web 的 18 种情绪像素眼 SWF 风格包：60 个动画 + 18 张 PNG 表情预览；支持应用凯伦像素眼或恢复原厂动画，切换采用镜像内原子替换，不卸载挂载点。",
       "manifest": "eyes-karen/manifest.json",
       "plugin_name": "eyes",
       "plugin_binary": "eyes-karen/xwplug-eyes",
       "style_id": "karen",
       "style_root": "eyes/karen",
-      "files_count": 120,
-      "size": 423804,
-      "stickers_count": 36,
-      "plugin_size": 13352,
-      "plugin_sha256": "e30873cf88ea1093384fc82f82e1c472f7e08d97c5f6458293eacafea33ebfcf",
-      "sticker_packs_count": 2,
+      "files_count": 60,
+      "size": 363864,
+      "stickers_count": 18,
+      "plugin_size": 60980,
+      "plugin_sha256": "d4c52dd94317705268a01c2aef9aff17dc2d60a35ee3bddb544a0ad80a9d8c1d",
+      "sticker_packs_count": 1,
       "style_ids": [
-        "karen",
-        "emo"
+        "karen"
       ]
     },
     {
