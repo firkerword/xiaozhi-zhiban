@@ -19,7 +19,7 @@
     {
       "id": "eyes-karen",
       "name": "像素眼表情包",
-      "version": "1.8.1",
+      "version": "1.8.2",
       "type": "eyes_style",
       "description": "包含凯伦像素眼与原生 OLED 表情包（参考 esp32-sh1106-oled-emojis-web 的 18 种情绪几何眼，纯白圆角眼 + 黑底）：共 120 个 SWF 动画 + 2 组 36 张 PNG 预览；安装后在原厂动画 / 凯伦像素眼 / OLED 表情之间原子切换。",
       "manifest": "eyes-karen/manifest.json",
@@ -28,7 +28,7 @@
       "style_id": "karen",
       "style_root": "eyes/karen",
       "files_count": 120,
-      "size": 463513,
+      "size": 596688,
       "stickers_count": 36,
       "plugin_size": 60980,
       "plugin_sha256": "d4c52dd94317705268a01c2aef9aff17dc2d60a35ee3bddb544a0ad80a9d8c1d",

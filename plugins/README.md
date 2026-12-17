@@ -70,7 +70,7 @@ POST http://<设备IP>:8080/api/plugin/wakecfg/config
 
 设备自带网页 `http://<设备IP>:8090/` 已内置「唤醒词设置」入口，手机在同一局域网可直接打开使用，不依赖 HA。
 
-## 眼睛风格插件（eyes-karen 1.8.0，凯伦像素眼 + OLED 表情包）
+## 眼睛风格插件（eyes-karen 1.8.2，凯伦像素眼 + OLED 表情包）
 
 - 管理插件：`xwplug-eyes`（源码 `device/xwebd/plugins/xwplug_eyes.c`），安装为 `/var/upgrade/plugins/xwplug-eyes`
 - 风格目录：`/var/upgrade/eyes/karen/` 与 `/var/upgrade/eyes/oled/`，各含 `files.list` 与 60 个 SWF 文件（根目录 / `cmd_emotion` / `sentiment` / `gsensor` / `idle` / 根目录触摸与头晕别名）；manifest `styles` 数组列出两套文件，安装器逐个上传。
@@ -97,7 +97,7 @@ curl http://<设备IP>:8080/api/plugin/eyes/status
 - 重启后 `xwplug-eyes` 会按 `/var/upgrade/xwplug_eyes.conf` 自动恢复，失败不影响原厂动画；`reset` 会把已覆盖文件恢复为原厂符号链接/移除补充文件。
 - 对话表情：`sair` 4.2.8 将 LLM `emotion` 映射为中文 `sentiment` 通过 `0x23A` 广播，wiki 播放 `sentiment/*.swf`，因此对话中表情会随情绪变化。
 - 凯伦像素眼：去掉所有嘴巴，仅保留 9x10 像素眼（PX=14，单眼 158×176，左右对称居中），18 种情绪像素化重绘。
-- OLED 表情包：完整移植 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 的 128×64 SH1106 EyeDrawer 与 18 种 FaceExpression（Normal / Angry / Glee / Happy / Sad / Worried / Focused / Annoyed / Surprised / Skeptic / Frustrated / Unimpressed / Sleepy / Suspicious / Squint / Furious / Scared / Awe），黑底纯白圆角几何眼；用单多边形矢量 SWF 形状绘制（每个文件仅 2 个 DefineShape，无锯齿），通过 PlaceObject 矩阵动画实现呼吸、眨眼及默认表情的视线移动，播放轻量不卡顿。
+- OLED 表情包：完整移植 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 的 128×64 SH1106 EyeDrawer 与 18 种 FaceExpression（Normal / Angry / Glee / Happy / Sad / Worried / Focused / Annoyed / Surprised / Skeptic / Frustrated / Unimpressed / Sleepy / Suspicious / Squint / Furious / Scared / Awe），黑底纯白圆角几何眼；按 4.2 倍缩放、中心 (400,212) 放置于字幕胶囊上方。为兼容设备 Swfdec/MMM 播放器，使用 2px 水平扫描细条合并的简单矩形 DefineShape + 纯平移 PlaceObject2（不使用复杂多边形状或缩放矩阵），默认/聆听表情带左右视线漂移、轻微上下浮动与眨眼，其余表情带眨眼；避免唤醒时播放器卡顿或延迟进入对话界面。
 - `plugins/eyes-karen/stickers/` 与 `stickers-oled/` 各提供 18 张 PNG 预览。
 
 ## 编译 wakecfg 插件

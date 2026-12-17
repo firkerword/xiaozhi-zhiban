@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Generate vector OLED geometric-eye SWF pack from esp32-sh1106-oled-emojis-web.
+"""Generate OLED geometric-eye SWF pack from esp32-sh1106-oled-emojis-web.
 
 Ports the 128x64 SH1106 EyeDrawer + 18 FaceExpression presets from
-lsa709680-source/esp32-sh1106-oled-emojis-web (MIT) and emits smooth SWF
-vector shapes (one polygon shape per eye, animated via placement matrices).
-Black background, white eyes, gentle breathing/look, periodic blink.
+lsa709680-source/esp32-sh1106-oled-emojis-web (MIT).
+
+Device player compatibility: every block is a simple single-rectangle
+DefineShape placed with translate-only matrices (same scheme as the Karen
+pixel pack; avoids complex multi-edge shapes that make Swfdec/MMM stall).
+Smooth edges come from 2px scanline strips merged vertically where possible.
+Default/idle eyes also get gaze drift + blink; other expressions blink.
 """
 import math
 import os
@@ -20,7 +24,10 @@ import gen_karen as G  # noqa: E402
 from oled_presets import EXPRESSIONS, PRESETS  # noqa: E402
 
 OW, OH = 128, 64
-SCALE = 7.0
+SCALE = 4.2
+DEV_CX, DEV_CY = 400.0, 212.0
+STRIP_H = 2
+BLINK_H = 6
 EYE_RGB = (235, 250, 255)
 BG_RGB = (0, 0, 0)
 LEFT_CX, RIGHT_CX, EYE_CY = 40, 88, 32
@@ -65,8 +72,8 @@ def eye_geometry(cfg, cx, cy):
     }
 
 
-def _arc(pts, cx, cy, r, a0, a1, steps=12, include_start=False):
-    for i in range(0 if include_start else 1, steps + 1):
+def _arc(pts, cx, cy, r, a0, a1, steps=12):
+    for i in range(1, steps + 1):
         t = a0 + (a1 - a0) * i / steps
         pts.append((cx + r * math.cos(t), cy + r * math.sin(t)))
 
@@ -89,8 +96,8 @@ def eye_polygon(cfg, cx, cy):
         _arc(pts, BLx, BLy, rb, math.pi / 2, math.pi)
     pts.append((TLx - rt, TLy))
     if rt > 0:
-        _arc(pts, TLx, TLy, rt, math.pi, 3 * math.pi / 2, include_start=False)
-        pts.pop()  # last arc point equals start point
+        _arc(pts, TLx, TLy, rt, math.pi, 3 * math.pi / 2)
+        pts.pop()
     out = []
     for p in pts:
         if not out or abs(p[0] - out[-1][0]) > 1e-6 or abs(p[1] - out[-1][1]) > 1e-6:
@@ -100,92 +107,126 @@ def eye_polygon(cfg, cx, cy):
     return out
 
 
-def shape_local_points(poly, cx, cy):
-    pts = []
-    for x, y in poly:
-        dx = int(round((x - cx) * SCALE * 20))
-        dy = int(round((y - cy) * SCALE * 20))
-        if not pts or (pts[-1][0] != dx or pts[-1][1] != dy):
-            pts.append((dx, dy))
-    if len(pts) > 1 and pts[0] == pts[-1]:
-        pts.pop()
-    return pts
+def poly_to_device(poly):
+    return [((x - OW / 2.0) * SCALE + DEV_CX, (y - OH / 2.0) * SCALE + DEV_CY) for x, y in poly]
 
 
-def define_polygon_shape(cid, pts, rgb):
-    xs = [p[0] for p in pts]
-    ys = [p[1] for p in pts]
+def poly_to_strips(pts):
+    rects = []
+    prev = None
+    y = 0
+    while y < G.H:
+        yc = y + STRIP_H / 2.0
+        xs = []
+        n = len(pts)
+        for i in range(n):
+            x1, y1 = pts[i]
+            x2, y2 = pts[(i + 1) % n]
+            if (y1 <= yc < y2) or (y2 <= yc < y1):
+                xs.append(x1 + (yc - y1) * (x2 - x1) / (y2 - y1))
+        if xs:
+            xs.sort()
+            x0 = int(round(xs[0]))
+            x1 = int(round(xs[-1]))
+            x0 = max(0, min(G.W, x0))
+            x1 = max(0, min(G.W, x1))
+        else:
+            x0 = x1 = 0
+        if x1 > x0:
+            if prev and prev[0] == x0 and prev[1] == x1 and prev[3] == y:
+                prev = (x0, x1, prev[2], y + STRIP_H)
+            else:
+                if prev:
+                    rects.append((prev[0], prev[2], prev[1] - prev[0], prev[3] - prev[2]))
+                prev = (x0, x1, y, y + STRIP_H)
+        elif prev:
+            rects.append((prev[0], prev[2], prev[1] - prev[0], prev[3] - prev[2]))
+            prev = None
+        y += STRIP_H
+    if prev:
+        rects.append((prev[0], prev[2], prev[1] - prev[0], prev[3] - prev[2]))
+    return rects
+
+
+def expr_rects(expr):
+    ex = EXPRESSIONS[expr]
+    left = apply_preset(ex["left"], True)
+    right = apply_preset(ex["right"], False)
+    lr = poly_to_strips(poly_to_device(eye_polygon(left, LEFT_CX, EYE_CY)))
+    rr = poly_to_strips(poly_to_device(eye_polygon(right, RIGHT_CX, EYE_CY)))
+    return lr, rr
+
+
+def blink_bars(lr, rr):
+    bars = []
+    for side in (lr, rr):
+        if not side:
+            continue
+        xmin = min(r[0] for r in side)
+        xmax = max(r[0] + r[2] for r in side)
+        ymin = min(r[1] for r in side)
+        ymax = max(r[1] + r[3] for r in side)
+        cy = int(round((ymin + ymax) / 2.0 - BLINK_H / 2.0))
+        bars.append((xmin, cy, xmax - xmin, BLINK_H))
+    return bars
+
+
+def shift_rects(rects, dx, dy):
+    return [(r[0] + dx, r[1] + dy, r[2], r[3]) for r in rects]
+
+
+def define_rect_shape(cid, w_px, h_px, rgb):
+    w = int(round(w_px * 20))
+    h = int(round(h_px * 20))
     out = bytearray()
     out += struct.pack("<H", cid)
-    out += G.rect_bits(min(xs), max(xs), min(ys), max(ys), 15)
+    out += G.rect_bits(0, w, 0, h)
     out += bytes([1, 0]) + bytes(rgb) + bytes([0, 0x10])
     sw = G.BitWriter()
     for b in (0, 0, 0, 1, 0, 1):
         sw.bit(b)
     sw.ub(5, 15)
-    sw.sb(15, pts[0][0])
-    sw.sb(15, pts[0][1])
+    sw.sb(15, 0)
+    sw.sb(15, 0)
     sw.ub(1, 1)
-    edges = []
-    n = len(pts)
-    for i in range(n):
-        x0, y0 = pts[i]
-        x1, y1 = pts[(i + 1) % n]
-        dx, dy = x1 - x0, y1 - y0
-        if dx or dy:
-            edges.append((dx, dy))
-    maxd = max(max(abs(dx), abs(dy)) for dx, dy in edges)
+    maxd = max(abs(w), abs(h))
     eb = max(3, maxd.bit_length() + 1)
-    for dx, dy in edges:
+    for ex, ey in ((w, 0), (0, h), (-w, 0), (0, -h)):
         sw.bit(1)
         sw.bit(1)
         sw.ub(4, eb - 2)
         sw.bit(1)
-        sw.sb(eb, dx)
-        sw.sb(eb, dy)
+        sw.sb(eb, ex)
+        sw.sb(eb, ey)
     for _ in range(6):
         sw.bit(0)
     out += sw.bytes()
     return G.tag(22, bytes(out))
 
 
-def matrix_full(tx_px, ty_px, sx, sy):
-    bw = G.BitWriter()
-    if abs(sx - 1.0) < 1e-5 and abs(sy - 1.0) < 1e-5:
-        bw.bit(0)
-    else:
-        bw.bit(1)
-        bw.ub(5, 20)
-        bw.sb(20, int(round(sx * 65536)))
-        bw.sb(20, int(round(sy * 65536)))
-    bw.bit(0)
-    bw.ub(5, 15)
-    bw.sb(15, int(round(tx_px * 20)))
-    bw.sb(15, int(round(ty_px * 20)))
-    return bw.bytes()
-
-
-def place_full(char_id, depth, x_px, y_px, sx, sy):
-    payload = bytes([0x06]) + struct.pack("<HH", depth, char_id) + matrix_full(x_px, y_px, sx, sy)
-    return G.tag(26, payload)
-
-
-def build_swf(shape_defs, frames, fps=12):
+def build_swf(frames, fps=12):
+    shape_ids = {}
+    shape_defs = []
+    for fr in frames:
+        for (x, y, w, h) in fr:
+            key = (w, h)
+            if key not in shape_ids:
+                cid = len(shape_ids) + 1
+                shape_ids[key] = cid
+                shape_defs.append((cid, w, h))
     body = bytearray()
     body += G.tag(69, b"\x10\x00\x00\x00")
     body += G.tag(9, bytes(BG_RGB))
-    shape_ids = {}
-    for idx, (key, pts) in enumerate(shape_defs, 1):
-        shape_ids[key] = idx
-        body += define_polygon_shape(idx, pts, EYE_RGB)
+    for cid, w, h in shape_defs:
+        body += define_rect_shape(cid, w, h, EYE_RGB)
     prev_n = 0
     prev_frame = None
     for fr in frames:
         if fr != prev_frame:
             for d in range(1, prev_n + 1):
                 body += G.remove_at(d)
-            for idx, (key, x, y, sx, sy) in enumerate(fr, 1):
-                body += place_full(shape_ids[key], idx, x, y, sx, sy)
+            for idx, (x, y, w, h) in enumerate(fr, 1):
+                body += G.place_at(shape_ids[(w, h)], idx, x, y)
             prev_n = len(fr)
             prev_frame = fr
         body += G.show_frame()
@@ -247,38 +288,6 @@ SENTIMENT_MAP = {
 }
 
 
-def eye_centers():
-    lx = (LEFT_CX - OW / 2.0) * SCALE + G.W / 2.0
-    rx = (RIGHT_CX - OW / 2.0) * SCALE + G.W / 2.0
-    cy = (EYE_CY - OH / 2.0) * SCALE + G.H / 2.0
-    return lx, rx, cy
-
-
-def make_animation_frames(expr, configs):
-    left_cfg, right_cfg = configs
-    lcx, rcx, cy = eye_centers()
-    normal = (expr == "Normal")
-    n_frames = 48 if normal else 24
-    blink_at = {30: 0.45, 31: 1.0, 32: 0.45} if normal else {18: 0.45, 19: 1.0, 20: 0.45}
-    frames = []
-    for i in range(n_frames):
-        t = 2.0 * math.pi * i / n_frames
-        sy_b = 1.0 + 0.028 * math.sin(t * 2.0)
-        sx_b = 1.0 + 0.012 * math.sin(t + 0.7)
-        b = blink_at.get(i, 0.0)
-        lx_off = 2.2 * math.sin(t) if normal else 0.0
-        ly_off = 0.7 * math.sin(t * 2.0) if normal else 0.0
-        fr = []
-        for key, cx, cfg in (("L", lcx, left_cfg), ("R", rcx, right_cfg)):
-            target = min(1.0, 2.0 / max(1.0, float(cfg["Height"])))
-            sy = sy_b * (1.0 - b * (1.0 - target))
-            sx = sx_b
-            fr.append((key, round(cx + lx_off * SCALE, 3), round(cy + ly_off * SCALE, 3),
-                       round(sx, 4), round(sy, 4)))
-        frames.append(fr)
-    return frames
-
-
 def write_preview(path, expr):
     ex = EXPRESSIONS[expr]
     left = apply_preset(ex["left"], True)
@@ -302,20 +311,28 @@ def main():
 
     cache = {}
 
-    def build_for_expr(expr):
-        if expr in cache:
-            return cache[expr]
-        ex = EXPRESSIONS[expr]
-        left = apply_preset(ex["left"], True)
-        right = apply_preset(ex["right"], False)
-        lpoly = eye_polygon(left, LEFT_CX, EYE_CY)
-        rpoly = eye_polygon(right, RIGHT_CX, EYE_CY)
-        lpts = shape_local_points(lpoly, LEFT_CX, EYE_CY)
-        rpts = shape_local_points(rpoly, RIGHT_CX, EYE_CY)
-        shape_defs = [("L", lpts), ("R", rpts)]
-        frames = make_animation_frames(expr, (left, right))
-        data = build_swf(shape_defs, frames, fps=12)
-        cache[expr] = data
+    def swf_for(expr, animated):
+        key = (expr, animated)
+        if key in cache:
+            return cache[key]
+        lr, rr = expr_rects(expr)
+        open_rects = lr + rr
+        bars = blink_bars(lr, rr)
+        if animated:
+            frames = []
+            n = 48
+            for i in range(n):
+                t = 2.0 * math.pi * i / n
+                dx = int(round(math.sin(t) * 4.2))
+                dy = int(round(math.sin(2.0 * t) * 1.6))
+                if i in (30, 31):
+                    frames.append(shift_rects(bars, dx, dy))
+                else:
+                    frames.append(shift_rects(open_rects, dx, dy))
+        else:
+            frames = [open_rects] * 10 + [bars, bars] + [open_rects] * 8
+        data = build_swf(frames, fps=12)
+        cache[key] = data
         return data
 
     outputs = dict(ROOT_MAP)
@@ -323,14 +340,17 @@ def main():
         outputs["sentiment/" + fn] = expr
 
     total = 0
+    max_size = 0
     for target, expr in outputs.items():
-        data = build_for_expr(expr)
+        animated = target in ("idle.swf", "recognize.swf")
+        data = swf_for(expr, animated)
         path = os.path.join(out_dir, target)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(data)
         total += len(data)
-    print("oled vector swf files", len(outputs), "bytes", total)
+        max_size = max(max_size, len(data))
+    print("oled strip swf files", len(outputs), "bytes", total, "max", max_size)
 
     for expr in sorted(EXPRESSIONS.keys()):
         write_preview(os.path.join(sticker_dir, expr.lower() + ".png"), expr)
