@@ -1,8 +1,9 @@
 #!/bin/sh
 # memwatch.sh - lightweight memory / launcher / mqtt_handle monitor for 57MB RAM device.
 # - Heartbeat every 5 minutes, immediate anomaly logs every 10-15s.
-# - OOM score tuning: protects critical processes, marks optional media players sacrificial.
-# - Drops clean page cache when MemFree is very low (no flash writes).
+# - OOM score tuning: protects original system services from being OOM-killed.
+# - Never routinely stops original media services; only emergency-stops music_player
+#   if memory is truly exhausted (protects olmedia_service/smart_player which launcher needs).
 LOG=/var/upgrade/memwatch.log
 PIDF=/tmp/memwatch.pid
 MAXSZ=32768
@@ -44,10 +45,8 @@ tune_oom() {
         name=""
         read name 2>/dev/null < "$p/comm" || continue
         case "$name" in
-            manager|launcher|sair_main|xclock|msg_server|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|smart_player|audio_service|olmedia_service|wifiNetd|eventlogd|xwebd)
+            manager|launcher|sair_main|xclock|msg_server|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|smart_player|audio_service|olmedia_service|music_player|wifiNetd|eventlogd|xwebd)
                 target=-300 ;;
-            music_player)
-                target=500 ;;
             *)
                 continue ;;
         esac
@@ -59,21 +58,15 @@ tune_oom() {
     done
 }
 
-# smart_player and olmedia_service are required by launcher UI (missing either
-# causes ~3s timeout on every menu launch), so keep them protected. Only stop
-# music_player (about 14MB) to free RAM; OOM-killing smart_player/music_player
-# triggers manager reboot.
+# Original media services stay enabled. Only as a last-resort emergency, when
+# free memory is nearly zero AND page cache is also exhausted, stop music_player
+# (local media playback; manager restarts it on demand). Never stop
+# olmedia_service/smart_player here: launcher menu clicks wait ~3s without them.
 disable_optional_media() {
-    killed=""
-    for name in music_player; do
-        pids=$(pidof "$name" 2>/dev/null)
-        if [ -n "$pids" ]; then
-            kill $pids 2>/dev/null
-            killed="$killed $name"
-        fi
-    done
-    if [ -n "$killed" ]; then
-        log_line "MEDIA stopped optional:$killed"
+    pids=$(pidof music_player 2>/dev/null)
+    if [ -n "$pids" ]; then
+        kill $pids 2>/dev/null
+        log_line "EMERGENCY stopped music_player (pids=$pids)"
     fi
 }
 
@@ -82,7 +75,6 @@ read_mem; free=$MEMFREE; cache=$MEMCACHED
 lp=$(launcher_pids); set -- $lp; n=$#
 detail=$(rss_summary)
 tune_oom
-disable_optional_media
 log_line "memwatch start free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} $detail"
 last_alert=$now
 last_beat=$now
@@ -92,8 +84,10 @@ loop=0
 while true; do
     now=$(date +%s)
     tune_oom
-    disable_optional_media
     read_mem; free=$MEMFREE; cache=$MEMCACHED
+    if [ -n "$free" ] && [ "$free" -lt 300 ] && [ -n "$cache" ] && [ "$cache" -lt 2000 ]; then
+        disable_optional_media
+    fi
     lp=$(launcher_pids); set -- $lp; n=$#
     wx=$(pidof mqtt_handle 2>/dev/null)
     if [ -n "$free" ] && [ "$free" -lt 500 ] && [ -n "$cache" ] && [ "$cache" -gt 4000 ] \
@@ -125,8 +119,7 @@ while true; do
         detail=$(rss_summary)
         log_line "ok free=${free}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
-    # Poll quickly right after boot and keep a short interval so music_player
-    # (spawned on demand by wechat) is stopped before it exhausts RAM.
-    if [ "$loop" -lt 15 ]; then sleep 2; else sleep 5; fi
+    # Poll quickly right after boot, then settle to a light 10s interval.
+    if [ "$loop" -lt 15 ]; then sleep 2; else sleep 10; fi
     loop=$((loop + 1))
 done
