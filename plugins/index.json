@@ -38,6 +38,27 @@
       ]
     },
     {
+      "id": "eyes-oled",
+      "name": "OLED 灵动大眼表情包",
+      "version": "1.0.0",
+      "type": "eyes_style",
+      "description": "参考 OLED-Moving-Eyes-Arduino 128x64 单色大眼素材制作：白底大眼 + 黑色瞳孔，支持上下左右斜视、眨眼、睡眼、困惑、哭泣、生气、瞪眼、眼镜等表情，包含 60 个动画 SWF 与 21 张 PNG 预览；与凯伦像素眼可独立共存、切换。",
+      "manifest": "eyes-oled/manifest.json",
+      "plugin_name": "eyes",
+      "plugin_binary": "eyes-oled/xwplug-eyes",
+      "style_id": "oled",
+      "style_root": "eyes/oled",
+      "files_count": 60,
+      "size": 380104,
+      "stickers_count": 21,
+      "plugin_size": 60980,
+      "plugin_sha256": "d4c52dd94317705268a01c2aef9aff17dc2d60a35ee3bddb544a0ad80a9d8c1d",
+      "sticker_packs_count": 1,
+      "style_ids": [
+        "oled"
+      ]
+    },
+    {
       "id": "battery",
       "name": "电池守护",
       "version": "1.1.1",
