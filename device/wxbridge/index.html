@@ -9,17 +9,20 @@
   body { margin: 0; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
          background: #f2f4f8; color: #1d2330; display: flex; flex-direction: column; height: 100vh; }
   header { padding: 12px 16px; background: #2b4593; color: #fff; font-size: 17px; font-weight: 600;
-           display: flex; justify-content: space-between; align-items: center; }
+           display: flex; justify-content: space-between; align-items: center; gap: 10px; }
   header small { font-weight: 400; opacity: .8; font-size: 12px; }
+  #clear { padding: 6px 10px; font-size: 12px; background: #c0392b; border-radius: 8px; }
   #list { flex: 1; overflow-y: auto; padding: 14px 12px; display: flex; flex-direction: column; gap: 10px; }
   .msg { max-width: 82%; padding: 9px 12px; border-radius: 14px; font-size: 15px; line-height: 1.45;
          word-break: break-word; white-space: pre-wrap; }
   .in { align-self: flex-start; background: #fff; border: 1px solid #e2e6ef; }
   .out { align-self: flex-end; background: #ffd35a; color: #2b2200; }
-  .meta { font-size: 11px; opacity: .65; margin-top: 4px; }
+  .meta { font-size: 11px; opacity: .65; margin-top: 4px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .voice a { color: inherit; font-weight: 600; text-decoration: none; }
   .failed { border: 1px solid #e35b5b; }
   .failed .meta { color: #b22; opacity: 1; }
+  .del { background: none; border: 0; padding: 0; color: #b23; font-size: 11px; cursor: pointer; text-decoration: underline; }
+  .out .del { color: #7a4a00; }
   footer { padding: 10px 12px; background: #fff; border-top: 1px solid #e2e6ef; display: flex; flex-wrap: wrap; gap: 8px; }
   #text { flex: 1; min-width: 180px; padding: 10px 12px; border: 1px solid #cfd5e3; border-radius: 10px; font-size: 16px; outline: none; }
   button { padding: 10px 16px; border: 0; border-radius: 10px; background: #2b4593; color: #fff; font-size: 15px; cursor: pointer; }
@@ -30,7 +33,10 @@
 </style>
 </head>
 <body>
-<header><span>微聊 · 本地家庭</span><small>设备原版界面同步</small></header>
+<header>
+  <span>微聊 · 本地家庭 <small>设备原版界面同步</small></span>
+  <button id="clear">清空全部</button>
+</header>
 <div id="list"></div>
 <footer>
   <input id="text" placeholder="输入文字消息…" maxlength="300" autocomplete="off">
@@ -39,7 +45,7 @@
     语音(AMR)：<input id="voice" type="file" accept=".amr,audio/amr">
     <button id="sendVoice">发送语音</button>
   </div>
-  <div id="hint">文字会直接显示在设备原版「微聊」界面；设备按住说话录制的语音也会出现在这里。</div>
+  <div id="hint">文字/语音会直接显示在设备原版「微聊」界面；设备按住说话录制的语音也会出现在这里。</div>
 </footer>
 <script>
 const listEl = document.getElementById('list');
@@ -49,10 +55,29 @@ function fmtTs(ts) {
   if (!ts || ts.length < 12) return '';
   return ts.slice(4,6)+'-'+ts.slice(6,8)+' '+ts.slice(8,10)+':'+ts.slice(10,12)+':'+ts.slice(12,14);
 }
-function addLine(div, cls, text) {
+function addMeta(div, text, del) {
   const el = document.createElement('div');
-  el.className = 'meta ' + (cls || '');
-  el.textContent = text;
+  el.className = 'meta';
+  const span = document.createElement('span');
+  span.textContent = text;
+  el.appendChild(span);
+  if (del) {
+    const b = document.createElement('button');
+    b.className = 'del';
+    b.textContent = '删除';
+    b.onclick = async (ev) => {
+      ev.stopPropagation();
+      if (!confirm('确定删除这条微聊消息？')) return;
+      try {
+        const r = await fetch('/api/delete?dir=' + encodeURIComponent(del.dir) + '&name=' + encodeURIComponent(del.name), {method:'POST'});
+        const j = await r.json();
+        if (!j.ok) { alert('删除失败: ' + (j.error || r.status)); return; }
+        lastSig = '';
+        await refresh();
+      } catch (e) { alert('删除失败: ' + e); }
+    };
+    el.appendChild(b);
+  }
   div.appendChild(el);
 }
 async function refresh() {
@@ -65,30 +90,38 @@ async function refresh() {
     lastSig = sig;
     const nearBottom = listEl.scrollHeight - listEl.scrollTop - listEl.clientHeight < 80;
     listEl.innerHTML = '';
+    if (!j.items.length) {
+      const empty = document.createElement('div');
+      empty.style.cssText = 'text-align:center;color:#99a;padding:30px 0;font-size:14px;';
+      empty.textContent = '暂无微聊消息';
+      listEl.appendChild(empty);
+    }
     for (const it of j.items) {
       const d = document.createElement('div');
       d.className = 'msg ' + (it.dir === 'out' ? 'out' : 'in');
       if (it.failed) d.classList.add('failed');
+      const dir = it.type === 'text' ? 'text' : (it.type === 'voice' ? 'voice' : (it.type === 'photo' ? 'photo' : 'video'));
+      const del = {dir: dir, name: it.name};
       if (it.type === 'text') {
         d.textContent = it.text || '';
-        addLine(d, '', (it.dir === 'in' ? '家人' : '我') + ' · ' + fmtTs(it.ts) + (it.failed ? ' · 未发送' : ''));
+        addMeta(d, (it.dir === 'in' ? '家人' : '我') + ' · ' + fmtTs(it.ts) + (it.failed ? ' · 未发送' : ''), del);
       } else if (it.type === 'voice') {
         const v = document.createElement('div');
         v.className = 'voice';
         const a = document.createElement('a');
-        a.href = '/files/' + (it.dir === 'out' || it.failed ? 'voice' : 'voice') + '/' + encodeURIComponent(it.name);
+        a.href = '/files/voice/' + encodeURIComponent(it.name);
         a.textContent = '▶ 语音消息';
         a.target = '_blank';
         v.appendChild(a);
         d.appendChild(v);
-        addLine(d, '', (it.dir === 'in' ? '家人' : '我') + ' · ' + fmtTs(it.ts) + ' · ' + Math.round((it.size||0)/1024) + 'KB' + (it.failed ? ' · 未发送' : ''));
+        addMeta(d, (it.dir === 'in' ? '家人' : '我') + ' · ' + fmtTs(it.ts) + ' · ' + Math.round((it.size||0)/1024) + 'KB' + (it.failed ? ' · 未发送' : ''), del);
         const au = document.createElement('audio');
         au.controls = true; au.preload = 'none';
         au.src = a.href; au.style.width = '100%'; au.style.marginTop = '6px';
         d.appendChild(au);
       } else {
         d.textContent = '[' + it.type + '] ' + it.name;
-        addLine(d, '', fmtTs(it.ts));
+        addMeta(d, fmtTs(it.ts), del);
       }
       listEl.appendChild(d);
     }
@@ -120,7 +153,19 @@ async function sendVoice() {
   lastSig = '';
   await refresh();
 }
+async function clearAll() {
+  if (!confirm('确定清空全部微聊历史消息？此操作不可恢复（包括旧的未发送语音）。')) return;
+  try {
+    const r = await fetch('/api/clear', {method:'POST'});
+    const j = await r.json();
+    if (!j.ok) { alert('清空失败: ' + (j.error || r.status)); return; }
+    lastSig = '';
+    await refresh();
+    alert('已清空 ' + (j.removed || 0) + ' 条本地记录');
+  } catch (e) { alert('清空失败: ' + e); }
+}
 document.getElementById('send').onclick = sendText;
+document.getElementById('clear').onclick = clearAll;
 textEl.addEventListener('keydown', e => { if (e.key === 'Enter') sendText(); });
 document.getElementById('sendVoice').onclick = sendVoice;
 refresh(); setInterval(refresh, 2000);

@@ -682,6 +682,62 @@ static void url_decode(const char *in, char *out, size_t outsz)
     out[o] = '\0';
 }
 
+static int query_param(const char *query, const char *key, char *out, size_t outsz)
+{
+    out[0] = '\0';
+    if (!query || !query[0]) return -1;
+    size_t klen = strlen(key);
+    const char *p = query;
+    while (*p) {
+        if (strncmp(p, key, klen) == 0 && p[klen] == '=') {
+            const char *v = p + klen + 1;
+            const char *amp = strchr(v, '&');
+            size_t len = amp ? (size_t)(amp - v) : strlen(v);
+            char tmp[256];
+            if (len >= sizeof(tmp)) len = sizeof(tmp) - 1;
+            memcpy(tmp, v, len);
+            tmp[len] = '\0';
+            url_decode(tmp, out, outsz);
+            return 0;
+        }
+        p = strchr(p, '&');
+        if (!p) break;
+        p++;
+    }
+    return -1;
+}
+
+static int resolve_msg_path(const char *dir, const char *name, char *path, size_t pathsz)
+{
+    if (!dir || !name || !name[0]) return -1;
+    if (strcmp(dir, "text") != 0 && strcmp(dir, "voice") != 0 &&
+        strcmp(dir, "photo") != 0 && strcmp(dir, "video") != 0)
+        return -1;
+    if (strchr(name, '/') || strstr(name, "..")) return -1;
+    snprintf(path, pathsz, WX_ROOT "/original/%s/%s", dir, name);
+    return 0;
+}
+
+static int clear_dir_msgs(const char *dirpath)
+{
+    DIR *d = opendir(dirpath);
+    if (!d) return 0;
+    int removed = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *n = de->d_name;
+        if (n[0] == '.') continue;
+        char path[512];
+        snprintf(path, sizeof(path), "%s/%s", dirpath, n);
+        struct stat st;
+        if (stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (unlink(path) == 0) removed++;
+        }
+    }
+    closedir(d);
+    return removed;
+}
+
 static void handle_http_client(int cfd)
 {
     struct timeval tv = { 4, 0 };
@@ -901,6 +957,62 @@ static void handle_http_client(int cfd)
                 http_send(cfd, 400, "application/json", e, strlen(e));
             }
         }
+    } else if (strcmp(method, "POST") == 0 && strcmp(target, "/api/delete") == 0) {
+        char dir[16] = "", name[200] = "";
+        query_param(query, "dir", dir, sizeof(dir));
+        query_param(query, "name", name, sizeof(name));
+        char path[512];
+        if (resolve_msg_path(dir, name, path, sizeof(path)) != 0) {
+            const char *e = "{\"ok\":false,\"error\":\"invalid dir/name\"}";
+            http_send(cfd, 400, "application/json", e, strlen(e));
+        } else {
+            struct stat st;
+            if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+                const char *e = "{\"ok\":false,\"error\":\"not found\"}";
+                http_send(cfd, 404, "application/json", e, strlen(e));
+            } else if (unlink(path) != 0) {
+                const char *e = "{\"ok\":false,\"error\":\"delete failed\"}";
+                http_send(cfd, 500, "application/json", e, strlen(e));
+            } else {
+                wx_log("delete %s/%s", dir, name);
+                pthread_mutex_lock(&g_wx_lock);
+                media_navi_update(path, 1, 0);
+                pthread_mutex_unlock(&g_wx_lock);
+                const char *e = "{\"ok\":true}";
+                http_send(cfd, 200, "application/json", e, strlen(e));
+            }
+        }
+    } else if (strcmp(method, "POST") == 0 && strcmp(target, "/api/clear") == 0) {
+        char dir[16] = "";
+        query_param(query, "dir", dir, sizeof(dir));
+        int removed = 0;
+        if (dir[0]) {
+            char dirpath[256];
+            if (strcmp(dir, "text") != 0 && strcmp(dir, "voice") != 0 &&
+                strcmp(dir, "photo") != 0 && strcmp(dir, "video") != 0) {
+                const char *e = "{\"ok\":false,\"error\":\"invalid dir\"}";
+                http_send(cfd, 400, "application/json", e, strlen(e));
+                free(full_body);
+                return;
+            }
+            snprintf(dirpath, sizeof(dirpath), WX_ROOT "/original/%s", dir);
+            removed += clear_dir_msgs(dirpath);
+        } else {
+            removed += clear_dir_msgs(WX_TEXT_DIR);
+            removed += clear_dir_msgs(WX_VOICE_DIR);
+            removed += clear_dir_msgs(WX_PHOTO_DIR);
+            removed += clear_dir_msgs(WX_VIDEO_DIR);
+            removed += clear_dir_msgs(WX_ROOT "/thumbnail");
+        }
+        wx_log("clear dir=%s removed=%d", dir[0] ? dir : "all", removed);
+        pthread_mutex_lock(&g_wx_lock);
+        media_navi_update(dir[0] && strcmp(dir, "text") == 0 ? WX_TEXT_DIR :
+                          (dir[0] && strcmp(dir, "voice") == 0 ? WX_VOICE_DIR : WX_ROOT "/original"),
+                          1, 0);
+        pthread_mutex_unlock(&g_wx_lock);
+        char resp[128];
+        int rn = snprintf(resp, sizeof(resp), "{\"ok\":true,\"removed\":%d}", removed);
+        http_send(cfd, 200, "application/json", resp, (size_t)rn);
     } else if (strcmp(method, "GET") == 0 && strcmp(target, "/api/status") == 0) {
         char resp[256];
         int rn = snprintf(resp, sizeof(resp), "{\"ok\":true,\"recording\":%d,\"port\":%d}", g_recording, HTTP_PORT);
