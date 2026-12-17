@@ -10,9 +10,9 @@
 
 - **语音助手 `sair`**：本地唤醒词、ASR、WebSocket 语音对话、TTS 播放、屏幕原生字幕、本地回声消除（NLMS）、MCP 工具调用、运行时可调参数、热更新、会话防息屏、每日使用时长限制。
 - **设备 Web `xwebd`**：设备 `:8080` HTTP API，支持状态/配置/文件/日志/进程/插件/升级管理；开机看门狗与异常回退。
-- **待机时钟 `xclock`**：无操作自动显示 800×480 时钟，9 款风格，长按 HOME 唤出，超时息屏，触摸/按键唤醒；支持机器端时钟设置、低电量省电、家庭留言、设备 Web `:8090`，以及设备端家庭聊天页（配置小智控制台地址后通过 `/api/chat/*` 拉取/发送消息，支持快捷回复与英文/数字/符号键盘输入，中文可用手机聊天页发送）。
+- **待机时钟 `xclock`**：无操作自动显示 800×480 时钟，9 款风格，长按 HOME 唤出，超时息屏，触摸/按键唤醒；支持机器端时钟设置、低电量省电、家庭留言、设备 Web `:8090`；另提供可选设备端家庭聊天页接口 `POST /api/chat/open`（配置 `CHAT_URL` 后通过 `/api/chat/*` 拉取/发送消息），不占用原厂微聊入口。
 - **launcher 菜单入口插件**：不修改原厂只读分区，通过独立 `.so` 插件 + 启动时 bind mount 改造菜单入口：
-  - 微聊 → 聊天（设备端家庭聊天页；未配置聊天服务地址或旧版 xclock 时回退家庭留言）
+  - 微聊：保留原厂微聊应用与界面（恢复原版样式，不覆盖 `/usr/lib/wechat.so`）
   - 推荐 → 时钟设置
   - AI课件 → AI助手（语音唤醒）
   - 售后 → 待机（立即显示时钟）
@@ -20,7 +20,7 @@
 - **自动回滚保护**：新增菜单插件首次启动需实际点击确认，未确认或异常时下次启动自动回滚。
 - **小智控制台（独立仓库）**：Home Assistant 加载项，提供待机时钟、设备 Panel、家庭留言桥接、MQTT 发现和 MCP 服务。
 - **云端插件仓库 `plugins/`**：插件索引和预编译文件放在主仓库 `plugins/`，设备无需 HA 即可安装；已提供 `wakecfg` 唤醒词设置插件，设备网页 `http://<设备IP>:8090/` 内置「唤醒词设置」入口，修改后重启设备生效。
-- **眼睛/对话界面风格插件**：`plugins/eyes-karen/` 提供凯伦风像素电脑脸风格包（青色像素大眼、白色高光、像素表情嘴、粉色声波条），18 种情绪参考 `esp32-sh1106-oled-emojis-web` 眼型重绘，不使用 O 型嘴；含待机/聆听/睡眠动画、18 种情绪表情、触摸/重力感应头晕动画（60 个 SWF）和 256×256 PNG 表情包；通过 `xwplug-eyes` 插件用 `/tmp` 合并目录覆盖 `/usr/local/resource/swf/`（支持原厂根目录缺失的 `touch_*.swf`/`dizziness.swf` 等文件），不修改只读系统分区，支持 `/api/plugin/eyes/apply`、`/reset`、`/status`，重启后自动恢复上次风格；`sair` 通过 `0x23A` 广播 `sentiment` 使对话表情随 LLM `emotion` 变化。
+- **眼睛/对话界面风格插件**：`plugins/eyes-karen/` 提供凯伦风像素电脑脸风格包（青色大号像素眼、白色高光、粉色声波条，已去掉嘴巴仅保留眼睛），18 种情绪参考 `esp32-sh1106-oled-emojis-web` 眼型重绘；含待机/聆听/睡眠动画、18 种情绪表情、触摸/重力感应头晕动画（60 个 SWF）和 256×256 PNG 表情包；通过 `xwplug-eyes` 插件用 `/tmp` 合并目录覆盖 `/usr/local/resource/swf/`（支持原厂根目录缺失的 `touch_*.swf`/`dizziness.swf` 等文件），不修改只读系统分区，支持 `/api/plugin/eyes/apply`、`/reset`、`/status`，重启后自动恢复上次风格；`sair` 通过 `0x23A` 广播 `sentiment` 使对话表情随 LLM `emotion` 变化。
 
 详细模块文档见 `device/xclock/README.md`、`device/assistant/`、`device/xwebd/`、`plugins/README.md`。
 
@@ -206,7 +206,7 @@ fi
 
 菜单插件采用独立 `.so` + 启动时 bind mount 方案，不修改原厂只读分区：
 
-1. 将插件文件放到 `/var/upgrade/menu_plugin/`（`family_msg.so`、`xclock_settings.so`、`assistant_wake.so`、`show_clock.so`、`next_style.so` 及配套 `launcher_zh_CN*.str`）。
+1. 将插件文件放到 `/var/upgrade/menu_plugin/`（`xclock_settings.so`、`assistant_wake.so`、`show_clock.so`、`next_style.so` 及配套 `launcher_zh_CN*.str`）。
 2. 将启动脚本 `menu_plugin_apply.sh` 放到 `/var/upgrade/menu_plugin_apply.sh` 并 `chmod 755`。
 3. 在 `/var/upgrade/test.sh` 末尾添加：
    ```sh
@@ -275,21 +275,21 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 - 设备待机时钟网页 `:8090` 新增「唤醒词设置」卡片，手机在同一局域网可直接打开配置，不依赖 HA 或电脑 Panel。
 - 后续菜单插件、眼睛 SWF 样式、家庭聊天等按同一插件格式发布，大资源按需下载到 `/tmp` 或外置存储。
 
-**凯伦风像素眼与 `eyes` 插件（1.2.0）**
+**凯伦风像素眼与 `eyes` 插件（1.3.0）**
 
-- 表情包 1.2.0：参考 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 的 18 种情绪命名与眼型设计，重绘为凯伦像素风 18 种表情（`normal / angry / glee / happy / sad / worried / focused / annoyed / surprised / skeptic / frustrated / unimpressed / sleepy / suspicious / squint / furious / scared / awe`）及 18 张同名 PNG 表情；彻底移除 O 型/空心圆嘴，改用微笑、平线、波浪、咬牙、撇嘴、小张口等非 O 嘴型，聆听界面改为柔和微笑嘴。
+- 表情包 1.3.0：按“只用眼睛”重做，去掉所有嘴巴，仅保留大号 9x10 像素眼（PX=24，眼睛整体放大居中、左右对称），靠眼型、眉毛、腮红、眼泪、汗滴、星星表达情绪；18 种情绪命名与眼型参考 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 重绘（`normal / angry / glee / happy / sad / worried / focused / annoyed / surprised / skeptic / frustrated / unimpressed / sleepy / suspicious / squint / furious / scared / awe`），含 18 张同名无嘴 PNG 表情；聆听、睡眠、触摸和头晕动画同步改为纯眼睛版本。
 - 美化 `plugins/eyes-karen/` 像素电脑脸风格包：青色像素大眼上移、嘴巴与底部字幕保持间距、布局更舒展；含 `idle`/`recognize`/`sleep` 动画、18 种情绪表情 SWF、触摸/重力感应动画及 18 张 PNG 表情包，共 60 个 SWF（覆盖原厂根目录 / `cmd_emotion` / `sentiment` / `gsensor` / `idle` 触摸资源，并补齐 wiki `emoj_flash` 所需根目录 `touch_face_cute.swf`、`touch_face_angery.swf`、`touch_forehead.swf`、`dizziness.swf`、`fear.swf`、`hit_mouth.swf`）。
 - `xwplug-eyes` 改为 `/tmp/eyes_orig` + `/tmp/eyes_merged` 合并目录覆盖：先镜像原厂 `/usr/local/resource/swf/`（目录真实创建、原文件符号链接），再复制风格文件覆盖并整体 bind mount 到 `/usr/local/resource/swf/`；能够提供原厂根目录不存在的新文件，同时保留原厂其它资源。`GET /api/plugin/eyes/status`、`POST /apply`、`POST /reset` 和重启自动恢复均支持，失败自动回滚，不修改只读系统分区。
 - `sair` 4.2.8：处理 LLM `emotion` 时除原 `MSG_SAIR_EMOTION(0x236)` 外，映射为中文情绪并通过 wiki 实际处理的 `0x23A` 云自定义命令广播 `{"sentiment":"高兴/生气/失望/惊讶/恐惧/..."}`，对话表情可随情绪切换（`api_server` 增加调试命令 `emote`）。
 - 修复自生成 SWF 的设备播放兼容问题（Swfdec/MMM 播放器：StraightEdgeRecord 的 NumBits 实际位宽为 NumBits+2；单 shape 多条路径改用单像素块 shape + `PlaceObject2` 平移复用；补齐 uClibc `__isoc99_sscanf` 兼容转发）。
 - 已在设备验证：`xwplug-eyes` 1.2.0 在线，应用 `karen` 后 60 个 SWF 覆盖成功（`merged:true`）；聆听（新微笑嘴）、高兴、生气等表情切换正常，无 O 型嘴且嘴巴与字幕间距合适；`reset` 可恢复原厂，重新 `apply` 正常；插件重启后自动恢复样式。`sair` 4.2.8 热更新运行正常。
 
-**设备端家庭聊天页与微聊入口**
+**设备端家庭聊天页（可选）**
 
-- `xclock` 新增设备端家庭聊天页：`POST /api/chat/open` 打开（launcher「微聊」入口调用），通过设备网页 `:8090`「时间设置」的 `CHAT_URL`（保存为 `xclock.conf` 的 `CHAT_URL=`，如 `http://<HA地址>:8095`）访问小智控制台 `/api/chat/*`；支持每 3 秒自动刷新、消息气泡自动换行、旧/新翻页、5 个中文快捷回复（好的/收到/马上来/晚安/想你）、英文/数字/符号软键盘输入与发送（回车/关闭/清空/退格），设备端发送走 `POST /api/chat/messages` 的 `client":"device"`；未配置地址时显示配置提示，配置为空不影响原有家庭留言。
+- `xclock` 新增可选设备端家庭聊天页：`POST /api/chat/open` 打开，通过设备网页 `:8090`「时间设置」的 `CHAT_URL`（保存为 `xclock.conf` 的 `CHAT_URL=`，如 `http://<HA地址>:8095`）访问小智控制台 `/api/chat/*`；支持每 3 秒自动刷新、消息气泡自动换行、旧/新翻页、5 个中文快捷回复（好的/收到/马上来/晚安/想你）、英文/数字/符号软键盘输入与发送（退格/清空/关闭），设备端发送走 `POST /api/chat/messages` 的 `"client":"device"`；未配置地址时显示配置提示，配置为空不影响原有家庭留言。
 - 新增 `POST /api/chat/send`（JSON `{"text":"..."}`）供脚本/调试发送设备侧聊天消息；设备网页 `:8090` 设置页增加家庭聊天服务地址输入框；`xclock.conf` 增加 `CHAT_URL=` 配置项。
-- launcher 菜单「微聊」改为调用 `/api/chat/open` 打开设备端聊天页（`family_msg.c` 构建为 `prebuilt/family_msg.so`，旧版 xclock 不支持 `/api/chat/open` 时自动回退 `/api/message/open` 家庭留言）；标签资源中的「留言」改为「聊天」。
-- 已在设备验证：`xclock` 成功打开聊天页并展示小智控制台格式消息，中文消息 JSON 转义/解析与自动换行正常，`/api/chat/send` 发送后消息立即刷新显示；语音唤醒可正常退出聊天页并恢复 launcher；测试后已恢复设备原 `xclock.conf` 并清理测试临时文件。菜单标签新资源在下次重启后生效。
+- launcher 菜单「微聊」已恢复原厂样式：不再覆盖 `/usr/lib/wechat.so`，`menu_plugin_apply.sh` 移除自定义聊天面板挂载，`family_msg.c`/`family_msg.so` 已移除；标签资源恢复为「微聊」。
+- 已在设备验证：`xclock` 可正常打开/刷新/发送聊天页消息，中文消息解析与自动换行正常，语音唤醒可退出聊天页并恢复 launcher；原厂 `/usr/lib/wechat.so` 已恢复挂载可见，测试后已恢复设备原 `xclock.conf` 并清理临时文件。
 
 ### 2026-12-16
 
@@ -318,7 +318,7 @@ xclock-hub/         原飞牛/Docker 版时钟控制台（保留）
 **launcher 菜单插件**
 
 - 改为独立 `.so` 插件 + 开机 bind mount，不修改原厂 `.desktop`/只读分区，带首次点击确认和自动回滚保护。
-- 已改造入口：微聊→聊天（设备端家庭聊天页，未配置聊天地址/旧版 xclock 时回退留言）、推荐→时钟、AI课件→AI助手、售后→待机、收藏→风格；取消息屏入口。
+- 已改造入口：推荐→时钟、AI课件→AI助手、售后→待机、收藏→风格；微聊保留原厂微聊应用与样式（不覆盖 `/usr/lib/wechat.so`）；取消息屏入口。
 - 新增一键安装/更新脚本 `install.py`（配套 `install.bat` / `install.sh`）及 `device/menu_plugin/` 部署文件，支持 ADB 或无线 Telnet+`xwebd`，自动备份、补齐启动项并重启。
 
 **安装脚本与文档**

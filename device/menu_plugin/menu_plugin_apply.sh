@@ -1,18 +1,7 @@
 #!/bin/sh
 D=/var/upgrade/menu_plugin
 LOG=/var/upgrade/menu_plugin.log
-OK=/var/upgrade/menu_plugin.ok
-TRY=/var/upgrade/menu_plugin.try
-if [ -f "$OK" ]; then
-  mount --bind "$D/family_msg.so" /usr/lib/wechat.so 2>/dev/null
-elif [ -f "$TRY" ]; then
-  echo "$(date) stage1 rollback" >> "$LOG"
-  rm -f "$TRY"
-else
-  touch "$TRY"
-  mount --bind "$D/family_msg.so" /usr/lib/wechat.so 2>/dev/null
-  echo "$(date) stage1 applied (first try)" >> "$LOG"
-fi
+# 微聊入口保留原厂 /usr/lib/wechat.so，不再挂载自定义面板；以下仅改造其余菜单入口
 OKC=/var/upgrade/menu_plugin2_clock.ok
 OKA=/var/upgrade/menu_plugin2_assistant.ok
 TRY2=/var/upgrade/menu_plugin2.try

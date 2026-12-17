@@ -55,7 +55,7 @@ POST http://<设备IP>:8080/api/plugin/wakecfg/config
 
 设备自带网页 `http://<设备IP>:8090/` 已内置「唤醒词设置」入口，手机在同一局域网可直接打开使用，不依赖 HA。
 
-## 眼睛风格插件（eyes-karen 1.2.0）
+## 眼睛风格插件（eyes-karen 1.3.0）
 
 - 管理插件：`xwplug-eyes`（源码 `device/xwebd/plugins/xwplug_eyes.c`），安装为 `/var/upgrade/plugins/xwplug-eyes`
 - 风格目录：`/var/upgrade/eyes/karen/`，内含 `files.list`、60 个 SWF 文件（根目录 / `cmd_emotion` / `sentiment` / `gsensor` / `idle` / 根目录触摸与头晕别名）
@@ -80,7 +80,7 @@ curl http://<设备IP>:8080/api/plugin/eyes/status
 - 覆盖方式：插件把原厂 `/usr/local/resource/swf/` bind mount 到 `/tmp/eyes_orig`，在 `/tmp/eyes_merged` 建立目录镜像（原文件用符号链接），复制风格文件覆盖后整体 bind mount 到 `/usr/local/resource/swf/`；不修改只读系统分区，支持补齐原厂根目录缺失的 `touch_face_cute.swf`、`touch_face_angery.swf`、`touch_forehead.swf`、`dizziness.swf`、`fear.swf`、`hit_mouth.swf`。
 - 重启后 `xwplug-eyes` 会按 `/var/upgrade/xwplug_eyes.conf` 自动恢复，失败不影响原厂动画；`reset` 会卸载覆盖层并恢复原厂目录。
 - 对话表情：`sair` 4.2.8 将 LLM `emotion` 映射为中文 `sentiment` 通过 `0x23A` 广播，wiki 播放 `sentiment/*.swf`，因此对话中表情会随情绪变化。
-- 表情 1.2.0：眼型与 18 种情绪参考 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 重绘（normal / angry / glee / happy / sad / worried / focused / annoyed / surprised / skeptic / frustrated / unimpressed / sleepy / suspicious / squint / furious / scared / awe），不使用 O 型/空心圆嘴。
+- 表情 1.3.0：去掉所有嘴巴，仅保留大号 9x10 像素眼（眼睛整体放大居中、左右对称），眼型与 18 种情绪参考 [esp32-sh1106-oled-emojis-web](https://github.com/lsa709680-source/esp32-sh1106-oled-emojis-web) 重绘（normal / angry / glee / happy / sad / worried / focused / annoyed / surprised / skeptic / frustrated / unimpressed / sleepy / suspicious / squint / furious / scared / awe）。
 - `plugins/eyes-karen/stickers/` 提供 18 张同名 PNG 表情包，可单独用于聊天表情。
 
 ## 编译 wakecfg 插件

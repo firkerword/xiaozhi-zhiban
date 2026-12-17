@@ -4,7 +4,7 @@
 
 ## 已改造入口
 
-- 微聊 → 聊天（设备端家庭聊天页；未配置聊天地址或旧版 xclock 时自动回退家庭留言界面）
+- 微聊：保留原厂微聊应用与界面（不再覆盖 `/usr/lib/wechat.so`，恢复原版样式）
 - 推荐 → 时钟（时钟设置界面）
 - AI课件 → AI助手（语音唤醒）
 - 售后 → 待机（立即显示时钟）
@@ -14,7 +14,7 @@
 
 ## 文件
 
-- `src/`：插件源码（`family_msg.c` / `xclock_settings.c` / `assistant_wake.c` / `show_clock.c` / `next_style.c`）
+- `src/`：插件源码（`xclock_settings.c` / `assistant_wake.c` / `show_clock.c` / `next_style.c`）
 - `prebuilt/`：预编译 `.so` 及标签资源 `launcher_zh_CN.str`、`launcher_zh_CN.stage3.str`
 - `menu_plugin_apply.sh`：开机挂载与自动回滚脚本
 
@@ -26,4 +26,4 @@
 /var/upgrade/menu_plugin_apply.sh
 ```
 
-重启后需要依次点击 **聊天、时钟、AI助手、待机、风格** 五个入口生成确认标记；未全部确认时下次启动自动回滚对应阶段。
+重启后需要依次点击 **时钟、AI助手、待机、风格** 四个入口生成确认标记；未全部确认时下次启动自动回滚对应阶段。微聊入口不再由本插件改造。
