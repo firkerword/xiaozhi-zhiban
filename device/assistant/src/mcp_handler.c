@@ -247,7 +247,7 @@ static int inject_key_repeat(int key_code, int count)
     return 0;
 }
 
-/* ????????????? 0x239 ??????????????? */
+/* Local voice commands carried by 0x239 wake word. */
 int mcp_handler_try_voice_command(mcp_handler_t *mcp, const char *word)
 {
     if (!mcp || !word || !word[0])
@@ -282,10 +282,10 @@ int mcp_handler_try_voice_command(mcp_handler_t *mcp, const char *word)
         if (mcp->sound_set_sys_volume)
         {
             mcp->sound_set_sys_volume(40);
-            PLOG_I("VOICE", "?????? (40)");
+            PLOG_I("VOICE", "volume set to max (40)");
         }
         else
-            PLOG_W("VOICE", "??????: sound_set_sys_volume ???");
+            PLOG_W("VOICE", "volume max failed: sound_set_sys_volume unavailable");
         return 1;
     }
     if (strcmp(word, "sheng yin tiao dao zui xiao") == 0)
@@ -293,10 +293,10 @@ int mcp_handler_try_voice_command(mcp_handler_t *mcp, const char *word)
         if (mcp->sound_set_sys_volume)
         {
             mcp->sound_set_sys_volume(0);
-            PLOG_I("VOICE", "?????? (0)");
+            PLOG_I("VOICE", "volume set to min (0)");
         }
         else
-            PLOG_W("VOICE", "??????: sound_set_sys_volume ???");
+            PLOG_W("VOICE", "volume min failed: sound_set_sys_volume unavailable");
         return 1;
     }
     return 0;

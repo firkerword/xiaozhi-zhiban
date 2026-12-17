@@ -1756,13 +1756,13 @@ static void *connect_thread_func(void *arg)
  *        （MSG_SAIR_* 系列为平台SDK定义的IPC消息ID）
  * @param msg_ptr 消息指针
  */
-/** ????????????? xclock ???????? */
+/** Handle local sleep command: ask xclock to show clock UI */
 static void trigger_clock_show(void)
 {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0)
     {
-        PLOG_W("IPC", "????: socket ??: %m");
+        PLOG_W("IPC", "sleep cmd: socket failed: %m");
         return;
     }
     struct timeval tv;
@@ -1784,16 +1784,16 @@ static void trigger_clock_show(void)
         {
             char resp[64];
             (void)recv(fd, resp, sizeof(resp), 0);
-            PLOG_I("IPC", "????: ??? xclock ??????");
+            PLOG_I("IPC", "sleep cmd: requested xclock clock UI");
         }
         else
         {
-            PLOG_W("IPC", "????: xclock ??????: %m");
+            PLOG_W("IPC", "sleep cmd: xclock send failed: %m");
         }
     }
     else
     {
-        PLOG_W("IPC", "????: ?? xclock:8090 ??: %m");
+        PLOG_W("IPC", "sleep cmd: connect xclock:8090 failed: %m");
     }
     close(fd);
 }
@@ -1850,14 +1850,14 @@ static void proc_sys_msg(void *msg_ptr)
     }
     case MSG_SAIR_AWAKE_CMD:
     {
-        /* libsair_asr ????/??????(major=0)???? 0x239 ???
-         * payload ? {0x200, ???}????????????????????? */
+        /* libsair_asr broadcasts 0x239 for custom/command wake words (major=0);
+         * payload is {0x200, pinyin word}. Handle local commands first. */
         const char *cmd_word = (msg[1] == 0x200) ? (const char *)(msg + 2) : "";
         if (cmd_word[0])
         {
             if (strcmp(cmd_word, "xiu mian") == 0)
             {
-                PLOG_I("IPC", "????: ?? -> ????????");
+                PLOG_I("IPC", "voice cmd: sleep -> enter standby clock");
                 g_app.last_wakeup_ms = get_time_ms();
                 trigger_clock_show();
                 break;

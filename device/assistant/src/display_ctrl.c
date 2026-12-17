@@ -15,10 +15,13 @@
 #include <pthread.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <sys/un.h>
 
 #define BL_BASE       "/sys/class/backlight/owl_backlight/"
 #define BL_POWER      BL_BASE "bl_power"
 #define BL_BRIGHTNESS BL_BASE "brightness"
+#define KEY_BL_PATH   "/sys/class/input/input2/bl_onoff"
 
 #define POLL_INTERVAL_MS 500
 
@@ -69,6 +72,32 @@ static int write_sysfs(const char *path, const char *val)
     return n > 0 ? 0 : -1;
 }
 
+static void wake_launcher_screensaver(void)
+{
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return;
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    strncpy(sa.sun_path, "/tmp/service/msg_server", sizeof(sa.sun_path) - 1);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        return;
+    }
+    struct { int cmd, seq, client_fd, payload_size; } h = {0x2c30, 0, 0, 0};
+    if (write(fd, &h, sizeof(h)) == (ssize_t)sizeof(h)) {
+        close(fd);
+        usleep(100000);
+        fd = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (fd >= 0 && connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
+            h.cmd = 0x2c2e;
+            (void)write(fd, &h, sizeof(h));
+        }
+    }
+    if (fd >= 0) close(fd);
+}
+
+
 static int read_brightness(int defval)
 {
     FILE *fp = fopen(BL_BRIGHTNESS, "r");
@@ -101,6 +130,7 @@ static void screen_off_apply(void)
     g_dc.saved_brightness = read_brightness(200);
     if (write_sysfs(BL_POWER, "1") == 0)
     {
+        write_sysfs(KEY_BL_PATH, "0");
         g_dc.screen_off = 1;
         PLOG_I("DISP", "息屏 (saved brightness=%d)", g_dc.saved_brightness);
     }
@@ -114,6 +144,7 @@ static void screen_on_restore(const char *reason)
     snprintf(buf, sizeof(buf), "%d", g_dc.saved_brightness > 0 ? g_dc.saved_brightness : 200);
     write_sysfs(BL_POWER, "0");
     write_sysfs(BL_BRIGHTNESS, buf);
+    write_sysfs(KEY_BL_PATH, "1");
     g_dc.screen_off = 0;
     PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
 }
@@ -129,6 +160,7 @@ static void screen_force_on_external(const char *reason)
     snprintf(buf, sizeof(buf), "%d", br);
     write_sysfs(BL_POWER, "0");
     write_sysfs(BL_BRIGHTNESS, buf);
+    write_sysfs(KEY_BL_PATH, "1");
     g_dc.saved_brightness = br;
     g_dc.screen_off = 0;
     PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
@@ -167,6 +199,7 @@ void display_ctrl_start(void)
      * (2026-10-13 采纳 onlytoy fork 同款修复) */
     if (read_bl_power() == 1)
     {
+        write_sysfs(KEY_BL_PATH, "0");
         g_dc.screen_off = 1;
         g_dc.saved_brightness = read_brightness(200);
         PLOG_I("DISP", "启动同步: 硬件为息屏态(热更新残留), screen_off=1");
@@ -201,16 +234,23 @@ void display_ctrl_note_activity(void)
 
 void display_ctrl_wake_display(const char *reason)
 {
+    const char *why = reason ? reason : "voice";
+    int was_off = g_dc.screen_off || (read_bl_power() == 1);
     g_dc.last_activity_ms = now_ms();
-    if (g_dc.screen_off && !g_dc.manual_off)
-        screen_on_restore(reason ? reason : "voice");
-    if (!g_dc.manual_off)
-    {
-        int sr = systime_exit_screensaver();
-        if (sr != 0)
-            PLOG_D("DISP", "exit_screensaver(%s) ret=%d", reason ? reason : "voice", sr);
-        systime_forbid_screensaver(1);
-    }
+    /* 语音唤醒/播报：无论是否曾由 MCP 手动息屏，都恢复屏幕和按键背光 */
+    g_dc.manual_off = 0;
+    if (g_dc.screen_off)
+        screen_on_restore(why);
+    else if (read_bl_power() == 1)
+        screen_force_on_external(why);
+    else
+        write_sysfs(KEY_BL_PATH, "1");
+    if (was_off)
+        wake_launcher_screensaver();
+    int sr = systime_exit_screensaver();
+    if (sr != 0)
+        PLOG_D("DISP", "exit_screensaver(%s) ret=%d", why, sr);
+    systime_forbid_screensaver(1);
 }
 
 void display_ctrl_keep_awake(void)
@@ -259,6 +299,7 @@ int display_ctrl_manual_off(void)
         return -1;
     }
     /* 已是息屏(自动/手动)态: 升级为手动标志(会话结束不亮) */
+    write_sysfs(KEY_BL_PATH, "0");
     g_dc.manual_off = 1;
     return 0;
 }
