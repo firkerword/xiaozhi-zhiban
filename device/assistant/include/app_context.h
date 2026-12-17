@@ -91,6 +91,7 @@ typedef struct app_context_t {
     uint64_t ws_ping_interval_ms;
     uint64_t last_button_wakeup_ms;
     uint64_t last_tts_audio_ms;
+    uint64_t wake_audio_gate_until_ms; /* 屏幕唤醒提示音期间暂缓上行麦克风，避免录到 say_hi 自对话 */
     int listening_mode;
     int aec_mode;          /* AEC方案: 0=本地NLMS(默认) 1=云端(timestamp配对) */
     int precache_enabled;

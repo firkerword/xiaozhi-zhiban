@@ -2198,7 +2198,17 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
                     app->listening_mode == LISTENING_MODE_REALTIME ? "realtime" : "auto");
             }
         }
-        if (app->recorder_initialized)
+        if (app->recorder_initialized &&
+            app->wake_audio_gate_until_ms > get_time_ms())
+        {
+            /* discard mic/precache while native say_hi prompt plays; avoid self-talk loop */
+            audio_precache_stop(&app->recorder_mod.precache);
+            if (audio_recorder_module_is_sending(&app->recorder_mod))
+                audio_recorder_module_stop_sending(&app->recorder_mod);
+            PLOG_I("STATE", "wake prompt: defer uplink mic (%llums)",
+                   (unsigned long long)(app->wake_audio_gate_until_ms - get_time_ms()));
+        }
+        else if (app->recorder_initialized)
         {
             if (app->recorder_mod.precache.active)
             {
@@ -2261,6 +2271,7 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         watchdog_set_timeout(&app->watchdog, WD_TIMEOUT_ACTIVE);
         app->connecting = 0;
         app->ignore_tts_audio = 0;
+        app->wake_audio_gate_until_ms = 0;
         subtitle_clear();
         /* 清理时暂停唤醒词检测 */
         if (app->wakeup.started)
@@ -2528,6 +2539,7 @@ static void process_pending_wakeup(app_context_t *app)
     app->last_wakeup_ms = now;
     app->in_session = 1;
     app->session_start_ms = now;
+    app->wake_audio_gate_until_ms = now + 1800; /* wait for native say_hi prompt before sending mic */
 
     if (app->recorder_initialized && app->precache_enabled)
     {
@@ -3305,6 +3317,21 @@ int main(int argc, char *argv[])
         process_pending_wakeup(app);
         process_pending_key(app, &app->pending_key_exit, "BACK键退出", "user_key_exit");
         process_pending_key(app, &app->pending_key_home, "HOME键", "user_key_home");
+
+        /* enable uplink mic after wake prompt gate expires */
+        if (app->wake_audio_gate_until_ms && get_time_ms() >= app->wake_audio_gate_until_ms)
+        {
+            app->wake_audio_gate_until_ms = 0;
+            if (state_machine_get_state(&app->sm) == kStateListening && app->recorder_initialized)
+            {
+                audio_precache_stop(&app->recorder_mod.precache);
+                if (!audio_recorder_module_is_sending(&app->recorder_mod))
+                {
+                    audio_recorder_module_start_sending(&app->recorder_mod);
+                    PLOG_I("STATE", "wake prompt done: start sending mic audio");
+                }
+            }
+        }
 
         /* 字幕打字机推进 + 自动清屏 */
         subtitle_typing_tick();
