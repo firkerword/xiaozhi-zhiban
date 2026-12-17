@@ -169,11 +169,11 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(255, 120, 215), RGB565(90, 220, 255), 42, 30, 5, 3
     },
     [STYLE_PIXEL] = {
-        "pixel", "像素点阵", "双排 LED 点阵时间 · 小号像素日期",
+        "pixel", "像素点阵", "纯黑底 · 白色圆角点阵 HH:MM:SS",
         4, 1, 2,
-        RGB565(242, 250, 255), RGB565(150, 230, 255), RGB565(170, 190, 205),
-        RGB565(240, 248, 255), RGB565(240, 248, 255), RGB565(240, 248, 255),
-        RGB565(150, 240, 200), RGB565(4, 10, 12),
+        RGB565(248, 250, 255), RGB565(200, 212, 228), RGB565(126, 140, 160),
+        RGB565(190, 200, 215), RGB565(190, 200, 215), RGB565(190, 200, 215),
+        RGB565(150, 220, 180), RGB565(4, 10, 12),
         0, 0, 0, 0, 0, 0
     },
     [STYLE_EINK] = {
@@ -1744,6 +1744,108 @@ static void draw_led_dot(int x, int y, int cell, int lit, uint16_t col)
             put_ls_px(x + o + dx, y + o + dy, col);
 }
 
+/* 白色圆角 LED 灯珠（像素点阵风格）：纯白灯珠 + 黑色间隙，不显示未点亮底格 */
+static void draw_round_dot(int x, int y, int size, uint16_t col)
+{
+    if (size <= 0) return;
+    int r = size / 4;
+    if (r < 2) r = 2;
+    if (r > size / 2) r = size / 2;
+    for (int dy = 0; dy < size; dy++) {
+        int cy = 0;
+        if (dy < r) cy = r - dy;
+        else if (dy >= size - r) cy = dy - (size - r - 1);
+        for (int dx = 0; dx < size; dx++) {
+            int cx = 0;
+            if (dx < r) cx = r - dx;
+            else if (dx >= size - r) cx = dx - (size - r - 1);
+            int alpha = 255;
+            if (cx > 0 && cy > 0) {
+                int d2 = cx * cx + cy * cy;
+                if (d2 > r * r) continue;
+                if (d2 > (r - 1) * (r - 1)) alpha = 190;
+            }
+            if (alpha >= 250)
+                put_ls_px(x + dx, y + dy, col);
+            else
+                blend_ls_px(x + dx, y + dy, col, alpha);
+        }
+    }
+}
+
+static void draw_pixel_round_string(const char *s, int left_x, int top_y, int cell,
+                                    int dot, uint16_t col)
+{
+    int len = (int)strlen(s);
+    int off = (cell - dot) / 2;
+    for (int i = 0; i < len; i++) {
+        const uint8_t *glyph = pix_glyph(s[i]);
+        int base_col = i * 6;
+        if (!glyph) continue;
+        for (int r = 0; r < 7; r++) {
+            uint8_t bits = glyph[r];
+            for (int c = 0; c < 5; c++) {
+                if (bits & (0x10 >> c)) {
+                    int x = left_x + (base_col + c) * cell + off;
+                    int y = top_y + r * cell + off;
+                    draw_round_dot(x, y, dot, col);
+                }
+            }
+        }
+    }
+}
+
+/* 参考图样式：六位 HH:MM:SS 同尺寸大号白色点阵，冒号为 2x2 灯珠块 */
+static int pixel_hms_cols(const char *s)
+{
+    int cols = 0, n = 0;
+    for (int i = 0; s[i]; i++) {
+        cols += (s[i] == ':') ? 2 : 5;
+        n++;
+    }
+    if (n > 1) cols += n - 1;
+    return cols;
+}
+
+static void draw_pixel_hms_round(const char *s, int center_x, int top_y, int cell,
+                                 int dot, uint16_t col)
+{
+    int cols = pixel_hms_cols(s);
+    int left_x = center_x - (cols * cell) / 2;
+    int off = (cell - dot) / 2;
+    int pen = 0;
+    for (int i = 0; s[i]; i++) {
+        if (s[i] == ':') {
+            for (int r = 0; r < 7; r++) {
+                if (r == 1 || r == 2 || r == 4 || r == 5) {
+                    for (int c = 0; c < 2; c++) {
+                        int x = left_x + (pen + c) * cell + off;
+                        int y = top_y + r * cell + off;
+                        draw_round_dot(x, y, dot, col);
+                    }
+                }
+            }
+            pen += 2;
+        } else {
+            const uint8_t *glyph = pix_glyph(s[i]);
+            if (glyph) {
+                for (int r = 0; r < 7; r++) {
+                    uint8_t bits = glyph[r];
+                    for (int c = 0; c < 5; c++) {
+                        if (bits & (0x10 >> c)) {
+                            int x = left_x + (pen + c) * cell + off;
+                            int y = top_y + r * cell + off;
+                            draw_round_dot(x, y, dot, col);
+                        }
+                    }
+                }
+            }
+            pen += 5;
+        }
+        pen += 1;
+    }
+}
+
 static int draw_pixel_string(const char *s, int left_x, int top_y, int cell,
                              uint16_t col, int with_unlit)
 {
@@ -2133,7 +2235,7 @@ static void draw_dash_cards(const clock_theme_t *th)
 
 static int style_shows_seconds(int style)
 {
-    return style == STYLE_NEON || style == STYLE_FLIP;
+    return style == STYLE_NEON || style == STYLE_FLIP || style == STYLE_PIXEL;
 }
 
 static void render_clock_page(void)
@@ -2160,9 +2262,9 @@ static void render_clock_page(void)
         date_align = 0; date_anchor = 400; date_cy = 356; date_gap = 2;
         break;
     case STYLE_PIXEL:
-        /* 参考图2：居中大号双排 LED 点阵时间, 小号单排像素日期 */
-        time_align = 0; time_anchor = 400; time_cy = 228;
-        date_align = 0; date_anchor = 400; date_cy = 372; date_gap = 2;
+        /* 参考图：居中六位白色圆角点阵 HH:MM:SS，小号暗色点阵日期 */
+        time_align = 0; time_anchor = 400; time_cy = 218;
+        date_align = 0; date_anchor = 400; date_cy = 350; date_gap = 2;
         break;
     case STYLE_EINK:
         /* 墨水屏表盘：居中黑墨大字 + 下方带墨线日期 */
@@ -2209,12 +2311,19 @@ static void render_clock_page(void)
     char hm[8];
     snprintf(hm, sizeof(hm), "%02d:%02d", hour, minute);
 
-    if (style == STYLE_PIXEL || style == STYLE_LED) {
-        const int pcell = (style == STYLE_LED) ? 22 : 20;
-        const int band_gap = (style == STYLE_LED) ? 10 : 8;
+    if (style == STYLE_LED) {
+        const int pcell = 22;
+        const int band_gap = 10;
         int pw = (5 * 5 + 4) * pcell; /* "HH:MM" = 29 列 */
         int top = time_cy - (7 * pcell + band_gap) / 2;
         draw_pixel_string_dual(hm, time_anchor - pw / 2, top, pcell, band_gap, th->col_time, 1);
+    } else if (style == STYLE_PIXEL) {
+        char hms[12];
+        snprintf(hms, sizeof(hms), "%02d:%02d:%02d", hour, minute, second);
+        const int pcell = 19;
+        const int pdot = 16;
+        int top = time_cy - (7 * pcell) / 2;
+        draw_pixel_hms_round(hms, time_anchor, top, pcell, pdot, th->col_time);
     } else if (style == STYLE_FLIP) {
         draw_flip_clock(hour, minute, second, th);
     } else {
@@ -2295,18 +2404,18 @@ static void render_clock_page(void)
 
     /* --- 日期/星期 --- */
     if (style == STYLE_PIXEL) {
-        /* 单排小号像素日期 + 英文星期, 突出中间的 LED 双排时间 */
+        /* 底部小号暗色点阵日期 + 英文星期，白色大号时间占主导 */
         static const char *wd_en[] = { "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT" };
         char ds[16];
         snprintf(ds, sizeof(ds), "%04d-%02d-%02d", year, month, mday);
-        const int dcell = 4, dgap = 22;
+        const int dcell = 5, ddot = 4, dgap = 24;
         const char *we = wd_en[wday % 7];
         int dw = pixel_string_width(ds, dcell);
         int ww = pixel_string_width(we, dcell);
         int left = date_anchor - (dw + dgap + ww) / 2;
         int top = date_cy - (7 * dcell) / 2;
-        draw_pixel_string(ds, left, top, dcell, th->col_date, 0);
-        draw_pixel_string(we, left + dw + dgap, top, dcell, th->col_accent, 0);
+        draw_pixel_round_string(ds, left, top, dcell, ddot, th->col_date);
+        draw_pixel_round_string(we, left + dw + dgap, top, dcell, ddot, th->col_accent);
     } else if (style == STYLE_SMART) {
         draw_smart_pills(th, year, month, mday, wd_cn[wday % 7], pct);
     } else if (style == STYLE_LED) {
