@@ -27,5 +27,6 @@ int mcp_handler_init(mcp_handler_t *mcp);
 void mcp_handler_destroy(mcp_handler_t *mcp);
 void mcp_handler_set_send_cb(mcp_handler_t *mcp, mcp_send_json_cb_t send_cb, void *user_data);
 void mcp_handler_process_message(mcp_handler_t *mcp, const char *json, size_t len);
+int mcp_handler_try_voice_command(mcp_handler_t *mcp, const char *word);
 
 #endif

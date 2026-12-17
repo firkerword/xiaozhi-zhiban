@@ -247,6 +247,61 @@ static int inject_key_repeat(int key_code, int count)
     return 0;
 }
 
+/* ????????????? 0x239 ??????????????? */
+int mcp_handler_try_voice_command(mcp_handler_t *mcp, const char *word)
+{
+    if (!mcp || !word || !word[0])
+        return 0;
+
+    if (strcmp(word, "sheng yin da yi dian") == 0)
+    {
+        int vol = mcp->sound_get_sys_volume ? mcp->sound_get_sys_volume() : 0;
+        int steps = (vol < 40) ? 2 : 0;
+        int ret = -1;
+        if (steps > 0)
+            ret = inject_key_repeat(INJECT_KEY_VOLUP, steps);
+        if (ret < 0 && mcp->sound_set_sys_volume && vol < 40)
+            mcp->sound_set_sys_volume(vol + 2);
+        PLOG_I("VOICE", "??+: vol=%d steps=%d ret=%d", vol, steps, ret);
+        return 1;
+    }
+    if (strcmp(word, "sheng yin xiao yi dian") == 0)
+    {
+        int vol = mcp->sound_get_sys_volume ? mcp->sound_get_sys_volume() : 0;
+        int steps = (vol > 0) ? 2 : 0;
+        int ret = -1;
+        if (steps > 0)
+            ret = inject_key_repeat(INJECT_KEY_VOLDOWN, steps);
+        if (ret < 0 && mcp->sound_set_sys_volume && vol > 0)
+            mcp->sound_set_sys_volume(vol - 2);
+        PLOG_I("VOICE", "??-: vol=%d steps=%d ret=%d", vol, steps, ret);
+        return 1;
+    }
+    if (strcmp(word, "sheng yin tiao dao zui da") == 0)
+    {
+        if (mcp->sound_set_sys_volume)
+        {
+            mcp->sound_set_sys_volume(40);
+            PLOG_I("VOICE", "?????? (40)");
+        }
+        else
+            PLOG_W("VOICE", "??????: sound_set_sys_volume ???");
+        return 1;
+    }
+    if (strcmp(word, "sheng yin tiao dao zui xiao") == 0)
+    {
+        if (mcp->sound_set_sys_volume)
+        {
+            mcp->sound_set_sys_volume(0);
+            PLOG_I("VOICE", "?????? (0)");
+        }
+        else
+            PLOG_W("VOICE", "??????: sound_set_sys_volume ???");
+        return 1;
+    }
+    return 0;
+}
+
 static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json, size_t args_len, char *result, int result_size)
 {
     /* 获取设备状态：音量、亮度、充电状态、电池、CPU负载、内存 */

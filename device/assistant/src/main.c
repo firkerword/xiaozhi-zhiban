@@ -34,6 +34,8 @@
 #include <sys/types.h>
 #include <sys/wait.h>
 #include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include <sys/un.h>
 #include <linux/input.h>
 #include <poll.h>
@@ -1754,6 +1756,48 @@ static void *connect_thread_func(void *arg)
  *        （MSG_SAIR_* 系列为平台SDK定义的IPC消息ID）
  * @param msg_ptr 消息指针
  */
+/** ????????????? xclock ???????? */
+static void trigger_clock_show(void)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0)
+    {
+        PLOG_W("IPC", "????: socket ??: %m");
+        return;
+    }
+    struct timeval tv;
+    tv.tv_sec = 1;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(8090);
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) == 0)
+    {
+        const char req[] = "POST /api/show HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        ssize_t n = send(fd, req, sizeof(req) - 1, 0);
+        if (n > 0)
+        {
+            char resp[64];
+            (void)recv(fd, resp, sizeof(resp), 0);
+            PLOG_I("IPC", "????: ??? xclock ??????");
+        }
+        else
+        {
+            PLOG_W("IPC", "????: xclock ??????: %m");
+        }
+    }
+    else
+    {
+        PLOG_W("IPC", "????: ?? xclock:8090 ??: %m");
+    }
+    close(fd);
+}
+
 static void proc_sys_msg(void *msg_ptr)
 {
     int *msg = (int *)msg_ptr;
@@ -1806,9 +1850,24 @@ static void proc_sys_msg(void *msg_ptr)
     }
     case MSG_SAIR_AWAKE_CMD:
     {
-        /* libsair_asr 对自定义/命令式唤醒词(major=0)通过广播 0x239 通知，
-         * 不会走 ASR_EVENT_WAKEUP 回调。这里按普通语音唤醒处理，
-         * 让“小智小智/你好小智”等自定义词也能进入正常对话流程。 */
+        /* libsair_asr ????/??????(major=0)???? 0x239 ???
+         * payload ? {0x200, ???}????????????????????? */
+        const char *cmd_word = (msg[1] == 0x200) ? (const char *)(msg + 2) : "";
+        if (cmd_word[0])
+        {
+            if (strcmp(cmd_word, "xiu mian") == 0)
+            {
+                PLOG_I("IPC", "????: ?? -> ????????");
+                g_app.last_wakeup_ms = get_time_ms();
+                trigger_clock_show();
+                break;
+            }
+            if (mcp_handler_try_voice_command(&g_app.mcp, cmd_word))
+            {
+                g_app.last_wakeup_ms = get_time_ms();
+                break;
+            }
+        }
         uint64_t now = get_time_ms();
         if (now - g_app.last_wakeup_ms < g_app.wakeup_cooldown_ms)
         {
