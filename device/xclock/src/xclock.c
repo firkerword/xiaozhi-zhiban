@@ -1758,13 +1758,12 @@ static const uint8_t g_pix6x10[10][10] = {
     /* 9 */ {0x3F, 0x3F, 0x33, 0x33, 0x3F, 0x3F, 0x03, 0x03, 0x3F, 0x3F},
 };
 
-/* 小方块贴片 LED：直角方块，仅切掉 1px 四角 */
+/* 小方块像素：实心正方形，不切角 */
 static void draw_square_dot(int x, int y, int size, uint16_t col)
 {
     if (size <= 0) return;
     for (int dy = 0; dy < size; dy++) {
         for (int dx = 0; dx < size; dx++) {
-            if ((dx == 0 || dx == size - 1) && (dy == 0 || dy == size - 1)) continue;
             put_ls_px(x + dx, y + dy, col);
         }
     }
