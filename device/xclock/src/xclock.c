@@ -526,7 +526,7 @@ static void load_config(void)
     g_cfg.power_save_bright = 200;
     g_cfg.power_save_clock_sec = 10;
     g_cfg.low_power_sec = 60;
-    g_cfg.sleep_mode = 1;
+    g_cfg.sleep_mode = 0;
     g_cfg.chat_url[0] = '\0';
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {

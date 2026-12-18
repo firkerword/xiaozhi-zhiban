@@ -111,8 +111,8 @@
       <label class="field">待机时钟功能
         <span class="switch-field"><span>自动进入待机时钟</span><input id="cfgEnabled" class="switch" type="checkbox" checked></span>
       </label>
-      <label class="field">休眠模式
-        <span class="switch-field"><span id="cfgSleepModeTxt">启用休眠模式</span><input id="cfgSleepMode" class="switch" type="checkbox" checked></span>
+      <label class="field">休眠模式（默认关闭）
+        <span class="switch-field"><span id="cfgSleepModeTxt">关闭休眠模式</span><input id="cfgSleepMode" class="switch" type="checkbox"></span>
       </label>
       <label class="field">休眠等待（秒）
         <input id="cfgSleepSec" type="number" min="5" max="3600" step="1" placeholder="60">
@@ -221,7 +221,7 @@ function render(){
   if($('cfgClock')) $('cfgClock').value = state.clock_sec ?? 30;
   if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = state.voice_end_sec ?? 10;
   if($('cfgEnabled')) $('cfgEnabled').checked = Number(state.enabled ?? 1) !== 0;
-  if($('cfgSleepMode')) $('cfgSleepMode').checked = Number(state.sleep_mode ?? 1) !== 0;
+  if($('cfgSleepMode')) $('cfgSleepMode').checked = Number(state.sleep_mode ?? 0) !== 0;
   if($('cfgSleepModeTxt') && $('cfgSleepMode')) $('cfgSleepModeTxt').textContent = $('cfgSleepMode').checked ? '启用休眠模式' : '关闭休眠模式';
   if($('cfgSleepSec')) $('cfgSleepSec').value = state.low_power_sec ?? 60;
   if($('cfgPowerSave')) $('cfgPowerSave').checked = Number(state.power_save ?? 1) !== 0;
@@ -322,9 +322,28 @@ async function saveConfig(){
 $('btnShow').addEventListener('click', showNow);
 $('btnRefresh').addEventListener('click', fetchStyles);
 $('btnSaveCfg').addEventListener('click', saveConfig);
-if($('cfgSleepMode')) $('cfgSleepMode').addEventListener('change', function(){
-  if($('cfgSleepModeTxt')) $('cfgSleepModeTxt').textContent = this.checked ? '启用休眠模式' : '关闭休眠模式';
-});
+async function applySleepMode(){
+  const cb = $('cfgSleepMode');
+  if(!cb) return;
+  const val = cb.checked ? 1 : 0;
+  if($('cfgSleepModeTxt')) $('cfgSleepModeTxt').textContent = val ? '启用休眠模式' : '关闭休眠模式';
+  try{
+    const r = await fetch('/api/config', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ sleep_mode: val })
+    });
+    const data = await r.json();
+    if(!data.ok) throw new Error(data.error || '保存失败');
+    state.sleep_mode = data.sleep_mode;
+    toast(val ? '已启用休眠模式' : '已关闭休眠模式（不再自动进入休眠）');
+  }catch(e){
+    cb.checked = !cb.checked;
+    if($('cfgSleepModeTxt')) $('cfgSleepModeTxt').textContent = cb.checked ? '启用休眠模式' : '关闭休眠模式';
+    toast('切换休眠模式失败: ' + e.message, true);
+  }
+}
+if($('cfgSleepMode')) $('cfgSleepMode').addEventListener('change', applySleepMode);
 
 /* 省电模式亮度滑块 1–100%（100% = 满亮度 900） */
 (function initPowerBrightSlider(){
