@@ -112,7 +112,7 @@
         <span class="switch-field"><span>自动进入待机时钟</span><input id="cfgEnabled" class="switch" type="checkbox" checked></span>
       </label>
       <label class="field">休眠模式
-        <span class="switch-field"><span>息屏后进入休眠省电</span><input id="cfgSleepMode" class="switch" type="checkbox" checked></span>
+        <span class="switch-field"><span id="cfgSleepModeTxt">启用休眠模式</span><input id="cfgSleepMode" class="switch" type="checkbox" checked></span>
       </label>
       <label class="field">休眠等待（秒）
         <input id="cfgSleepSec" type="number" min="5" max="3600" step="1" placeholder="60">
@@ -222,6 +222,7 @@ function render(){
   if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = state.voice_end_sec ?? 10;
   if($('cfgEnabled')) $('cfgEnabled').checked = Number(state.enabled ?? 1) !== 0;
   if($('cfgSleepMode')) $('cfgSleepMode').checked = Number(state.sleep_mode ?? 1) !== 0;
+  if($('cfgSleepModeTxt') && $('cfgSleepMode')) $('cfgSleepModeTxt').textContent = $('cfgSleepMode').checked ? '启用休眠模式' : '关闭休眠模式';
   if($('cfgSleepSec')) $('cfgSleepSec').value = state.low_power_sec ?? 60;
   if($('cfgPowerSave')) $('cfgPowerSave').checked = Number(state.power_save ?? 1) !== 0;
   if($('cfgPowerPct')) $('cfgPowerPct').value = state.power_save_pct ?? 20;
@@ -321,6 +322,9 @@ async function saveConfig(){
 $('btnShow').addEventListener('click', showNow);
 $('btnRefresh').addEventListener('click', fetchStyles);
 $('btnSaveCfg').addEventListener('click', saveConfig);
+if($('cfgSleepMode')) $('cfgSleepMode').addEventListener('change', function(){
+  if($('cfgSleepModeTxt')) $('cfgSleepModeTxt').textContent = this.checked ? '启用休眠模式' : '关闭休眠模式';
+});
 
 /* 省电模式亮度滑块 1–100%（100% = 满亮度 900） */
 (function initPowerBrightSlider(){
