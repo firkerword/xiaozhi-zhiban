@@ -1046,6 +1046,41 @@ static void on_wakeup_event(int wakeup_type, void *user_data)
 }
 
 /**
+ * @brief 顶部唤醒键/唤醒按钮触发唤醒（与 MSG_SAIR_AI_START 保持相同冷却与会话保护）
+ */
+static void request_button_wake(app_context_t *app, const char *source)
+{
+    if (!app || !app->ota_config_received || !config_manager_check_wifi())
+    {
+        PLOG_W("KEY", "%s: OTA/WiFi 未就绪, 忽略", source ? source : "button wake");
+        return;
+    }
+    xiaozhi_state_t cur = state_machine_get_state(&app->sm);
+    if (cur == kStateConnecting || cur == kStateListening || cur == kStateSpeaking)
+    {
+        PLOG_I("KEY", "%s: 会话进行中(%s), 忽略", source ? source : "button wake",
+               state_machine_get_state_name(cur));
+        return;
+    }
+    uint64_t now = get_time_ms();
+    if (now - app->last_button_wakeup_ms < 2000)
+    {
+        PLOG_D("KEY", "%s: 冷却中, 忽略", source ? source : "button wake");
+        return;
+    }
+    PLOG_I("KEY", "%s: 触发唤醒", source ? source : "button wake");
+    app->last_button_wakeup_ms = now;
+    app->pending_wakeup = 1;
+    app->pending_wakeup_type = 1;
+    if (app->self_pipe[1] >= 0)
+    {
+        char c = 'W';
+        write(app->self_pipe[1], &c, 1);
+    }
+    kill(getpid(), SIGUSR1);
+}
+
+/**
  * @brief 按键事件回调
  *        GOODIX_KEY_BACK/其他键: 设置退出标志
  *        GOODIX_KEY_HOME: 设置Home键标志
@@ -1063,6 +1098,10 @@ static void on_key_event(int key_code, void *user_data)
     else if (key_code == GOODIX_KEY_HOME)
     {
         app->pending_key_home = 1;
+    }
+    else if (key_code == GOODIX_KEY_WAKE)
+    {
+        request_button_wake(app, "唤醒键 167");
     }
     else
     {

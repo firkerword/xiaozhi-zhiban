@@ -3238,6 +3238,12 @@ static void leave_clock_to_menu(const char *reason, int send_home)
     log_msg("leave CLOCK (%s) -> MENU (redraw=%d)", reason, changed);
 }
 
+static void touch_wakeup_trigger(void)
+{
+    int fd = open("/tmp/xiaozhi_wakeup_trigger", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) close(fd);
+}
+
 static void wake_from_screen_off(const char *reason)
 {
     int voice_wake = (reason && strcmp(reason, "voice") == 0);
@@ -5917,6 +5923,7 @@ int main(int argc, char **argv)
                      * ???????????????/???? */
                     msleep(15);
                     log_msg("forward wake key=%d to launcher after clock exit", key_code);
+                    touch_wakeup_trigger();
                     inject_goodix_key(key_code, 40);
                 }
                 load_config();
@@ -6189,9 +6196,13 @@ int main(int argc, char **argv)
                     grab_inputs(0);
                     int dummy = 0;
                     drain_inputs(&dummy);
+                    /* Wake assistant directly as well: key forwarding via launcher/msg_server
+                     * can be dropped while screensaver exits; sair dedupes duplicate wakes. */
+                    touch_wakeup_trigger();
                     msg_server_send_cmd(0x2c30);
+                    msleep(100);
                     msg_server_send_cmd(0x2c2e);
-                    msleep(120);
+                    msleep(20);
                     inject_goodix_key(key_code, 40);
                     msleep(100);
                     set_backlight_on();
