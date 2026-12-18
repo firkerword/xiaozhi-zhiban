@@ -143,17 +143,8 @@ static void *touchkey_thread_func(void *arg)
         /* 过滤按键按下事件（value=1表示按下） */
         if (ev.type == EV_KEY && ev.value == 1)
         {
-            /* 顶部唤醒键(167): 直接通知助手唤醒，不依赖 launcher/msg_server 转发；
-             * 息屏时该键由 xclock 抓取并在唤醒后注入，此处同样收到 */
-            if (ev.code == GOODIX_KEY_WAKE)
-            {
-                PLOG_I("KEY", "唤醒键按下: code=%d", ev.code);
-                if (tk->on_key)
-                {
-                    tk->on_key(ev.code, tk->user_data);
-                }
-                continue;
-            }
+            /* 顶部唤醒键(167) 亮屏状态由 msg_server/launcher 广播 0x39 统一处理；
+             * 息屏/时钟状态由 xclock 抓取后走唤醒触发文件，避免双路唤醒导致重复回应 */
             if (ev.code == GOODIX_KEY_HOME || ev.code == GOODIX_KEY_BACK)
             {
                 PLOG_I("KEY", "按键按下: code=%d", ev.code);
