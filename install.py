@@ -112,6 +112,17 @@ def auto_open_control_page(host, port=8080, no_open=False, wait_reboot=False):
     return False
 
 
+def stop_adb_server(adb):
+    """停止 adb 后台 server，避免 adb.exe 持续运行锁住工具所在目录。"""
+    if not adb:
+        return
+    try:
+        subprocess.run([adb, "kill-server"], capture_output=True, timeout=8)
+        log("已停止 adb 后台服务，释放工具目录占用")
+    except Exception:
+        pass
+
+
 def adb_forward_web_open(adb, serial, port=8080, timeout=120, delay=4.0):
     """USB ADB 模式下若未知设备 WiFi IP，尝试等待重启后通过 adb forward 打开本地页面。"""
     if not adb:
@@ -714,6 +725,7 @@ def main():
             pass
 
     if args.dry_run:
+        stop_adb_server(adb)
         log("dry-run 完成，未修改设备。")
         return 0
 
@@ -766,6 +778,7 @@ def main():
                     args.http_port, args.http_port, local_url))
         else:
             log("未获取到设备 IP，无法自动打开 Web 控制页面；请联网后手动访问 http://<设备IP>:%d/" % args.http_port)
+    stop_adb_server(adb)
     return 0
 
 
