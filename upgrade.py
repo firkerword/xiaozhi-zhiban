@@ -156,8 +156,10 @@ def main():
         except Exception:
             xst = {}
         if xst.get("ok") and xst.get("low_power") == 1:
-            log("设备当前处于休眠模式，临时关闭休眠以执行热升级")
-            if not args.dry_run:
+            if args.dry_run:
+                log("设备当前处于休眠模式（dry-run：不修改设备）")
+            else:
+                log("设备当前处于休眠模式，临时关闭休眠以执行热升级")
                 http_json(host, args.clock_port, "POST", "/api/config", {"sleep_mode": 0})
                 ok, _ = wait_until(
                     lambda: http_json(host, args.clock_port, "GET", "/api/status", timeout=4).get("low_power") == 0,

@@ -18,9 +18,20 @@
 - **电池提醒**：低电量语音提醒充电、充满电语音提醒（可在电池插件卡片关闭满电提示音）。
 - **HA 控制台**：安装「小智控制台」加载项后，可在 Home Assistant 侧边栏管理设备（概览/时钟/微聊/插件/助手/文件/日志/进程/系统）。
 
-## 快速安装
+## 快速安装（推荐一键工具）
 
 前置：Python 3.8+、USB 数据线（首次安装）或设备已联网并运行 `xwebd`。
+
+推荐使用统一的一键工具，双击后按菜单序号选择操作：
+
+```text
+Windows：双击 tool.bat，或 python tool.py
+Linux/macOS：python3 tool.py
+```
+
+菜单包含：**安装**（首次安装/完整重装）、**更新**（无线热升级，无需重启）、**设备检查**（连接/版本/运行状态/空间）、**帮助**、**设置设备 IP**、**退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`。
+
+原有脚本仍可单独使用：
 
 ```text
 Windows：双击 install.bat，或 python install.py
@@ -112,6 +123,8 @@ device/wxbridge/        本地微聊后端
 device/menu_plugin/     launcher 菜单插件
 device/bootlog/         看门狗 / 内存监控 / 事件日志
 plugins/                插件仓库（index.json 与各插件资源）
+tool.py                 统一一键工具（安装/更新/设备检查/帮助菜单）
+tool.bat / tool.sh      Windows / Linux 一键工具入口
 install.py              首次安装/完整安装脚本
 upgrade.py              日常无线一键热升级脚本（无需重启）
 upgrade.bat             Windows 双击运行 upgrade.py
