@@ -65,16 +65,16 @@
   code{color:#bfe9ff;background:rgba(75,227,255,.08);padding:1px 6px;border-radius:6px}
   .settings{border:1px solid var(--line);border-radius:18px;background:var(--panel);padding:18px 20px;margin:0 0 22px;backdrop-filter:blur(10px)}
   .settings h2{margin:0 0 14px;font-size:16px;letter-spacing:.04em}
-  .settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:14px}
-  .field{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--muted)}
-  .field input,.field select{background:rgba(5,10,18,.72);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:10px 12px;font-size:14px;outline:none}
+  .settings-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px}
+  .field{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--muted);min-width:0}
+  .field input,.field select{width:100%;height:40px;background:rgba(5,10,18,.72);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:0 12px;font-size:13px;line-height:1.2;outline:none;min-width:0}
   .field input:focus,.field select:focus{border-color:rgba(75,227,255,.55)}
-  .switch-field{display:flex;align-items:center;justify-content:space-between;gap:10px;background:rgba(5,10,18,.72);border:1px solid var(--line);border-radius:10px;padding:8px 12px;font-size:13px;color:var(--text);cursor:pointer;min-height:42px}
+  .switch-field{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;height:40px;min-height:40px;background:rgba(5,10,18,.72);border:1px solid var(--line);border-radius:10px;padding:0 12px;font-size:12.5px;color:var(--text);cursor:pointer}
   .switch{appearance:none;width:42px;height:22px;border-radius:999px;background:#26364f;border:1px solid var(--line);position:relative;cursor:pointer;transition:.15s;flex:0 0 auto;margin:0;padding:0}
   .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#c8d6e8;transition:.15s}
   .switch:checked{background:linear-gradient(135deg,#36b8f5,#6f7fff);border-color:transparent}
   .switch:checked::after{left:22px;background:#fff}
-  .field .switch{padding:0;border-radius:999px}
+  .field .switch{width:42px;height:22px;padding:0;border-radius:999px}
   .bright-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px;padding-top:16px;border-top:1px dashed rgba(143,166,196,.22)}
   @media (max-width:620px){.bright-pair{grid-template-columns:1fr}}
   .settings-actions{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}

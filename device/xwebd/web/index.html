@@ -67,9 +67,9 @@ body{min-height:100vh;background:radial-gradient(800px 420px at 10% -10%,rgba(40
 .stickers{display:grid;grid-template-columns:repeat(auto-fill,minmax(58px,1fr));gap:7px;margin-top:8px}
 .sticker{background:#070d18;border:1px solid var(--line2);border-radius:9px;padding:4px;text-align:center;font-size:10px;color:var(--dim)}
 .sticker img{display:block;width:100%;aspect-ratio:1/1;object-fit:contain;image-rendering:pixelated;background:#000;border-radius:6px}
-.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:11px}
+.form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px 11px}
 .field{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--dim);min-width:0}
-.field input,.field select,.input{background:rgba(6,11,21,.75);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:8px 10px;font-size:13px;outline:none;min-width:0}
+.field input,.field select,.input{width:100%;height:38px;background:rgba(6,11,21,.75);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:0 10px;font-size:13px;line-height:1.2;outline:none;min-width:0}
 .field input:focus,.field select:focus,.input:focus{border-color:var(--accent)}
 .range{display:flex;align-items:center;gap:10px}
 .range input,.range input[type=range]{flex:1;min-width:0;width:auto;padding:0;border:0;background:transparent;box-shadow:none;height:22px;accent-color:var(--accent)}
@@ -91,8 +91,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#c8d6e8;transition:.15s}
 .switch:checked{background:linear-gradient(135deg,#36b8f5,#6f7fff);border-color:transparent}
 .switch:checked::after{left:22px;background:#fff}
-.field .switch{padding:0;border-radius:999px}
-.switch-field{display:flex;align-items:center;justify-content:space-between;gap:9px;background:rgba(6,11,21,.75);border:1px solid var(--line);border-radius:10px;padding:8px 10px;font-size:12.5px;color:var(--txt);cursor:pointer;min-height:37px}
+.field .switch{width:42px;height:22px;padding:0;border-radius:999px}
+.switch-field{display:flex;align-items:center;justify-content:space-between;gap:9px;width:100%;height:38px;min-height:38px;background:rgba(6,11,21,.75);border:1px solid var(--line);border-radius:10px;padding:0 10px;font-size:12.5px;color:var(--txt);cursor:pointer}
 .bright-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px;padding-top:14px;border-top:1px dashed rgba(143,166,196,.22)}
 @media (max-width:620px){.bright-pair{grid-template-columns:1fr}}
 .plugin-settings{display:flex;flex-direction:column;gap:6px}
@@ -979,8 +979,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             '<label class="field">每日上限（分钟）<input id="ulMinutes" type="number" min="1" max="1440" value="'+esc(ul.minutes||60)+'"></label>' +
             '<label class="field">允许延迟工具<span class="switch-field"><span>允许延迟工具</span><input id="ulDelay" class="switch" type="checkbox"'+(ul.delay_tool?' checked':'')+'></span></label>' +
             '<label class="field">定时时段生效<span class="switch-field"><span>仅在时段内限制</span><input id="ulSched" class="switch" type="checkbox"'+(sched.enable?' checked':'')+'></span></label>' +
-          '</div>' +
-          '<div class="form-grid" style="margin-top:12px">' +
             '<div class="field">生效星期<div style="padding-top:4px">'+dayHtml+'</div></div>' +
             '<label class="field">生效时间段（逗号分隔，如 1600-2000,2100-2200）<input id="ulSpans" type="text" value="'+esc(sched.spans||'')+'" placeholder="1600-2000,2100-2200"></label>' +
           '</div>' +
