@@ -25,6 +25,7 @@ import shlex
 import socket
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -54,8 +55,19 @@ def _should_open_browser(no_open=False):
 
 def _open_url_in_browser(url):
     try:
+        if os.name == "nt":
+            # 用 TEMP 作为工作目录启动浏览器，避免浏览器进程锁住工具/安装包所在目录
+            tmp = tempfile.gettempdir()
+            subprocess.Popen(
+                ["cmd", "/c", "start", "", url],
+                cwd=tmp,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            return True
         import webbrowser
-        if os.name == "nt" or sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        if sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
             return bool(webbrowser.open(url, new=2))
     except Exception:
         pass

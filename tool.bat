@@ -3,7 +3,8 @@ chcp 65001 >nul
 setlocal
 set "PYTHONUTF8=1"
 set "PYTHONIOENCODING=utf-8"
-cd /d "%~dp0"
+rem Use TEMP as cwd so the tool folder is not locked while running
+cd /d "%TEMP%"
 
 where powershell >nul 2>nul
 if errorlevel 1 (

@@ -39,7 +39,7 @@ Linux/macOS：python3 install.py
 无线安装：python install.py --host <设备IP>
 ```
 
-常用参数：`--no-reboot`、`--no-menu`、`--dry-run`、`--adb <路径>`。
+常用参数：`--no-reboot`、`--no-menu`、`--no-open`、`--dry-run`、`--adb <路径>`。工具运行时工作目录放在系统 TEMP，不会锁住工具文件夹，安装/更新后可直接删除或重命名旧目录。
 
 一键脚本会自动部署/备份 `xwebd`、`sair`、`xclock`、`wxbridge`、电池提醒文件及菜单插件，并补齐 `/var/upgrade/test.sh` 启动项；安装完成设备重启上线后会自动打开浏览器进入 Web 控制页面（`http://<设备IP>:8080/`，可用 `--no-open` 关闭）。首次使用菜单插件后，请重启并依次点击 **时钟、AI助手、待机、风格** 确认入口。
 

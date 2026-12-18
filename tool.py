@@ -25,6 +25,7 @@ import os
 import socket
 import subprocess
 import sys
+import tempfile
 import urllib.request
 from pathlib import Path
 
@@ -41,6 +42,12 @@ from install import (
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+# 不要把工具所在目录作为当前工作目录，否则 Windows 下无法删除/重命名旧版本文件夹
+try:
+    os.chdir(tempfile.gettempdir())
 except Exception:
     pass
 

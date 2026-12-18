@@ -6,6 +6,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $script:Root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $script:Mirror = 'https://mirrors.huaweicloud.com/python'
+# 运行目录切到 TEMP，避免 PowerShell/子进程的工作目录锁住工具目录
+try { Set-Location $env:TEMP } catch { }
 
 function Get-CommandPath {
     param([string]$Name)

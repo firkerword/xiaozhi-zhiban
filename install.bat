@@ -1,11 +1,11 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0"
+cd /d "%TEMP%"
 where python >nul 2>nul
 if %errorlevel%==0 (
-  python install.py %*
+  python "%~dp0install.py" %*
 ) else (
-  py -3 install.py %*
+  py -3 "%~dp0install.py" %*
 )
 echo.
 pause
