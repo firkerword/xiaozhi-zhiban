@@ -1062,14 +1062,21 @@ static void request_button_wake(app_context_t *app, const char *source)
                state_machine_get_state_name(cur));
         return;
     }
+    if (cur == kStateCleaning)
+    {
+        PLOG_I("KEY", "%s: 清理会话中, 忽略", source ? source : "button wake");
+        return;
+    }
     uint64_t now = get_time_ms();
-    if (now - app->last_button_wakeup_ms < 2000)
+    if (now - app->last_button_wakeup_ms < BUTTON_WAKE_COOLDOWN_MS)
     {
         PLOG_D("KEY", "%s: 冷却中, 忽略", source ? source : "button wake");
         return;
     }
     PLOG_I("KEY", "%s: 触发唤醒", source ? source : "button wake");
     app->last_button_wakeup_ms = now;
+    /* 按键是用户主动唤醒：清除上一轮会话结束后的冷却时间，避免刚挂断再按无响应 */
+    app->last_cleaning_end_time_ms = 0;
     app->pending_wakeup = 1;
     /* 直接按键唤醒使用普通唤醒广播(0x235)，msg_server 会回复 MSG_SAIR_OPEN
      * 并让 launcher 进入 AI 场景，字幕框/眼睛动画才会正常显示 */
@@ -1896,7 +1903,11 @@ static void proc_sys_msg(void *msg_ptr)
     case 0x39:
     {
         uint64_t now = get_time_ms();
-        if (now - g_app.last_button_wakeup_ms < 2000)
+        if (state_machine_get_state(&g_app.sm) == kStateCleaning)
+        {
+            PLOG_I("IPC", "唤醒按钮 0x39: 清理会话中, 忽略");
+        }
+        else if (now - g_app.last_button_wakeup_ms < BUTTON_WAKE_COOLDOWN_MS)
         {
             PLOG_D("IPC", "唤醒按钮 0x39: 冷却中, 忽略");
         }
@@ -1904,6 +1915,7 @@ static void proc_sys_msg(void *msg_ptr)
         {
             PLOG_I("IPC", "唤醒按钮 0x39: 触发唤醒");
             g_app.last_button_wakeup_ms = now;
+            g_app.last_cleaning_end_time_ms = 0;
             g_app.pending_wakeup = 1;
             g_app.pending_wakeup_type = 1;
             if (g_app.self_pipe[1] >= 0)
@@ -2023,7 +2035,8 @@ static void proc_srv_msg(void *req_header_ptr, int *resp_result)
          * Connecting/Listening/Speaking 态处理将误打断 TTS 播放. */
         {
             xiaozhi_state_t _cur = state_machine_get_state(&g_app.sm);
-            if (_cur == kStateConnecting || _cur == kStateListening || _cur == kStateSpeaking)
+            if (_cur == kStateConnecting || _cur == kStateListening ||
+                _cur == kStateSpeaking || _cur == kStateCleaning)
             {
                 PLOG_I("IPC", "MSG_SAIR_AI_START: 会话进行中(%s), 忽略",
                        state_machine_get_state_name(_cur));
@@ -2040,15 +2053,17 @@ static void proc_srv_msg(void *req_header_ptr, int *resp_result)
                 *resp_result = 1;
             break;
         }
-        if (now - g_app.last_button_wakeup_ms < 2000)
+        if (now - g_app.last_button_wakeup_ms < BUTTON_WAKE_COOLDOWN_MS)
         {
-            PLOG_I("IPC", "MSG_SAIR_AI_START: 唤醒按钮冷却中 (%llums < 2000ms), 忽略",
-                   (unsigned long long)(now - g_app.last_button_wakeup_ms));
+            PLOG_I("IPC", "MSG_SAIR_AI_START: 唤醒按钮冷却中 (%llums < %dms), 忽略",
+                   (unsigned long long)(now - g_app.last_button_wakeup_ms),
+                   BUTTON_WAKE_COOLDOWN_MS);
         }
         else
         {
             PLOG_I("IPC", "MSG_SAIR_AI_START: 唤醒按钮触发唤醒");
             g_app.last_button_wakeup_ms = now;
+            g_app.last_cleaning_end_time_ms = 0;
             g_app.pending_wakeup = 1;
             g_app.pending_wakeup_type = 1;
             /* msg_server 唤醒转发的原生序列是 0x3EC(AI_STOP) 先行抢占、0x3EB(AI_START)
@@ -2646,6 +2661,12 @@ static void process_pending_wakeup(app_context_t *app)
             audio_precache_start(&app->recorder_mod.precache);
         }
         state_machine_transition(&app->sm, kStateListening);
+        return;
+    }
+
+    if (state == kStateCleaning)
+    {
+        PLOG_I("WAKEUP", "清理会话中, 忽略本次唤醒");
         return;
     }
 
@@ -3623,6 +3644,7 @@ int main(int argc, char *argv[])
             xiaozhi_state_t cur = state_machine_get_state(&app->sm);
             if (cur == kStateIdle)
             {
+                app->last_cleaning_end_time_ms = 0;
                 app->pending_wakeup = 1;
                 app->pending_wakeup_type = 0;
             }
@@ -3717,6 +3739,7 @@ int main(int argc, char *argv[])
             {
                 unlink("/tmp/xiaozhi_wakeup_trigger");
                 PLOG_I("DEBUG", "检测到模拟唤醒触发");
+                app->last_cleaning_end_time_ms = 0;
                 app->pending_wakeup = 1;
                 app->pending_wakeup_type = 0;
                 process_pending_wakeup(app);
