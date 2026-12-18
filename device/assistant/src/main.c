@@ -450,6 +450,7 @@ static void subtitle_typing_tick(void)
 /* boot_push_tick 内用, main.c 前向引用(定义在下方) */
 static uint64_t g_wake_interrupt_ms = 0;
 static int g_wake_retry_pending = 0;
+static int g_skip_awake_broadcast = 0;
 
 extern app_context_t g_app;
 
@@ -2548,6 +2549,8 @@ static void process_pending_wakeup(app_context_t *app)
      * 事件也能无限循环(2026-08-31 循环播放事故, 实测 3.7s 音+8s 窗=11.7s 周期) */
     if (!app->pending_wakeup)
         return;
+    int suppress_broadcast = g_skip_awake_broadcast;
+    g_skip_awake_broadcast = 0;
 
     /* 每日使用时限闸门: 达限后不连接服务器/不播回复, 仅提醒音一次(§四)
      * 拦截同样要消费 pending_wakeup, 防事件悬挂 */
@@ -2591,7 +2594,8 @@ static void process_pending_wakeup(app_context_t *app)
             if (app->listening_mode == LISTENING_MODE_REALTIME)
                 protocol_handler_send_start_listening(&app->proto, "realtime");
         }
-        broadcast_sair_awake(app->pending_wakeup_type);
+        if (!suppress_broadcast)
+            broadcast_sair_awake(app->pending_wakeup_type);
         if (app->recorder_initialized && app->precache_enabled
             && app->listening_mode != LISTENING_MODE_REALTIME)
         {
@@ -2644,7 +2648,10 @@ static void process_pending_wakeup(app_context_t *app)
         PLOG_I("WAKEUP", "音频预缓存已启动, 唤醒后音频将被缓存");
     }
 
-    broadcast_sair_awake(app->pending_wakeup_type);
+    if (!suppress_broadcast)
+        broadcast_sair_awake(app->pending_wakeup_type);
+    else
+        PLOG_I("IPC", "wake retry: skip duplicate awake broadcast");
 
     state_machine_transition(&app->sm, kStateConnecting);
 }
@@ -3584,7 +3591,9 @@ int main(int argc, char *argv[])
                     app->last_cleaning_end_time_ms = 0;
                     app->pending_wakeup = 1;
                     app->pending_wakeup_type = 0;
+                    g_skip_awake_broadcast = 1;
                     process_pending_wakeup(app);
+                    g_skip_awake_broadcast = 0;
                 }
             }
         }
