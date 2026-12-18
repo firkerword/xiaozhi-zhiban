@@ -5032,11 +5032,13 @@ static void web_api_styles(int fd)
                       "{\"ok\":true,\"current\":\"%s\",\"enabled\":%d,\"idle_sec\":%d,"
                       "\"clock_sec\":%d,\"voice_end_sec\":%d,"
                       "\"utc_offset\":%d,\"power_save\":%d,\"power_save_pct\":%d,"
-                      "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,\"styles\":[",
+                      "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
+                      "\"sleep_mode\":%d,\"low_power_sec\":%d,\"styles\":[",
                       g_themes[g_cfg.style].id, g_cfg.enabled, g_cfg.idle_sec,
                       g_cfg.clock_sec, g_cfg.voice_end_sec,
                       g_cfg.utc_offset, g_cfg.power_save, g_cfg.power_save_pct,
-                      g_cfg.power_save_bright, g_cfg.power_save_clock_sec);
+                      g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
+                      g_cfg.sleep_mode, g_cfg.low_power_sec);
     for (int i = 0; i < STYLE_COUNT; i++) {
         char name[128], desc[256];
         json_escape_basic(g_themes[i].name, name, sizeof(name));
