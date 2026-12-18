@@ -60,8 +60,9 @@
 #define KEY_BL_PATH        "/sys/class/input/input2/bl_onoff"
 
 #define CPUFREQ_MAX_PATH   "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
-#define LOW_POWER_CPU_MAX  600000
-#define LOW_POWER_MARKER   "/tmp/xclock_lowpower"
+#define SLEEP_CPU_MAX      240000
+#define SLEEP_MARKER       "/tmp/xclock_sleep"
+#define LEGACY_LOW_POWER_MARKER "/tmp/xclock_lowpower"
 
 #define BATT_CAP_PATH      "/sys/class/power_supply/battery/capacity"
 #define BATT_STATUS_PATH   "/sys/class/power_supply/battery/status"
@@ -240,6 +241,7 @@ typedef struct {
     int power_save_bright;
     int power_save_clock_sec;
     int low_power_sec;
+    int sleep_mode;
     char chat_url[192];          /* 小智控制台地址，如 http://192.168.1.10:8095 */
 } clock_cfg_t;
 
@@ -295,8 +297,11 @@ static int g_sair_idle = 0;
 static int g_prev_sair_active = 0;
 static uint64_t g_voice_end_ms = 0;
 static uint64_t g_sair_active_since_ms = 0;
-static int g_low_power = 0;
-static int g_low_power_saved_max = 0;
+static int g_sleep_active = 0;
+static int g_sleep_saved_max = 0;
+static pid_t g_sleep_sair_pid = 0;
+static pid_t g_sleep_launcher_pid = 0;
+static uint64_t g_sleep_wd_refresh_ms = 0;
 static uint64_t g_screen_off_since_ms = 0;
 static uint64_t g_manual_dismiss_ms = 0;
 
@@ -418,58 +423,6 @@ static int write_sysfs_int(const char *path, int val)
     return (n == len) ? 0 : -1;
 }
 
-static int cpu_low_power_enter(void)
-{
-    if (g_low_power) return 0;
-    int cur = read_file_int(CPUFREQ_MAX_PATH, 0);
-    if (cur <= 0) {
-        log_msg("low power: cannot read cpu max_freq");
-        return -1;
-    }
-    int target = cur > LOW_POWER_CPU_MAX ? LOW_POWER_CPU_MAX : cur;
-    g_low_power_saved_max = cur;
-    FILE *fp = fopen(LOW_POWER_MARKER, "w");
-    if (fp) { fprintf(fp, "%d\n", cur); fclose(fp); }
-    if (write_sysfs_int(CPUFREQ_MAX_PATH, target) != 0) {
-        log_msg("low power: set cpu max_freq failed: %s", strerror(errno));
-        unlink(LOW_POWER_MARKER);
-        return -1;
-    }
-    g_low_power = 1;
-    log_msg("enter LOW_POWER (screen off idle, cpu max %d -> %d)", cur, target);
-    return 0;
-}
-
-static void cpu_low_power_leave(const char *reason)
-{
-    if (!g_low_power) {
-        unlink(LOW_POWER_MARKER);
-        return;
-    }
-    int restore = g_low_power_saved_max > 0 ? g_low_power_saved_max : 900000;
-    if (write_sysfs_int(CPUFREQ_MAX_PATH, restore) != 0)
-        log_msg("low power: restore cpu max_freq failed: %s", strerror(errno));
-    else
-        log_msg("leave LOW_POWER (%s, cpu max -> %d)", reason ? reason : "wake", restore);
-    g_low_power = 0;
-    unlink(LOW_POWER_MARKER);
-}
-
-static void cpu_low_power_recover(void)
-{
-    FILE *fp = fopen(LOW_POWER_MARKER, "r");
-    if (!fp) return;
-    int saved = 0;
-    if (fscanf(fp, "%d", &saved) == 1 && saved > 0) {
-        if (write_sysfs_int(CPUFREQ_MAX_PATH, saved) == 0)
-            log_msg("recover: restored cpu max_freq=%d from low power marker", saved);
-        else
-            log_msg("recover: restore cpu max_freq=%d failed: %s", saved, strerror(errno));
-    }
-    fclose(fp);
-    unlink(LOW_POWER_MARKER);
-}
-
 static void handle_signal(int sig)
 {
     if (sig == SIGTERM || sig == SIGINT) g_stop = 1;
@@ -573,6 +526,7 @@ static void load_config(void)
     g_cfg.power_save_bright = 200;
     g_cfg.power_save_clock_sec = 10;
     g_cfg.low_power_sec = 60;
+    g_cfg.sleep_mode = 1;
     g_cfg.chat_url[0] = '\0';
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {
@@ -602,6 +556,7 @@ static void load_config(void)
         else if (!strcasecmp(k, "POWER_SAVE_BRIGHT")) g_cfg.power_save_bright = atoi(p);
         else if (!strcasecmp(k, "POWER_SAVE_CLOCK_SEC")) g_cfg.power_save_clock_sec = atoi(p);
         else if (!strcasecmp(k, "LOW_POWER_SEC")) g_cfg.low_power_sec = atoi(p);
+        else if (!strcasecmp(k, "SLEEP_MODE")) g_cfg.sleep_mode = atoi(p) ? 1 : 0;
         else if (!strcasecmp(k, "CHAT_URL")) normalize_chat_url(p, g_cfg.chat_url, sizeof(g_cfg.chat_url));
     }
     fclose(fp);
@@ -631,7 +586,7 @@ static void load_config(void)
             g_cfg.voice_end_sec, g_themes[g_cfg.style].id,
             g_cfg.power_save, g_cfg.power_save_pct, g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
             g_cfg.chat_url[0] ? "configured" : "empty");
-    log_msg("config loaded: LOW_POWER_SEC=%d", g_cfg.low_power_sec);
+    log_msg("config loaded: LOW_POWER_SEC=%d SLEEP_MODE=%d", g_cfg.low_power_sec, g_cfg.sleep_mode);
 }
 
 /* ---------------- 系统状态读取 ---------------- */
@@ -768,6 +723,136 @@ static int launcher_watchdog_extend(int pid, const char *name, uint64_t extend_m
 }
 
 /* ---------------- 输入设备 ---------------- */
+static int find_sair_pid(void)
+{
+    int pid = find_pid_by_comm("sair_main");
+    if (pid <= 0)
+        pid = find_pid_by_comm("sair");
+    return pid;
+}
+
+static int pid_is_state_stopped(pid_t pid, const char *name)
+{
+    if (pid <= 0) return 0;
+    char path[64], buf[160];
+    snprintf(path, sizeof(path), "/proc/%d/comm", (int)pid);
+    if (read_file_str(path, buf, sizeof(buf)) <= 0) return 0;
+    if (name) {
+        int ok = (strcmp(buf, name) == 0);
+        if (!ok && strcmp(name, "sair_main") == 0 && strcmp(buf, "sair") == 0)
+            ok = 1;
+        if (!ok) return 0;
+    }
+    snprintf(path, sizeof(path), "/proc/%d/stat", (int)pid);
+    if (read_file_str(path, buf, sizeof(buf)) <= 0) return 0;
+    char *rp = strrchr(buf, ')');
+    return (rp && rp[1] == ' ' && rp[2] == 'T') ? 1 : 0;
+}
+
+static void sleep_mode_recover(void)
+{
+    FILE *lf = fopen(LEGACY_LOW_POWER_MARKER, "r");
+    if (lf) {
+        int saved = 0;
+        if (fscanf(lf, "%d", &saved) == 1 && saved > 0)
+            write_sysfs_int(CPUFREQ_MAX_PATH, saved);
+        fclose(lf);
+        unlink(LEGACY_LOW_POWER_MARKER);
+    }
+    FILE *fp = fopen(SLEEP_MARKER, "r");
+    if (!fp) return;
+    int saved = 0, spid = 0, lpid = 0;
+    int n = fscanf(fp, "%d %d %d", &saved, &spid, &lpid);
+    fclose(fp);
+    if (n >= 1 && saved > 0) {
+        if (write_sysfs_int(CPUFREQ_MAX_PATH, saved) == 0)
+            log_msg("recover: sleep mode restore cpu max_freq=%d", saved);
+    }
+    if (n >= 2 && spid > 0 && pid_is_state_stopped(spid, "sair_main")) {
+        kill(spid, SIGCONT);
+        log_msg("recover: resumed sair pid=%d", spid);
+    }
+    if (n >= 3 && lpid > 0 && pid_is_state_stopped(lpid, "launcher")) {
+        kill(lpid, SIGCONT);
+        log_msg("recover: resumed launcher pid=%d", lpid);
+    }
+    unlink(SLEEP_MARKER);
+}
+
+static int sleep_mode_enter(void)
+{
+    if (g_sleep_active) return 0;
+    if (!g_cfg.sleep_mode) return -1;
+    int cur = read_file_int(CPUFREQ_MAX_PATH, 0);
+    if (cur <= 0) {
+        log_msg("sleep: cannot read cpu max_freq");
+        return -1;
+    }
+    int spid = find_sair_pid();
+    if (spid <= 0) {
+        log_msg("sleep: sair process not found, cancel");
+        return -1;
+    }
+    int lpid = find_pid_by_comm("launcher");
+    if (lpid <= 0) lpid = 0;
+    int target = cur > SLEEP_CPU_MAX ? SLEEP_CPU_MAX : cur;
+    g_sleep_saved_max = cur;
+    g_sleep_sair_pid = spid;
+    g_sleep_launcher_pid = lpid;
+    FILE *fp = fopen(SLEEP_MARKER, "w");
+    if (fp) { fprintf(fp, "%d %d %d\n", cur, spid, lpid); fclose(fp); }
+    launcher_watchdog_extend(spid, "sair", 45000);
+    if (lpid > 0) {
+        launcher_watchdog_extend(lpid, "launcher", 45000);
+        kill(lpid, SIGSTOP);
+    }
+    if (kill(spid, SIGSTOP) != 0) {
+        log_msg("sleep: SIGSTOP sair(%d) failed: %s", spid, strerror(errno));
+        if (lpid > 0) kill(lpid, SIGCONT);
+        g_sleep_sair_pid = 0;
+        g_sleep_launcher_pid = 0;
+        g_sleep_saved_max = 0;
+        unlink(SLEEP_MARKER);
+        return -1;
+    }
+    if (write_sysfs_int(CPUFREQ_MAX_PATH, target) != 0) {
+        log_msg("sleep: set cpu max_freq failed: %s", strerror(errno));
+        kill(spid, SIGCONT);
+        if (lpid > 0) kill(lpid, SIGCONT);
+        g_sleep_sair_pid = 0;
+        g_sleep_launcher_pid = 0;
+        g_sleep_saved_max = 0;
+        unlink(SLEEP_MARKER);
+        return -1;
+    }
+    g_sleep_active = 1;
+    g_sleep_wd_refresh_ms = mono_ms();
+    log_msg("enter SLEEP (screen off idle, cpu max %d -> %d, frozen sair=%d launcher=%d)",
+            cur, target, spid, lpid);
+    return 0;
+}
+
+static void sleep_mode_leave(const char *reason)
+{
+    if (!g_sleep_active) {
+        unlink(SLEEP_MARKER);
+        return;
+    }
+    int restore = g_sleep_saved_max > 0 ? g_sleep_saved_max : 900000;
+    if (write_sysfs_int(CPUFREQ_MAX_PATH, restore) != 0)
+        log_msg("sleep: restore cpu max_freq failed: %s", strerror(errno));
+    unlink("/tmp/sair_cmd.json");
+    if (g_sleep_sair_pid > 0) kill(g_sleep_sair_pid, SIGCONT);
+    if (g_sleep_launcher_pid > 0) kill(g_sleep_launcher_pid, SIGCONT);
+    log_msg("leave SLEEP (%s, cpu max -> %d, resumed sair=%d launcher=%d)",
+            reason ? reason : "wake", restore, (int)g_sleep_sair_pid, (int)g_sleep_launcher_pid);
+    g_sleep_active = 0;
+    g_sleep_sair_pid = 0;
+    g_sleep_launcher_pid = 0;
+    g_sleep_saved_max = 0;
+    unlink(SLEEP_MARKER);
+}
+
 static int probe_event_path(const char *devname, char *out, int outlen)
 {
     FILE *fp = fopen(INPUT_DEVICES_PATH, "r");
@@ -3175,7 +3260,7 @@ static void wake_from_screen_off(const char *reason)
 
 static void cleanup_on_exit(void)
 {
-    cpu_low_power_leave("exit");
+    sleep_mode_leave("exit");
     if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT) {
         if (g_fb)
             memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
@@ -3229,7 +3314,9 @@ static int config_update_fields(int has_enabled, int enabled,
                                 int has_style, const char *style_id,
                                 int has_power, int power_save, int power_pct,
                                 int power_bright, int power_clock,
-                                int has_chat, const char *chat_url)
+                                int has_chat, const char *chat_url,
+                                int has_sleep, int sleep_mode,
+                                int has_lpsec, int low_power_sec)
 {
     char buf[4096];
     int n = 0;
@@ -3247,6 +3334,7 @@ static int config_update_fields(int has_enabled, int enabled,
     int r_voice = !has_voice, r_style = !has_style;
     int r_power = !has_power, r_ppct = !has_power, r_pbright = !has_power, r_pclock = !has_power;
     int r_chat = !has_chat;
+    int r_sleep = !has_sleep, r_lpsec = !has_lpsec;
     char *save = NULL;
     char *line = strtok_r(buf, "\n", &save);
     while (line) {
@@ -3283,6 +3371,12 @@ static int config_update_fields(int has_enabled, int enabled,
         } else if (!r_chat && cfg_line_key(line, "CHAT_URL")) {
             o += snprintf(out + o, sizeof(out) - (size_t)o, "CHAT_URL=%s\n", chat_url ? chat_url : "");
             r_chat = wrote = 1;
+        } else if (!r_sleep && cfg_line_key(line, "SLEEP_MODE")) {
+            o += snprintf(out + o, sizeof(out) - (size_t)o, "SLEEP_MODE=%d\n", sleep_mode ? 1 : 0);
+            r_sleep = wrote = 1;
+        } else if (!r_lpsec && cfg_line_key(line, "LOW_POWER_SEC")) {
+            o += snprintf(out + o, sizeof(out) - (size_t)o, "LOW_POWER_SEC=%d\n", low_power_sec);
+            r_lpsec = wrote = 1;
         } else if (cfg_line_key(line, "ENTER_TRIGGER")) {
             wrote = 1; /* obsolete button trigger config: drop line */
         }
@@ -3302,6 +3396,8 @@ static int config_update_fields(int has_enabled, int enabled,
     if (!r_pbright && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE_BRIGHT=%d\n", power_bright);
     if (!r_pclock && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE_CLOCK_SEC=%d\n", power_clock);
     if (!r_chat && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "CHAT_URL=%s\n", chat_url ? chat_url : "");
+    if (!r_sleep && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "SLEEP_MODE=%d\n", sleep_mode ? 1 : 0);
+    if (!r_lpsec && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "LOW_POWER_SEC=%d\n", low_power_sec);
     if (o < 0) o = 0;
     if (o >= (int)sizeof(out)) o = (int)sizeof(out) - 1;
 
@@ -3665,7 +3761,7 @@ static void settings_finish(int save)
                                       1, g_themes[style_i].id,
                                       1, g_set_cfg.power_save, g_set_cfg.power_save_pct,
                                       g_set_cfg.power_save_bright, g_set_cfg.power_save_clock_sec,
-                                      0, NULL);
+                                      0, NULL, 0, 0, 0, 0);
         log_msg("settings saved rc=%d: ENABLE=%d IDLE=%d CLOCK=%d VOICE=%d STYLE=%s",
                 rc, g_set_cfg.enabled, g_set_cfg.idle_sec, g_set_cfg.clock_sec,
                 g_set_cfg.voice_end_sec,  g_themes[style_i].id);
@@ -3917,7 +4013,7 @@ static int enter_message(void)
 
 static int config_set_style(style_id_t sid)
 {
-    return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0, 0, NULL);
+    return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0);
 }
 
 static int send_all(int fd, const void *buf, size_t len)
@@ -4980,14 +5076,14 @@ static void web_api_status(int fd)
              "\"power_save\":%d,\"power_save_pct\":%d,"
              "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
              "\"state\":\"%s\",\"clock_active\":%d,\"screen_off\":%d,"
-             "\"low_power\":%d,\"low_power_sec\":%d,"
+             "\"low_power\":%d,\"sleep_mode\":%d,\"low_power_sec\":%d,"
              "\"pct\":%d,\"charging\":%d,\"wifi\":%d}",
              g_themes[g_cfg.style].id, name,
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec,
              g_cfg.power_save, g_cfg.power_save_pct,
              g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
              state_id_name(g_state), g_state == ST_CLOCK ? 1 : 0, g_state == ST_SCREEN_OFF ? 1 : 0,
-             g_low_power ? 1 : 0, g_cfg.low_power_sec,
+             g_sleep_active ? 1 : 0, g_cfg.sleep_mode, g_cfg.low_power_sec,
              pct, charging ? 1 : 0, wifi ? 1 : 0);
     web_send_json(fd, "200 OK", out);
 }
@@ -5057,6 +5153,7 @@ static void web_api_config(int fd, const char *body)
 {
     int enabled = 0, idle = 0, clock = 0, voice = 0;
     int power_save = 0, power_pct = 0, power_bright = 0, power_clock = 0;
+    int sleep_mode = 0, low_power_sec = 0;
     char chat_url[192] = {0};
     int has_chat = 0;
     if (body && strstr(body, "\"chat_url\"")) {
@@ -5073,8 +5170,11 @@ static void web_api_config(int fd, const char *body)
     int has_ppct = json_get_int_field(body, "power_save_pct", &power_pct);
     int has_pbright = json_get_int_field(body, "power_save_bright", &power_bright);
     int has_pclock = json_get_int_field(body, "power_save_clock_sec", &power_clock);
+    int has_sleep = json_get_int_field(body, "sleep_mode", &sleep_mode);
+    int has_lpsec = json_get_int_field(body, "low_power_sec", &low_power_sec);
     if (!has_en && !has_idle && !has_clock && !has_voice &&
-        !has_psave && !has_ppct && !has_pbright && !has_pclock && !has_chat) {
+        !has_psave && !has_ppct && !has_pbright && !has_pclock && !has_chat &&
+        !has_sleep && !has_lpsec) {
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"no config fields\"}");
         return;
     }
@@ -5114,6 +5214,14 @@ static void web_api_config(int fd, const char *body)
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"voice_end_sec out of range 0-120\"}");
         return;
     }
+    if (has_sleep && (sleep_mode < 0 || sleep_mode > 1)) {
+        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"sleep_mode must be 0/1\"}");
+        return;
+    }
+    if (has_lpsec && (low_power_sec < 0 || low_power_sec > 3600)) {
+        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"low_power_sec out of range 0-3600\"}");
+        return;
+    }
     int any_power = has_psave || has_ppct || has_pbright || has_pclock;
     if (config_update_fields(has_en, enabled, has_idle, idle, has_clock, clock,
                              has_voice, voice, 0, NULL,
@@ -5121,7 +5229,9 @@ static void web_api_config(int fd, const char *body)
                              has_ppct ? power_pct : g_cfg.power_save_pct,
                              has_pbright ? power_bright : g_cfg.power_save_bright,
                              has_pclock ? power_clock : g_cfg.power_save_clock_sec,
-                             has_chat, has_chat ? chat_url : g_cfg.chat_url) != 0) {
+                             has_chat, has_chat ? chat_url : g_cfg.chat_url,
+                             has_sleep, has_sleep ? sleep_mode : g_cfg.sleep_mode,
+                             has_lpsec, has_lpsec ? low_power_sec : g_cfg.low_power_sec) != 0) {
         web_send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save config failed\"}");
         return;
     }
@@ -5130,11 +5240,13 @@ static void web_api_config(int fd, const char *body)
              "{\"ok\":true,\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,"
              "\"voice_end_sec\":%d,"
              "\"power_save\":%d,\"power_save_pct\":%d,"
-             "\"power_save_bright\":%d,\"power_save_clock_sec\":%d}",
+             "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
+             "\"sleep_mode\":%d,\"low_power_sec\":%d}",
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec,
              g_cfg.voice_end_sec,
              g_cfg.power_save, g_cfg.power_save_pct,
-             g_cfg.power_save_bright, g_cfg.power_save_clock_sec);
+             g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
+             g_cfg.sleep_mode, g_cfg.low_power_sec);
     log_msg("web config saved: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d VOICE_END_SEC=%d",
             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec);
     web_send_json(fd, "200 OK", resp);
@@ -5454,7 +5566,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     log_msg("xclock starting (pid=%d)", (int)getpid());
     load_config();
-    cpu_low_power_recover();
+    sleep_mode_recover();
 
     /* 2026-12-17: 异常重启自愈: 上次实例若在 CLOCK/SCREEN_OFF 崩溃, launcher 可能仍停在
      * SIGSTOP(T) 且背光仍关闭; 新实例启动时先恢复, 避免黑板/launcher 看门狗超时重启。 */
@@ -5509,15 +5621,22 @@ int main(int argc, char **argv)
             }
         }
         config_watch_tick(now);
-        if (g_state == ST_SCREEN_OFF && g_cfg.low_power_sec > 0) {
+        if (g_state == ST_SCREEN_OFF && g_cfg.sleep_mode && g_cfg.low_power_sec > 0) {
             if (g_screen_off_since_ms == 0)
                 g_screen_off_since_ms = now;
-            if (!g_low_power && now - g_screen_off_since_ms >= (uint64_t)g_cfg.low_power_sec * 1000ull)
-                cpu_low_power_enter();
+            if (!g_sleep_active && now - g_screen_off_since_ms >= (uint64_t)g_cfg.low_power_sec * 1000ull)
+                sleep_mode_enter();
         } else {
-            if (g_low_power)
-                cpu_low_power_leave(g_state == ST_SCREEN_OFF ? "disabled" : "wake");
+            if (g_sleep_active)
+                sleep_mode_leave(g_state == ST_SCREEN_OFF ? "disabled" : "wake");
             g_screen_off_since_ms = 0;
+        }
+        if (g_sleep_active && now - g_sleep_wd_refresh_ms >= 1000) {
+            g_sleep_wd_refresh_ms = now;
+            if (g_sleep_sair_pid > 0)
+                launcher_watchdog_extend(g_sleep_sair_pid, "sair", 45000);
+            if (g_sleep_launcher_pid > 0)
+                launcher_watchdog_extend(g_sleep_launcher_pid, "launcher", 45000);
         }
         if (g_launcher_pid > 0) {
             if (now - g_last_wd_refresh_ms >= 1000) {
@@ -5565,6 +5684,19 @@ int main(int argc, char **argv)
             }
         }
         int sair_active = !g_sair_idle;
+        if (g_sleep_active) {
+            if (g_web_show_request) {
+                g_web_show_request = 0;
+                log_msg("sleep mode: ignore show/preview request");
+            }
+            if (g_settings_request) {
+                g_settings_request = 0;
+                log_msg("sleep mode: ignore settings request");
+            }
+            if (g_sleep_request)
+                g_sleep_request = 0;
+            g_sim_wake = 0;
+        }
 
         if (g_settings_request && g_sair_idle && !sair_active) {
             if (g_state == ST_CLOCK) {
@@ -6004,8 +6136,21 @@ int main(int argc, char **argv)
             }
             wait_for_events(50);
         } else { /* ST_SCREEN_OFF */
-            if (g_low_power && (g_web_show_request || input_event || key_input || g_tap_pending || sair_active || g_sim_wake))
-                cpu_low_power_leave("wake");
+            int manual_wake = (input_event || key_input || g_tap_pending || g_abs_tap_ready);
+            if (g_sleep_active) {
+                if (!manual_wake) {
+                    g_tap_pending = 0;
+                    g_abs_tap_ready = 0;
+                    g_abs_tap_armed = 0;
+                    g_abs_active = 0;
+                    g_abs_fired = 0;
+                    g_sim_wake = 0;
+                    wait_for_events(180);
+                    continue;
+                }
+                log_msg("sleep mode: manual wake (input=%d key=%d tap=%d)", input_event, key_input, g_tap_pending);
+                sleep_mode_leave("manual-wake");
+            }
             if (g_web_show_request) {
                 if (g_cfg.enabled && g_sair_idle && !sair_active) {
                     int r = enter_clock("web-preview");
@@ -6072,7 +6217,7 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            wait_for_events(g_low_power ? 120 : 40);
+            wait_for_events(g_sleep_active ? 180 : 40);
         }
     }
 
