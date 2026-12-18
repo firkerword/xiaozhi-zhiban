@@ -451,6 +451,7 @@ static void subtitle_typing_tick(void)
 static uint64_t g_wake_interrupt_ms = 0;
 static int g_wake_retry_pending = 0;
 static int g_skip_awake_broadcast = 0;
+static int g_wake_again_pending = 0;
 
 extern app_context_t g_app;
 
@@ -2562,6 +2563,8 @@ static void process_pending_wakeup(app_context_t *app)
     app->pending_wakeup = 0;
 
     xiaozhi_state_t state = state_machine_get_state(&app->sm);
+    int was_screen_off = display_ctrl_is_off();
+    display_ctrl_wake_display("voice-wake");
     PLOG_I("WAKEUP", "在 %s 状态处理唤醒, type=%d",
            state_machine_get_state_name(state), app->pending_wakeup_type);
 
@@ -2608,6 +2611,13 @@ static void process_pending_wakeup(app_context_t *app)
     /* 已在活跃会话中，忽略唤醒 */
     if (state == kStateListening || state == kStateConnecting)
     {
+        if (state == kStateListening && was_screen_off && !suppress_broadcast)
+        {
+            PLOG_I("WAKEUP", "screen was off in Listening, restart session for wake prompt");
+            g_wake_again_pending = 1;
+            state_machine_transition(&app->sm, kStateCleaning);
+            return;
+        }
         PLOG_D("WAKEUP", "在活跃会话状态 %s 中忽略唤醒", state_machine_get_state_name(state));
         return;
     }
@@ -2637,6 +2647,7 @@ static void process_pending_wakeup(app_context_t *app)
     /* 开始新会话 */
     g_wake_interrupt_ms = 0;
     g_wake_retry_pending = 0;
+    g_wake_again_pending = 0;
     app->last_wakeup_ms = now;
     app->in_session = 1;
     app->session_start_ms = now;
@@ -3594,6 +3605,17 @@ int main(int argc, char *argv[])
                     g_skip_awake_broadcast = 1;
                     process_pending_wakeup(app);
                     g_skip_awake_broadcast = 0;
+                }
+            }
+            if (g_wake_again_pending) {
+                g_wake_again_pending = 0;
+                g_wake_retry_pending = 0;
+                if (app->ota_config_received && config_manager_check_wifi()) {
+                    app->last_cleaning_end_time_ms = 0;
+                    app->pending_wakeup = 1;
+                    app->pending_wakeup_type = 0;
+                    g_skip_awake_broadcast = 0;
+                    process_pending_wakeup(app);
                 }
             }
         }
