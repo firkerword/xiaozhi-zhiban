@@ -450,6 +450,9 @@ def print_help():
            安装完成后自动进入本工具。
   Linux/macOS：python3 tool.py
 
+  安装完成（设备重启上线后）或无线更新完成后，会自动打开电脑浏览器进入 Web 控制页面；
+  如不想自动弹窗，可在命令行加 --no-open 或设置环境变量 XIAOZHI_NO_OPEN=1。
+
 菜单说明：
   1. 安装
      首次安装或完整重装。会自动备份旧文件、部署 xwebd/sair/xclock/

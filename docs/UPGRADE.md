@@ -17,7 +17,10 @@ python upgrade.py --host <设备IP>
 # 或 Windows 双击 upgrade.bat，按提示输入设备 IP
 # 只检查将更新哪些文件：python upgrade.py --host <设备IP> --dry-run
 # 强制重传全部组件：    python upgrade.py --host <设备IP> --force
+# 升级后不自动打开浏览器：加 --no-open
 ```
+
+升级/安装完成后会自动等待设备上线并打开浏览器进入 Web 控制页面（`http://<设备IP>:8080/`）。
 
 脚本自动完成：
 

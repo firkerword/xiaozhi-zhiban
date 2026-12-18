@@ -41,7 +41,7 @@ Linux/macOS：python3 install.py
 
 常用参数：`--no-reboot`、`--no-menu`、`--dry-run`、`--adb <路径>`。
 
-一键脚本会自动部署/备份 `xwebd`、`sair`、`xclock`、`wxbridge`、电池提醒文件及菜单插件，并补齐 `/var/upgrade/test.sh` 启动项。首次使用菜单插件后，请重启并依次点击 **时钟、AI助手、待机、风格** 确认入口。
+一键脚本会自动部署/备份 `xwebd`、`sair`、`xclock`、`wxbridge`、电池提醒文件及菜单插件，并补齐 `/var/upgrade/test.sh` 启动项；安装完成设备重启上线后会自动打开浏览器进入 Web 控制页面（`http://<设备IP>:8080/`，可用 `--no-open` 关闭）。首次使用菜单插件后，请重启并依次点击 **时钟、AI助手、待机、风格** 确认入口。
 
 > 升级前建议备份 `/var/upgrade`。设备内存约 56MB、用户分区约 9.8MB，注意可用空间。
 

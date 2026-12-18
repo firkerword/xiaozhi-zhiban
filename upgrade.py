@@ -27,7 +27,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from install import NetworkTransport, md5_file, ROOT, UPGRADE
+from install import NetworkTransport, md5_file, ROOT, UPGRADE, auto_open_control_page
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -111,6 +111,7 @@ def main():
     ap.add_argument("--clock-port", type=int, default=8090)
     ap.add_argument("--dry-run", action="store_true", help="只检查/对比 MD5，不修改设备")
     ap.add_argument("--force", action="store_true", help="忽略 MD5，强制重传所有组件")
+    ap.add_argument("--no-open", action="store_true", help="升级完成后不自动打开 Web 控制页面")
     args = ap.parse_args()
 
     host = (args.host_opt or args.host_pos or "").strip()
@@ -352,6 +353,8 @@ def main():
         else:
             log("升级完成%s。设备页面：http://%s:%d/  时钟：http://%s:%d/" % (
                 "" if changed_any else "（无变化）", host, args.http_port, host, args.clock_port))
+            if not args.no_open:
+                auto_open_control_page(host, args.http_port, no_open=args.no_open, wait_reboot=False)
         return 0
     except Exception as e:
         log("升级失败: %s" % e)

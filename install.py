@@ -45,6 +45,83 @@ def log(msg):
     print("[install] " + msg, flush=True)
 
 
+def _should_open_browser(no_open=False):
+    if no_open:
+        return False
+    v = os.environ.get("XIAOZHI_NO_OPEN", "").strip().lower()
+    return v in ("", "0", "false", "no")
+
+
+def _open_url_in_browser(url):
+    try:
+        import webbrowser
+        if os.name == "nt" or sys.platform == "darwin" or os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+            return bool(webbrowser.open(url, new=2))
+    except Exception:
+        pass
+    return False
+
+
+def wait_web_online(host, port=8080, timeout=20, delay=0.0):
+    """等待设备 xwebd Web 控制台可访问（重启后设备需要一段时间上线）。"""
+    if not host:
+        return False
+    if delay > 0:
+        time.sleep(delay)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with urllib.request.urlopen("http://%s:%d/api/system" % (host, port), timeout=2.5) as r:
+                if r.status < 500:
+                    return True
+        except Exception:
+            pass
+        time.sleep(1.5)
+    return False
+
+
+def auto_open_control_page(host, port=8080, no_open=False, wait_reboot=False):
+    """设备上线后自动打开 Web 控制页面（默认 http://<host>:8080/）。"""
+    if not _should_open_browser(no_open):
+        return False
+    url = "http://%s:%d/" % (host, port)
+    if wait_reboot:
+        log("等待设备重启并启动 Web 控制台（最多约 2 分钟），上线后将自动打开浏览器...")
+        ok = wait_web_online(host, port, timeout=120, delay=4.0)
+    else:
+        ok = wait_web_online(host, port, timeout=15, delay=0.0)
+    if not ok:
+        log("设备 Web 控制台暂未上线，可稍后手动打开: %s" % url)
+        return False
+    if _open_url_in_browser(url):
+        log("已自动打开 Web 控制页面: %s" % url)
+        return True
+    log("请打开 Web 控制页面: %s" % url)
+    return False
+
+
+def adb_forward_web_open(adb, serial, port=8080, timeout=120, delay=4.0):
+    """USB ADB 模式下若未知设备 WiFi IP，尝试等待重启后通过 adb forward 打开本地页面。"""
+    if not adb:
+        return False
+    base = [adb] + (["-s", serial] if serial else [])
+    if delay > 0:
+        time.sleep(delay)
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            r = subprocess.run(base + ["shell", "true"], capture_output=True, timeout=4)
+            if r.returncode == 0:
+                subprocess.run(base + ["forward", "tcp:%d" % port, "tcp:%d" % port],
+                               capture_output=True, timeout=5)
+                if wait_web_online("127.0.0.1", port, timeout=5, delay=0.0):
+                    return True
+        except Exception:
+            pass
+        time.sleep(1.5)
+    return False
+
+
 def md5_file(path):
     h = hashlib.md5()
     with open(path, "rb") as f:
@@ -412,6 +489,7 @@ def main():
     ap.add_argument("--no-menu", action="store_true", help="不安装 launcher 菜单插件")
     ap.add_argument("--no-backup", action="store_true", help="跳过安装前备份")
     ap.add_argument("--dry-run", action="store_true", help="只显示将执行的操作，不修改设备")
+    ap.add_argument("--no-open", action="store_true", help="安装/重启完成后不自动打开 Web 控制页面")
     args = ap.parse_args()
 
     # 检查安装包文件
@@ -433,6 +511,7 @@ def main():
     host = args.host
     transport = None
     serial = None
+    adb = None
     device_ip = None
     if host:
         try:
@@ -636,7 +715,7 @@ def main():
         log("USB 直连访问：%s forward tcp:%d tcp:%d 后打开 http://127.0.0.1:%d/（待机时钟同理转发 tcp:8090）。" % (
             os.path.basename(adb), args.http_port, args.http_port, args.http_port))
     if menu_enabled:
-        log("提示：首次安装菜单插件后，请依次点击 留言、时钟、AI助手、待机、风格 确认一次，否则下次启动会自动回滚。")
+        log("提示：首次安装菜单插件后，请依次点击 时钟、AI助手、待机、风格 确认一次，否则下次启动会自动回滚。")
     if args.no_reboot:
         log("已指定 --no-reboot，请手动重启设备使新文件生效。")
     else:
@@ -652,6 +731,29 @@ def main():
         log("已发送重启命令，请等待设备重启。")
     if isinstance(transport, NetworkTransport):
         transport.close()
+
+    # 刷机/安装完成后自动打开 Web 控制页面
+    if not args.no_open:
+        wait_reboot = not args.no_reboot
+        if web_host:
+            auto_open_control_page(web_host, args.http_port, no_open=args.no_open, wait_reboot=wait_reboot)
+        elif adb and isinstance(transport, AdbTransport):
+            log("未读取到设备 WiFi IP，等待设备重启后尝试通过 USB ADB 转发打开 Web 控制页面...")
+            ok = adb_forward_web_open(
+                adb, serial, args.http_port,
+                timeout=(120 if wait_reboot else 15),
+                delay=(4.0 if wait_reboot else 0.0))
+            local_url = "http://127.0.0.1:%d/" % args.http_port
+            if ok:
+                if _open_url_in_browser(local_url):
+                    log("已自动打开 Web 控制页面: %s" % local_url)
+                else:
+                    log("请打开 Web 控制页面: %s" % local_url)
+            else:
+                log("未能自动打开 Web 控制页面，请稍后手动执行 adb forward tcp:%d tcp:%d 后访问 %s" % (
+                    args.http_port, args.http_port, local_url))
+        else:
+            log("未获取到设备 IP，无法自动打开 Web 控制页面；请联网后手动访问 http://<设备IP>:%d/" % args.http_port)
     return 0
 
 
