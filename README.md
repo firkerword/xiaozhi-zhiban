@@ -20,12 +20,12 @@
 
 ## 快速安装（推荐一键工具）
 
-前置：Python 3.8+（国内镜像下载：<https://mirrors.huaweicloud.com/python/>）、USB 数据线（首次安装）或设备已联网并运行 `xwebd`。
+前置：Python 3.8+、USB 数据线（首次安装）或设备已联网并运行 `xwebd`。Windows 双击 `tool.bat` 会自动检测 Python 3.8+；**未安装时会从华为云国内镜像自动下载并静默安装（仅当前用户，无需手动配置）**，也可手动从国内镜像下载：<https://mirrors.huaweicloud.com/python/>。
 
 推荐使用统一的一键工具，双击后按菜单序号选择操作：
 
 ```text
-Windows：双击 tool.bat，或 python tool.py
+Windows：双击 tool.bat（自动检测/安装 Python），或 python tool.py
 Linux/macOS：python3 tool.py
 ```
 
@@ -124,7 +124,8 @@ device/menu_plugin/     launcher 菜单插件
 device/bootlog/         看门狗 / 内存监控 / 事件日志
 plugins/                插件仓库（index.json 与各插件资源）
 tool.py                 统一一键工具（安装/更新/设备检查/帮助菜单）
-tool.bat / tool.sh      Windows / Linux 一键工具入口
+tool.bat / tool.sh      Windows / Linux 一键工具入口（Windows 自动检测并按需安装 Python）
+tool_launcher.ps1       Windows 启动器：检测 Python，缺失时从国内镜像自动安装
 install.py              首次安装/完整安装脚本
 upgrade.py              日常无线一键热升级脚本（无需重启）
 upgrade.bat             Windows 双击运行 upgrade.py

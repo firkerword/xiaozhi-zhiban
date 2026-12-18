@@ -445,6 +445,9 @@ def print_help():
 
 入口：
   Windows：双击 tool.bat，或在本目录执行 python tool.py
+           tool.bat 会自动检测 Python 3.8+；如果未安装，会从华为云国内镜像
+           https://mirrors.huaweicloud.com/python/ 自动下载并静默安装（仅当前用户），
+           安装完成后自动进入本工具。
   Linux/macOS：python3 tool.py
 
 菜单说明：
