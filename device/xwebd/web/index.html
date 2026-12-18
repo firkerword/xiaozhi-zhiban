@@ -125,7 +125,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 .banner.bad{background:rgba(248,113,113,.10);border:1px solid rgba(248,113,113,.28);color:#fca5a5}
 .banner.info{background:rgba(90,214,255,.09);border:1px solid rgba(90,214,255,.25);color:#bae6fd}
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
-@media (max-width:780px){.two{grid-template-columns:1fr}}
+.diag.cols3{grid-template-columns:repeat(3,minmax(0,1fr))}
+@media (max-width:780px){.two{grid-template-columns:1fr}.diag.cols3{grid-template-columns:1fr}}
 .foot{margin-top:16px;font-size:11px;color:#516685;text-align:center;line-height:1.7}
 </style>
 </head>
@@ -937,9 +938,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       var precacheOn = !!(svcs.audio_precache && svcs.audio_precache.enabled);
       var mcpSet = !!(cfg.mcp_endpoint && String(cfg.mcp_endpoint).trim());
       box.innerHTML =
-        '<div class="two">' +
           '<div class="card"><div class="card-head"><h2>语音助手状态</h2>'+(st.running?pill('运行中','ok'):pill('未运行','warn'))+'</div>' +
-            '<ul class="diag" style="grid-template-columns:1fr">' +
+            '<ul class="diag cols3">' +
               '<li><span>版本</span><b>'+esc(st.version||'--')+'</b></li>' +
               '<li><span>状态</span><b>'+esc(st.state||'--')+'</b></li>' +
               '<li><span>PID</span><b>'+esc(st.pid||'--')+'</b></li>' +
@@ -973,7 +973,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             '<div class="field" style="margin-top:12px">音量<div class="range"><input id="asstVol" type="range" min="0" max="100" step="1" value="'+esc(volPct)+'"><output id="asstVolOut">'+esc(volPct)+'%</output></div></div>' +
             '<div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnAsstSave" type="button">保存助手设置</button></div>' +
           '</div>' +
-        '</div>' +
         '<div class="card"><div class="card-head"><h2>每日使用时长限制</h2><span class="hint">'+esc(limitStat)+'</span></div>' +
           '<div class="form-grid">' +
             '<label class="field">启用限制<span class="switch-field"><span>启用每日时长限制</span><input id="ulEnable" class="switch" type="checkbox"'+(ul.enable?' checked':'')+'></span></label>' +
@@ -981,8 +980,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             '<label class="field">允许延迟工具<span class="switch-field"><span>允许延迟工具</span><input id="ulDelay" class="switch" type="checkbox"'+(ul.delay_tool?' checked':'')+'></span></label>' +
             '<label class="field">定时时段生效<span class="switch-field"><span>仅在时段内限制</span><input id="ulSched" class="switch" type="checkbox"'+(sched.enable?' checked':'')+'></span></label>' +
           '</div>' +
-          '<div class="field" style="margin-top:12px">生效星期<div style="padding-top:4px">'+dayHtml+'</div></div>' +
-          '<label class="field" style="margin-top:12px">生效时间段（逗号分隔，如 1600-2000,2100-2200）<input id="ulSpans" type="text" value="'+esc(sched.spans||'')+'" placeholder="1600-2000,2100-2200"></label>' +
+          '<div class="form-grid" style="margin-top:12px">' +
+            '<div class="field">生效星期<div style="padding-top:4px">'+dayHtml+'</div></div>' +
+            '<label class="field">生效时间段（逗号分隔，如 1600-2000,2100-2200）<input id="ulSpans" type="text" value="'+esc(sched.spans||'')+'" placeholder="1600-2000,2100-2200"></label>' +
+          '</div>' +
           '<div class="actions" style="margin-top:12px"><button class="btn sm primary" id="btnUlSave" type="button">保存时长限制</button></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><h2>唤醒词设置</h2><span class="hint">'+(wakeOk?'修改后需重启设备生效':'未检测到 wakecfg 插件')+'</span></div>' +
