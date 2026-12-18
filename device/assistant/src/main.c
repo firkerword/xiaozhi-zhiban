@@ -1071,7 +1071,9 @@ static void request_button_wake(app_context_t *app, const char *source)
     PLOG_I("KEY", "%s: 触发唤醒", source ? source : "button wake");
     app->last_button_wakeup_ms = now;
     app->pending_wakeup = 1;
-    app->pending_wakeup_type = 1;
+    /* 直接按键唤醒使用普通唤醒广播(0x235)，msg_server 会回复 MSG_SAIR_OPEN
+     * 并让 launcher 进入 AI 场景，字幕框/眼睛动画才会正常显示 */
+    app->pending_wakeup_type = 0;
     if (app->self_pipe[1] >= 0)
     {
         char c = 'W';

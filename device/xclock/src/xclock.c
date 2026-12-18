@@ -5919,12 +5919,11 @@ int main(int argc, char **argv)
                 /* ????????? HOME??? HOME+????????? */
                 leave_clock_to_menu("input", fwd_wake ? 0 : 1);
                 if (fwd_wake) {
-                    /* ?????????????????????? launcher?
-                     * ???????????????/???? */
+                    /* 唤醒键退出时钟后由助手统一拉起语音场景与字幕框，
+                     * 避免注入按键与 launcher/msg_server 退出屏保竞争 */
                     msleep(15);
-                    log_msg("forward wake key=%d to launcher after clock exit", key_code);
+                    log_msg("forward wake key=%d -> assistant wake trigger after clock exit", key_code);
                     touch_wakeup_trigger();
-                    inject_goodix_key(key_code, 40);
                 }
                 load_config();
                 continue;
@@ -6190,26 +6189,15 @@ int main(int argc, char **argv)
                 g_abs_tap_armed = 0;
                 g_abs_tap_ready = 0;
                 if (key_code == GOODIX_KEY_WAKE && user_input && !sair_active) {
-                    /* ?????????????????????+?????
-                     * ? launcher/wake ??????????????? */
-                    log_msg("screen-off wake key=%d -> launcher wake", key_code);
+                    /* 唤醒键统一走助手语音唤醒通道：不提前注入按键，由 sair
+                     * display_ctrl 在 launcher 就绪后亮屏并拉起 AI 场景/字幕框，
+                     * 与语音唤醒路径一致，避免按键转发丢失或字幕框不显示。 */
+                    log_msg("screen-off wake key=%d -> assistant wake", key_code);
                     grab_inputs(0);
                     int dummy = 0;
                     drain_inputs(&dummy);
-                    /* Wake assistant directly as well: key forwarding via launcher/msg_server
-                     * can be dropped while screensaver exits; sair dedupes duplicate wakes. */
                     touch_wakeup_trigger();
-                    msg_server_send_cmd(0x2c30);
-                    msleep(100);
-                    msg_server_send_cmd(0x2c2e);
-                    msleep(20);
-                    inject_goodix_key(key_code, 40);
-                    msleep(100);
-                    set_backlight_on();
-                    g_state = ST_NORMAL;
-                    g_last_activity_ms = mono_ms();
-                    log_msg("wake from SCREEN_OFF (wake-key) -> NORMAL");
-                    load_config();
+                    g_screen_off_since_ms = 0;
                     continue;
                 }
                 if (user_input && !sair_active && g_cfg.enabled && g_sair_idle) {
