@@ -34,6 +34,17 @@ Linux/macOS：python3 install.py
 
 > 升级前建议备份 `/var/upgrade`。设备内存约 56MB、用户分区约 9.8MB，注意可用空间。
 
+## 升级固件
+
+详细步骤、接口命令、回滚与发布清单见 [`docs/UPGRADE.md`](docs/UPGRADE.md)。速览：
+
+- **HA 控制台**：加载项商店更新 → 重启加载项 → 浏览器强刷。
+- **sair**：上传为 `/var/upgrade/sair_new` → `POST /api/assistant/upgrade` 热更新（PID 不变）→ 确认 `/api/assistant/status` 版本 → 删除 `sair_backup`。
+- **xclock**：上传 `/var/upgrade/clock/xclock_new` → 替换二进制 → `kill -TERM $(pidof xclock)` 由 supervisor 自动重启；网页 `web/index.html` 需单独上传。
+- **xwebd**：上传 `xwebd_new` → 替换 → 停止旧进程后 `cd /var/upgrade && ./xwebd -d`；修改网页需重新生成 `xwebd_web.h` 并重编。
+- **插件/表情包**：直接在控制台「插件」页从插件仓库安装/更新。
+- 休眠模式下 `sair` 被暂停，升级前请先点屏或按唤醒键退出休眠；上传前检查 `df -k /var/upgrade`，保留 `sair_backup` 直到验证成功。
+
 ## 访问地址
 
 | 功能 | 地址 |
@@ -46,7 +57,7 @@ Linux/macOS：python3 install.py
 ## 使用提示
 
 - **唤醒词**：默认「智伴智伴」，另有「小智小智」「你好小智」；可在 `:8090` 唤醒词设置中修改，重启后生效。
-- **时钟**：无操作自动进入时钟，屏幕左边缘右滑或对小智说“休眠”可随时进入；时钟页短按 HOME 或触摸返回桌面。
+- **时钟**：无操作自动进入时钟，屏幕左边缘右滑或对小智说“待机”进入时钟；说“休眠”直接息屏；息屏一段时间后可按需进入休眠省电（`SLEEP_MODE` 开关），仅手动点屏/唤醒键退出。
 - **时钟设置**：launcher「时钟」进入；`HOME` 切换项，`+/-` 调整，`BACK` 保存返回。
 - **电池详情**：在 `:8080`「状态」或 HA 控制台「概览」查看电压、电流、电量、估算容量与预计充/放电时间。
 
