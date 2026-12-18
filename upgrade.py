@@ -351,6 +351,41 @@ def main():
         for local_p, remote_p, mode in extras:
             upload_if_changed(local_p, remote_p, mode)
 
+        # ---------------- 8b) wxbridge（本地微聊后端，supervisor 布局时热更新） ----------------
+        p_wx_bin = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle"
+        p_wx_html = ROOT / "device" / "wxbridge" / "index.html"
+        if p_wx_bin.exists() or p_wx_html.exists():
+            rc_chk, out_chk = tr.run(
+                "test -f /var/upgrade/mqtt_handle.bin && test -f /var/upgrade/mqtt_handle && echo ok")
+            if rc_chk == 0 and "ok" in out_chk:
+                if p_wx_html.exists():
+                    upload_if_changed(p_wx_html, UPGRADE + "/wxbridge/index.html", 644)
+                if p_wx_bin.exists():
+                    wmd5 = md5_file(p_wx_bin)
+                    need_wx = args.force or (tr.md5(UPGRADE + "/mqtt_handle.bin") != wmd5)
+                    if not need_wx:
+                        log("跳过未变化: device/wxbridge/prebuilt/mqtt_handle")
+                    elif args.dry_run:
+                        log("将更新: device/wxbridge/prebuilt/mqtt_handle -> %s/mqtt_handle.bin 并重启 wxbridge" % UPGRADE)
+                        changed_any = True
+                    else:
+                        log("更新 wxbridge（上传 -> 替换 -> 重启子进程）...")
+                        http_upload(host, args.http_port, p_wx_bin, "mqtt_handle_new")
+                        tr.run("chmod 755 /var/upgrade/mqtt_handle_new")
+                        if tr.md5("/var/upgrade/mqtt_handle_new") != wmd5:
+                            raise RuntimeError("mqtt_handle_new 上传校验失败")
+                        tr.run("mv -f /var/upgrade/mqtt_handle_new /var/upgrade/mqtt_handle.bin && "
+                               "chmod 755 /var/upgrade/mqtt_handle.bin")
+                        tr.run("kill -9 $(ps w | grep 'mqtt_handle.bin' | grep -v grep | awk '{print $1}') 2>/dev/null; true")
+                        ok_wx, _ = wait_until(
+                            lambda: urllib.request.urlopen("http://%s:8095/api/status" % host, timeout=3).status == 200,
+                            12, 0.5)
+                        if not ok_wx:
+                            log("wxbridge 重启未确认，请检查 /var/upgrade/wxbridge.log")
+                        else:
+                            log("wxbridge 已升级并重启")
+                        changed_any = True
+
         # 9) 恢复休眠模式开关
         if restore_sleep and not args.dry_run:
             r = http_json(host, args.clock_port, "POST", "/api/config", {"sleep_mode": restore_sleep})
