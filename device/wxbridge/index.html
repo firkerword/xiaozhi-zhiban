@@ -37,6 +37,14 @@
   .file-row { width: 100%; display: flex; align-items: center; gap: 8px; font-size: 12px; color: #667; }
   .file-row input { flex: 1; font-size: 12px; }
   #hint { width: 100%; font-size: 12px; color: #778; }
+  .syncbar { background: #fff; border-bottom: 1px solid #e2e6ef; padding: 8px 12px; font-size: 12px; color: #445; }
+  .sync-row { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .sync-row b { font-size: 12.5px; color: #2b4593; }
+  .sync-row input[type=text] { flex: 1 1 180px; min-width: 140px; padding: 6px 8px; border: 1px solid #cfd5e3; border-radius: 8px; font-size: 12.5px; outline: none; }
+  .sync-row input[type=text]#lcName { flex: 0 1 130px; min-width: 90px; }
+  .sync-row button { padding: 6px 10px; font-size: 12px; }
+  .sync-row label { display: inline-flex; align-items: center; gap: 4px; white-space: nowrap; }
+  .sync-status { margin-top: 4px; color: #778; line-height: 1.4; }
 </style>
 </head>
 <body>
@@ -50,6 +58,16 @@
     <button id="clear" type="button">清空全部</button>
   </div>
 </header>
+<div class="syncbar">
+  <div class="sync-row">
+    <b>多智伴同步</b>
+    <label><input id="lcEnabled" type="checkbox"> 启用</label>
+    <input id="lcServer" type="text" placeholder="中心服务器，如 http://192.168.1.77:8095" autocomplete="off">
+    <input id="lcName" type="text" placeholder="本机昵称，如 客厅智伴" maxlength="20" autocomplete="off">
+    <button id="lcSave" type="button">保存同步设置</button>
+  </div>
+  <div class="sync-status" id="lcStatus">读取多智伴同步配置…</div>
+</div>
 <div id="list"></div>
 <footer>
   <input id="text" placeholder="输入文字消息…" maxlength="300" autocomplete="off">
@@ -249,11 +267,63 @@ async function clearAll() {
     alert('已清空 ' + (j.removed || 0) + ' 条本地记录');
   } catch (e) { alert('清空失败: ' + e); }
 }
+var lcCfgLoaded = false;
+async function loadLanchatCfg(force){
+  try{
+    const r = await fetch('/api/lanchat/config', {cache:'no-store'});
+    const d = await r.json();
+    if(!d.ok) return;
+    const srv = document.getElementById('lcServer');
+    const nm = document.getElementById('lcName');
+    const en = document.getElementById('lcEnabled');
+    const st = document.getElementById('lcStatus');
+    if(force || !lcCfgLoaded){
+      srv.value = d.server || '';
+      nm.value = d.name || '';
+      en.checked = Number(d.enabled || 0) !== 0;
+      lcCfgLoaded = true;
+    }
+    const state = d.enabled ? (d.connected ? '已连接' : (d.last_error ? '连接失败' : '同步中')) : '未启用';
+    st.textContent = '本机ID：' + (d.device_id || '--') + ' · 状态：' + state +
+      (d.last_sync ? ' · 最近同步 ' + d.last_sync : '') +
+      (d.last_error ? ' · ' + d.last_error : '') +
+      ' · 需在每台智伴填写相同的中心服务器地址（小智控制台主机:8095）';
+  }catch(e){
+    document.getElementById('lcStatus').textContent = '读取多智伴同步配置失败';
+  }
+}
+async function saveLanchatCfg(){
+  const srv = document.getElementById('lcServer').value.trim();
+  const nm = document.getElementById('lcName').value.trim();
+  const en = document.getElementById('lcEnabled').checked ? 1 : 0;
+  const body = new URLSearchParams({server:srv, name:nm, enabled:String(en)}).toString();
+  const btn = document.getElementById('lcSave');
+  btn.disabled = true;
+  try{
+    const r = await fetch('/api/lanchat/config', {
+      method:'POST',
+      headers:{'Content-Type':'application/x-www-form-urlencoded; charset=utf-8'},
+      body:body
+    });
+    const d = await r.json();
+    if(!d.ok) throw new Error(d.error || '保存失败');
+    lcCfgLoaded = false;
+    await loadLanchatCfg(true);
+    toast(d.enabled ? '多智伴同步已启用' : '多智伴同步已关闭');
+  }catch(e){
+    alert('保存同步设置失败: ' + e.message);
+  }finally{
+    btn.disabled = false;
+  }
+}
 document.getElementById('send').onclick = sendText;
 document.getElementById('clear').onclick = clearAll;
 document.getElementById('editNick').onclick = () => ensureNick(true);
+document.getElementById('lcSave').onclick = saveLanchatCfg;
 textEl.addEventListener('keydown', e => { if (e.key === 'Enter') sendText(); });
 document.getElementById('sendVoice').onclick = sendVoice;
+loadLanchatCfg(true);
+setInterval(function(){ if(!document.hidden) loadLanchatCfg(false); }, 5000);
 refreshOnce().then(() => { setTimeout(pollLoop, 300); }).catch(() => { setTimeout(pollLoop, 1000); });
 </script>
 </body>

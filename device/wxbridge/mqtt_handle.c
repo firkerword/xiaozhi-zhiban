@@ -32,8 +32,10 @@
 #include <sys/time.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/select.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 
 /* ---- platform API (resolved from device libs at runtime) ---- */
 #define MSG_SIZE 0x450
@@ -102,12 +104,15 @@ static volatile int g_active_http = 0;
 #define WX_MSG_OUT_BUF (192 * 1024)
 #define WX_ADMIN_PASS_PATH "/var/upgrade/wxbridge/admin_pass"
 
+static void lc_notify(void);
+
 static void notify_messages_changed(void)
 {
     pthread_mutex_lock(&g_msg_mutex);
     g_msg_ver++;
     pthread_cond_broadcast(&g_msg_cond);
     pthread_mutex_unlock(&g_msg_mutex);
+    lc_notify();
 }
 
 static uint64_t now_ms(void)
@@ -756,6 +761,811 @@ static void get_admin_pass(char *out, size_t outsz)
     if (!out[0]) snprintf(out, outsz, "1234");
 }
 
+/* ---------------- 多智伴同步（连接小智控制台局域网微聊中心） ---------------- */
+#define WX_LC_CONF_PATH    "/var/upgrade/wxbridge/lanchat.conf"
+#define WX_LC_STATE_PATH   "/var/upgrade/wxbridge/lanchat_state.conf"
+#define WX_LC_DEVICE_PATH  "/var/upgrade/wxbridge/device_id"
+#define WX_LC_KNOWN_MAX    256
+#define WX_LC_KNOWN_LEN    192
+
+static pthread_mutex_t g_lc_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_lc_cond = PTHREAD_COND_INITIALIZER;
+static char g_lc_server[192] = "";
+static char g_lc_name[64] = "";
+static int g_lc_enabled = 0;
+static char g_lc_device_id[80] = "";
+static unsigned long g_lc_cursor = 0;
+static int g_lc_baseline = 0;
+static char g_lc_known[WX_LC_KNOWN_MAX][WX_LC_KNOWN_LEN];
+static int g_lc_known_count = 0;
+static int g_lc_connected = 0;
+static char g_lc_last_error[128] = "";
+static char g_lc_last_sync[32] = "";
+
+static void lc_trim(char *s)
+{
+    if (!s) return;
+    char *p = s;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (p != s) memmove(s, p, strlen(p) + 1);
+    int n = (int)strlen(s);
+    while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n'))
+        s[--n] = '\0';
+}
+
+static void lc_notify(void)
+{
+    pthread_mutex_lock(&g_lc_mutex);
+    pthread_cond_broadcast(&g_lc_cond);
+    pthread_mutex_unlock(&g_lc_mutex);
+}
+
+static size_t lc_b64_enc(const unsigned char *in, size_t len, char *out, size_t outsz)
+{
+    static const char tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    size_t o = 0;
+    if (!out || outsz < 4) return 0;
+    for (size_t i = 0; i < len; i += 3) {
+        unsigned v = (unsigned)in[i] << 16;
+        if (i + 1 < len) v |= (unsigned)in[i + 1] << 8;
+        if (i + 2 < len) v |= (unsigned)in[i + 2];
+        int n = (i + 2 < len) ? 4 : ((i + 1 < len) ? 3 : 2);
+        if (o + 4 >= outsz) break;
+        out[o++] = tab[(v >> 18) & 63];
+        out[o++] = tab[(v >> 12) & 63];
+        out[o++] = (n >= 3) ? tab[(v >> 6) & 63] : '=';
+        out[o++] = (n >= 4) ? tab[v & 63] : '=';
+    }
+    out[o] = '\0';
+    return o;
+}
+
+static int lc_b64_val(int c)
+{
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+static int lc_b64_dec(const char *in, size_t inlen, unsigned char *out, size_t outsz, size_t *outlen)
+{
+    size_t o = 0;
+    unsigned buf = 0;
+    int bits = 0;
+    if (outlen) *outlen = 0;
+    if (!in) return -1;
+    for (size_t i = 0; i < inlen; i++) {
+        int c = (unsigned char)in[i];
+        if (c == '=') break;
+        if (c == '\r' || c == '\n' || c == ' ') continue;
+        int v = lc_b64_val(c);
+        if (v < 0) continue;
+        buf = (buf << 6) | (unsigned)v;
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            if (out && o < outsz) out[o++] = (unsigned char)((buf >> bits) & 0xff);
+        }
+    }
+    if (outlen) *outlen = o;
+    return 0;
+}
+
+static void lc_url_encode(const char *in, char *out, size_t outsz)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    size_t o = 0;
+    if (!out || outsz == 0) return;
+    for (const unsigned char *p = (const unsigned char *)(in ? in : ""); *p && o + 4 < outsz; p++) {
+        unsigned char c = *p;
+        int unreserved = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+                         (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.' || c == '~';
+        if (unreserved) {
+            out[o++] = (char)c;
+        } else {
+            out[o++] = '%';
+            out[o++] = hex[c >> 4];
+            out[o++] = hex[c & 15];
+        }
+    }
+    out[o] = '\0';
+}
+
+static int lc_known_find_locked(const char *rel)
+{
+    for (int i = 0; i < g_lc_known_count; i++) {
+        if (strcmp(g_lc_known[i], rel) == 0) return 1;
+    }
+    return 0;
+}
+
+static void lc_known_add_locked(const char *rel)
+{
+    if (!rel || !rel[0]) return;
+    if (lc_known_find_locked(rel)) return;
+    if (g_lc_known_count >= WX_LC_KNOWN_MAX) {
+        memmove(g_lc_known[0], g_lc_known[1], sizeof(g_lc_known[0]) * (WX_LC_KNOWN_MAX - 1));
+        g_lc_known_count = WX_LC_KNOWN_MAX - 1;
+    }
+    snprintf(g_lc_known[g_lc_known_count], WX_LC_KNOWN_LEN, "%s", rel);
+    g_lc_known_count++;
+}
+
+static void lc_save_state_locked(void)
+{
+    char tmp[300];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", WX_LC_STATE_PATH);
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) return;
+    fprintf(fp, "cursor=%lu\nbaseline=%d\n", g_lc_cursor, g_lc_baseline);
+    char b64[320];
+    for (int i = 0; i < g_lc_known_count; i++) {
+        lc_b64_enc((const unsigned char *)g_lc_known[i], strlen(g_lc_known[i]), b64, sizeof(b64));
+        fprintf(fp, "known=%s\n", b64);
+    }
+    fclose(fp);
+    rename(tmp, WX_LC_STATE_PATH);
+}
+
+static void lc_load_state_locked(void)
+{
+    g_lc_cursor = 0;
+    g_lc_baseline = 0;
+    g_lc_known_count = 0;
+    FILE *fp = fopen(WX_LC_STATE_PATH, "r");
+    if (!fp) return;
+    char line[512];
+    while (fgets(line, sizeof(line), fp)) {
+        lc_trim(line);
+        if (strncmp(line, "cursor=", 7) == 0) g_lc_cursor = strtoul(line + 7, NULL, 10);
+        else if (strncmp(line, "baseline=", 9) == 0) g_lc_baseline = atoi(line + 9);
+        else if (strncmp(line, "known=", 6) == 0 && g_lc_known_count < WX_LC_KNOWN_MAX) {
+            unsigned char dec[WX_LC_KNOWN_LEN];
+            size_t dl = 0;
+            lc_b64_dec(line + 6, strlen(line + 6), dec, sizeof(dec) - 1, &dl);
+            if (dl > 0) {
+                dec[dl] = '\0';
+                snprintf(g_lc_known[g_lc_known_count], WX_LC_KNOWN_LEN, "%s", (char *)dec);
+                g_lc_known_count++;
+            }
+        }
+    }
+    fclose(fp);
+}
+
+static void lc_save_conf_locked(void)
+{
+    char tmp[300];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", WX_LC_CONF_PATH);
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) return;
+    fprintf(fp, "server=%s\nname=%s\nenabled=%d\n", g_lc_server, g_lc_name, g_lc_enabled);
+    fclose(fp);
+    rename(tmp, WX_LC_CONF_PATH);
+}
+
+static void lc_ensure_device_id(void)
+{
+    FILE *fp = fopen(WX_LC_DEVICE_PATH, "r");
+    if (fp) {
+        if (fgets(g_lc_device_id, sizeof(g_lc_device_id), fp)) {
+            lc_trim(g_lc_device_id);
+        }
+        fclose(fp);
+    }
+    int ok = g_lc_device_id[0] != '\0';
+    for (int i = 0; ok && g_lc_device_id[i]; i++) {
+        unsigned char c = (unsigned char)g_lc_device_id[i];
+        if (!(my_isalnum(c) || c == '-' || c == '_')) ok = 0;
+    }
+    if (ok) return;
+    char mac[64] = "";
+    FILE *mf = fopen("/sys/class/net/wlan0/address", "r");
+    if (mf) {
+        if (fgets(mac, sizeof(mac), mf)) {
+            lc_trim(mac);
+            int o = 0;
+            char clean[48];
+            for (int i = 0; mac[i] && o < (int)sizeof(clean) - 1; i++) {
+                if (mac[i] != ':') clean[o++] = my_tolower((unsigned char)mac[i]);
+            }
+            clean[o] = '\0';
+            if (o >= 6) snprintf(g_lc_device_id, sizeof(g_lc_device_id), "sp-%s", clean);
+        }
+        fclose(mf);
+    }
+    if (!g_lc_device_id[0]) {
+        struct timeval tv;
+        gettimeofday(&tv, NULL);
+        snprintf(g_lc_device_id, sizeof(g_lc_device_id), "sp-%08lx%04x",
+                 (unsigned long)tv.tv_sec, (unsigned)(getpid() & 0xffff));
+    }
+    fp = fopen(WX_LC_DEVICE_PATH, "w");
+    if (fp) {
+        fprintf(fp, "%s\n", g_lc_device_id);
+        fclose(fp);
+    }
+}
+
+static void lc_load_conf_locked(void)
+{
+    g_lc_server[0] = '\0';
+    g_lc_name[0] = '\0';
+    g_lc_enabled = 0;
+    FILE *fp = fopen(WX_LC_CONF_PATH, "r");
+    if (fp) {
+        char line[512];
+        while (fgets(line, sizeof(line), fp)) {
+            lc_trim(line);
+            if (strncmp(line, "server=", 7) == 0) snprintf(g_lc_server, sizeof(g_lc_server), "%s", line + 7);
+            else if (strncmp(line, "name=", 5) == 0) snprintf(g_lc_name, sizeof(g_lc_name), "%s", line + 5);
+            else if (strncmp(line, "enabled=", 8) == 0) g_lc_enabled = atoi(line + 8) ? 1 : 0;
+        }
+        fclose(fp);
+    }
+    if (!g_lc_name[0]) {
+        const char *tail = g_lc_device_id;
+        size_t len = strlen(g_lc_device_id);
+        if (len > 4) tail = g_lc_device_id + len - 4;
+        snprintf(g_lc_name, sizeof(g_lc_name), "智伴-%s", tail);
+    }
+    if (!g_lc_server[0]) g_lc_enabled = 0;
+}
+
+static int lc_parse_server(const char *url, char *host, size_t hostsz, int *port)
+{
+    if (!url || strncmp(url, "http://", 7) != 0) return -1;
+    const char *p = url + 7;
+    const char *slash = strchr(p, '/');
+    size_t len = slash ? (size_t)(slash - p) : strlen(p);
+    const char *colon = memchr(p, ':', len);
+    *port = 80;
+    size_t hlen = len;
+    if (colon) {
+        hlen = (size_t)(colon - p);
+        *port = atoi(colon + 1);
+        if (*port <= 0 || *port > 65535) *port = 80;
+    }
+    if (hlen == 0 || hlen >= hostsz) return -1;
+    memcpy(host, p, hlen);
+    host[hlen] = '\0';
+    return 0;
+}
+
+static int lc_connect_host(const char *host, int port)
+{
+    struct hostent *he = gethostbyname(host);
+    if (!he || !he->h_addr_list || !he->h_addr_list[0]) return -1;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons((unsigned short)port);
+    memcpy(&addr.sin_addr, he->h_addr_list[0], sizeof(addr.sin_addr));
+    int fl = fcntl(fd, F_GETFL, 0);
+    if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int rc = connect(fd, (struct sockaddr *)&addr, sizeof(addr));
+    if (rc != 0 && errno != EINPROGRESS) {
+        close(fd);
+        return -1;
+    }
+    if (rc != 0) {
+        fd_set wfds;
+        FD_ZERO(&wfds);
+        FD_SET(fd, &wfds);
+        struct timeval tv = {4, 0};
+        if (select(fd + 1, NULL, &wfds, NULL, &tv) <= 0) {
+            close(fd);
+            return -1;
+        }
+        int soerr = 0;
+        socklen_t sl = sizeof(soerr);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) != 0 || soerr != 0) {
+            close(fd);
+            return -1;
+        }
+    }
+    if (fl >= 0) fcntl(fd, F_SETFL, fl);
+    struct timeval rtv = {4, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &rtv, sizeof(rtv));
+    return fd;
+}
+
+static int lc_http_request(const char *server, const char *method, const char *path,
+                           const char *ctype, const unsigned char *body, size_t blen,
+                           unsigned char **out_body, size_t *out_len)
+{
+    if (out_body) *out_body = NULL;
+    if (out_len) *out_len = 0;
+    char host[128];
+    int port = 80;
+    if (lc_parse_server(server, host, sizeof(host), &port) != 0) return -1;
+    int fd = lc_connect_host(host, port);
+    if (fd < 0) return -1;
+    char hdr[512];
+    int hlen = snprintf(hdr, sizeof(hdr),
+                        "%s %s HTTP/1.1\r\nHost: %s\r\nConnection: close\r\n"
+                        "Content-Type: %s\r\nContent-Length: %u\r\n\r\n",
+                        method, path, host, ctype ? ctype : "application/octet-stream",
+                        (unsigned)blen);
+    if (hlen <= 0 || hlen >= (int)sizeof(hdr)) { close(fd); return -1; }
+    size_t sent = 0;
+    while (sent < (size_t)hlen) {
+        ssize_t w = send(fd, hdr + sent, (size_t)hlen - sent, 0);
+        if (w <= 0) { close(fd); return -1; }
+        sent += (size_t)w;
+    }
+    sent = 0;
+    while (body && sent < blen) {
+        ssize_t w = send(fd, body + sent, blen - sent, 0);
+        if (w <= 0) { close(fd); return -1; }
+        sent += (size_t)w;
+    }
+    size_t cap = 8192, len = 0;
+    unsigned char *buf = (unsigned char *)malloc(cap + 1);
+    if (!buf) { close(fd); return -1; }
+    for (;;) {
+        if (len + 4096 + 1 > cap) {
+            if (cap >= 2 * 1024 * 1024) break;
+            size_t ncap = cap * 2;
+            unsigned char *nb = (unsigned char *)realloc(buf, ncap + 1);
+            if (!nb) break;
+            buf = nb;
+            cap = ncap;
+        }
+        ssize_t n = recv(fd, buf + len, 4096, 0);
+        if (n <= 0) break;
+        len += (size_t)n;
+    }
+    close(fd);
+    buf[len] = '\0';
+    unsigned char *hend = (unsigned char *)strstr((char *)buf, "\r\n\r\n");
+    if (!hend) { free(buf); return -1; }
+    int status = -1;
+    if (strncmp((char *)buf, "HTTP/", 5) == 0) {
+        char *sp = strchr((char *)buf, ' ');
+        if (sp) status = atoi(sp + 1);
+    }
+    size_t hdrop = (size_t)(hend + 4 - buf);
+    size_t blen_out = len > hdrop ? len - hdrop : 0;
+    if (out_body) {
+        unsigned char *b = (unsigned char *)malloc(blen_out + 1);
+        if (!b) { free(buf); return -1; }
+        if (blen_out) memcpy(b, buf + hdrop, blen_out);
+        b[blen_out] = '\0';
+        *out_body = b;
+    }
+    if (out_len) *out_len = blen_out;
+    free(buf);
+    return status;
+}
+
+static void lc_rel_for(const char *type, const char *name, char *rel, size_t relsz)
+{
+    snprintf(rel, relsz, "%s/%s", type, name);
+}
+
+static void lc_baseline_dir_locked(const char *dirpath, const char *type)
+{
+    DIR *d = opendir(dirpath);
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        const char *n = de->d_name;
+        if (n[0] == '.') continue;
+        char rel[WX_LC_KNOWN_LEN];
+        lc_rel_for(type, n, rel, sizeof(rel));
+        lc_known_add_locked(rel);
+    }
+    closedir(d);
+}
+
+static int lc_write_remote_file(const char *dir, const char *type, const char *sender,
+                                const char *ext, const unsigned char *data, size_t len,
+                                char *rel_out, size_t rel_sz)
+{
+    mkdir_p(dir);
+    char acct[48];
+    sanitize_account(sender, acct, sizeof(acct));
+    char name[180] = "";
+    for (int tries = 0; tries < 30; tries++) {
+        char ts[32];
+        mk_ts_ms(ts, sizeof(ts));
+        snprintf(name, sizeof(name), "%s_%s.%s", ts, acct, ext);
+        char full[384];
+        snprintf(full, sizeof(full), "%s/%s", dir, name);
+        int fd = open(full, O_WRONLY | O_CREAT | O_TRUNC, 0666);
+        if (fd >= 0) {
+            size_t off = 0;
+            int fail = 0;
+            while (off < len) {
+                ssize_t w = write(fd, data + off, len - off);
+                if (w <= 0) { fail = 1; break; }
+                off += (size_t)w;
+            }
+            fsync(fd);
+            close(fd);
+            if (fail) { unlink(full); return -1; }
+            if (rel_out && rel_sz) lc_rel_for(type, name, rel_out, rel_sz);
+            pthread_mutex_lock(&g_wx_lock);
+            media_navi_update(full, 1, 0);
+            pthread_mutex_unlock(&g_wx_lock);
+            notify_messages_changed();
+            wx_log("lanchat recv %s/%s (%u bytes)", type, name, (unsigned)len);
+            return 0;
+        }
+        usleep(3000);
+    }
+    return -1;
+}
+
+static void lc_sender_from_local_file(const char *name, const char *default_name, char *out, size_t outsz)
+{
+    char base[200];
+    snprintf(base, sizeof(base), "%s", name);
+    char *dot = strrchr(base, '.');
+    if (dot) *dot = '\0';
+    char *us = strchr(base, '_');
+    if (us && us[1] && strcmp(us + 1, "me") != 0 && strcmp(us + 1, "family") != 0) {
+        snprintf(out, outsz, "%s", us + 1);
+    } else {
+        snprintf(out, outsz, "%s", default_name);
+    }
+}
+
+static int lc_pull_once(const char *server, const char *dev_id)
+{
+    char path[512];
+    pthread_mutex_lock(&g_lc_mutex);
+    unsigned long cursor = g_lc_cursor;
+    pthread_mutex_unlock(&g_lc_mutex);
+    char enc_dev[160];
+    lc_url_encode(dev_id, enc_dev, sizeof(enc_dev));
+    snprintf(path, sizeof(path), "/api/lanchat/pull?since=%lu&device=%s", cursor, enc_dev);
+    unsigned char *body = NULL;
+    size_t blen = 0;
+    int st = lc_http_request(server, "GET", path, NULL, NULL, 0, &body, &blen);
+    if (st != 200 || !body) {
+        if (body) free(body);
+        return -1;
+    }
+    unsigned long server_next = cursor;
+    char *p = (char *)body;
+    while (*p) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = '\0';
+        if (*p) {
+            if (strncmp(p, "NEXT ", 5) == 0) {
+                server_next = strtoul(p + 5, NULL, 10);
+            } else {
+                char *fields[8];
+                int nf = 0;
+                char *q = p;
+                while (nf < 8) {
+                    fields[nf++] = q;
+                    char *tab = strchr(q, '\t');
+                    if (!tab) break;
+                    *tab = '\0';
+                    q = tab + 1;
+                }
+                if (nf >= 8) {
+                    unsigned long mid = strtoul(fields[0], NULL, 10);
+                    const char *mtype = fields[1];
+                    const char *origin = fields[3];
+                    if (mid > cursor && strcmp(origin, dev_id) != 0) {
+                        unsigned char sender[160], local[256], text[4096];
+                        size_t sl = 0, ll = 0, tl = 0;
+                        lc_b64_dec(fields[4], strlen(fields[4]), sender, sizeof(sender) - 1, &sl);
+                        sender[sl] = '\0';
+                        lc_b64_dec(fields[5], strlen(fields[5]), local, sizeof(local) - 1, &ll);
+                        local[ll] = '\0';
+                        lc_b64_dec(fields[7], strlen(fields[7]), text, sizeof(text) - 1, &tl);
+                        text[tl] = '\0';
+                        int ok = 0;
+                        if (strcmp(mtype, "text") == 0 && tl > 0) {
+                            char rel[WX_LC_KNOWN_LEN];
+                            if (lc_write_remote_file(WX_TEXT_DIR, "text", (char *)sender, "txt_new",
+                                                     text, tl, rel, sizeof(rel)) == 0) {
+                                pthread_mutex_lock(&g_lc_mutex);
+                                lc_known_add_locked(rel);
+                                pthread_mutex_unlock(&g_lc_mutex);
+                                ok = 1;
+                            }
+                        } else if (strcmp(mtype, "voice") == 0) {
+                            char fpath[64];
+                            snprintf(fpath, sizeof(fpath), "/api/lanchat/file/%lu", mid);
+                            unsigned char *vdata = NULL;
+                            size_t vlen = 0;
+                            int vst = lc_http_request(server, "GET", fpath, NULL, NULL, 0, &vdata, &vlen);
+                            if (vst == 200 && vdata && vlen >= 6) {
+                                char rel[WX_LC_KNOWN_LEN];
+                                if (lc_write_remote_file(WX_VOICE_DIR, "voice", (char *)sender, "amr_new",
+                                                         vdata, vlen, rel, sizeof(rel)) == 0) {
+                                    pthread_mutex_lock(&g_lc_mutex);
+                                    lc_known_add_locked(rel);
+                                    pthread_mutex_unlock(&g_lc_mutex);
+                                    ok = 1;
+                                }
+                            }
+                            if (vdata) free(vdata);
+                        } else {
+                            ok = 1;
+                        }
+                        if (!ok) {
+                            free(body);
+                            return -1;
+                        }
+                    }
+                    if (mid > cursor) {
+                        cursor = mid;
+                        pthread_mutex_lock(&g_lc_mutex);
+                        if (cursor > g_lc_cursor) g_lc_cursor = cursor;
+                        pthread_mutex_unlock(&g_lc_mutex);
+                    }
+                }
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    pthread_mutex_lock(&g_lc_mutex);
+    if (server_next > g_lc_cursor) g_lc_cursor = server_next;
+    lc_save_state_locked();
+    pthread_mutex_unlock(&g_lc_mutex);
+    free(body);
+    return 0;
+}
+
+static int lc_push_dir(const char *server, const char *dev_id, const char *default_name,
+                       const char *dirpath, const char *type)
+{
+    DIR *d = opendir(dirpath);
+    if (!d) return 0;
+    struct dirent *de;
+    int rc = 0;
+    while ((de = readdir(d)) != NULL) {
+        const char *n = de->d_name;
+        if (n[0] == '.') continue;
+        if (strcmp(type, "text") == 0) {
+            if (!ends_with(n, ".txt") && !ends_with(n, ".txt_new")) continue;
+        } else {
+            if (!ends_with(n, ".amr") && !ends_with(n, ".amr_new")) continue;
+            if (ends_with(n, ".amr_failed")) continue;
+        }
+        char rel[WX_LC_KNOWN_LEN];
+        lc_rel_for(type, n, rel, sizeof(rel));
+        pthread_mutex_lock(&g_lc_mutex);
+        int known = lc_known_find_locked(rel);
+        pthread_mutex_unlock(&g_lc_mutex);
+        if (known) continue;
+
+        char full[384];
+        snprintf(full, sizeof(full), "%s/%s", dirpath, n);
+        struct stat st;
+        if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (st.st_size <= 0 || st.st_size > 512 * 1024) {
+            pthread_mutex_lock(&g_lc_mutex);
+            lc_known_add_locked(rel);
+            pthread_mutex_unlock(&g_lc_mutex);
+            continue;
+        }
+        size_t fsize = (size_t)st.st_size;
+        if (strcmp(type, "text") == 0 && fsize > 4000) fsize = 4000;
+        unsigned char *data = (unsigned char *)malloc(fsize + 1);
+        if (!data) { rc = -1; break; }
+        int fd = open(full, O_RDONLY);
+        if (fd < 0) { free(data); continue; }
+        ssize_t rn = read(fd, data, fsize);
+        close(fd);
+        if (rn <= 0) { free(data); continue; }
+        fsize = (size_t)rn;
+        data[fsize] = '\0';
+        char sender[96];
+        lc_sender_from_local_file(n, default_name, sender, sizeof(sender));
+        char ts[32] = "";
+        for (int i = 0; i < 17 && n[i]; i++) {
+            if (!my_isdigit((unsigned char)n[i])) break;
+            ts[i] = n[i];
+            ts[i + 1] = '\0';
+        }
+        if (!ts[0]) mk_ts_ms(ts, sizeof(ts));
+        char enc_dev[160], enc_name[256], enc_local[384], enc_ts[64];
+        lc_url_encode(dev_id, enc_dev, sizeof(enc_dev));
+        lc_url_encode(sender, enc_name, sizeof(enc_name));
+        lc_url_encode(rel, enc_local, sizeof(enc_local));
+        lc_url_encode(ts, enc_ts, sizeof(enc_ts));
+        char path[1024];
+        snprintf(path, sizeof(path),
+                 "/api/lanchat/send?device=%s&name=%s&type=%s&local=%s&ts=%s",
+                 enc_dev, enc_name, type, enc_local, enc_ts);
+        unsigned char *rb = NULL;
+        size_t rbl = 0;
+        int status = lc_http_request(server, "POST", path,
+                                     strcmp(type, "text") == 0 ? "text/plain; charset=utf-8" : "audio/amr",
+                                     data, fsize, &rb, &rbl);
+        free(data);
+        if (rb) free(rb);
+        if (status != 200) {
+            wx_log("lanchat send failed status=%d file=%s", status, rel);
+            rc = -1;
+            break;
+        }
+        wx_log("lanchat sent %s (%u bytes)", rel, (unsigned)fsize);
+        pthread_mutex_lock(&g_lc_mutex);
+        lc_known_add_locked(rel);
+        lc_save_state_locked();
+        pthread_mutex_unlock(&g_lc_mutex);
+    }
+    closedir(d);
+    return rc;
+}
+
+static int lc_sync_once(const char *server, const char *name, const char *dev_id)
+{
+    pthread_mutex_lock(&g_lc_mutex);
+    int baseline = g_lc_baseline;
+    if (!baseline) {
+        lc_baseline_dir_locked(WX_TEXT_DIR, "text");
+        lc_baseline_dir_locked(WX_VOICE_DIR, "voice");
+        g_lc_baseline = 1;
+        lc_save_state_locked();
+    }
+    pthread_mutex_unlock(&g_lc_mutex);
+
+    if (lc_pull_once(server, dev_id) != 0) return -1;
+    if (lc_push_dir(server, dev_id, name, WX_TEXT_DIR, "text") != 0) return -1;
+    if (lc_push_dir(server, dev_id, name, WX_VOICE_DIR, "voice") != 0) return -1;
+    return 0;
+}
+
+static void *lanchat_thread(void *arg)
+{
+    (void)arg;
+    prctl(PR_SET_NAME, "wx_lanchat");
+    for (;;) {
+        if (!g_running) break;
+        char server[192], name[64], dev_id[80];
+        int enabled;
+        pthread_mutex_lock(&g_lc_mutex);
+        snprintf(server, sizeof(server), "%s", g_lc_server);
+        snprintf(name, sizeof(name), "%s", g_lc_name);
+        snprintf(dev_id, sizeof(dev_id), "%s", g_lc_device_id);
+        enabled = g_lc_enabled;
+        pthread_mutex_unlock(&g_lc_mutex);
+        if (!enabled || !server[0] || !dev_id[0]) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += 1;
+            pthread_mutex_lock(&g_lc_mutex);
+            if (!g_running) { pthread_mutex_unlock(&g_lc_mutex); break; }
+            if (g_lc_connected) { g_lc_connected = 0; }
+            pthread_cond_timedwait(&g_lc_cond, &g_lc_mutex, &ts);
+            pthread_mutex_unlock(&g_lc_mutex);
+            continue;
+        }
+        int rc = lc_sync_once(server, name, dev_id);
+        pthread_mutex_lock(&g_lc_mutex);
+        g_lc_connected = (rc == 0) ? 1 : 0;
+        if (rc == 0) {
+            g_lc_last_error[0] = '\0';
+            time_t now = time(NULL);
+            struct tm tmv;
+            gmtime_r(&now, &tmv);
+            snprintf(g_lc_last_sync, sizeof(g_lc_last_sync), "%04d-%02d-%02d %02d:%02d:%02d",
+                     tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday,
+                     tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+        } else {
+            snprintf(g_lc_last_error, sizeof(g_lc_last_error), "sync failed");
+        }
+        struct timespec ts;
+        clock_gettime(CLOCK_REALTIME, &ts);
+        if (rc == 0) ts.tv_sec += 2;
+        else ts.tv_nsec += 1500000000L, ts.tv_sec += 1;
+        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += ts.tv_nsec / 1000000000L; ts.tv_nsec %= 1000000000L; }
+        pthread_cond_timedwait(&g_lc_cond, &g_lc_mutex, &ts);
+        pthread_mutex_unlock(&g_lc_mutex);
+    }
+    return NULL;
+}
+
+static void lanchat_config_json(char *out, size_t outsz)
+{
+    size_t pos = 0;
+    char esc_server[384] = "", esc_name[192] = "", esc_dev[192] = "", esc_err[320] = "", esc_sync[96] = "";
+    pthread_mutex_lock(&g_lc_mutex);
+    lc_trim(g_lc_server);
+    lc_trim(g_lc_name);
+    json_escape_append(esc_server, sizeof(esc_server), &pos, g_lc_server); esc_server[pos] = '\0'; pos = 0;
+    json_escape_append(esc_name, sizeof(esc_name), &pos, g_lc_name); esc_name[pos] = '\0'; pos = 0;
+    json_escape_append(esc_dev, sizeof(esc_dev), &pos, g_lc_device_id); esc_dev[pos] = '\0'; pos = 0;
+    json_escape_append(esc_err, sizeof(esc_err), &pos, g_lc_last_error); esc_err[pos] = '\0'; pos = 0;
+    json_escape_append(esc_sync, sizeof(esc_sync), &pos, g_lc_last_sync); esc_sync[pos] = '\0';
+    size_t o = 0;
+    snprintf(out + o, outsz - o,
+             "{\"ok\":true,\"enabled\":%d,\"server\":\"%s\",\"name\":\"%s\","
+             "\"device_id\":\"%s\",\"cursor\":%lu,\"connected\":%d,\"last_error\":\"%s\","
+             "\"last_sync\":\"%s\",\"known\":%d}",
+             g_lc_enabled, esc_server, esc_name, esc_dev, g_lc_cursor,
+             g_lc_connected, esc_err, esc_sync, g_lc_known_count);
+    pthread_mutex_unlock(&g_lc_mutex);
+}
+
+static void lanchat_config_save(const char *body, char *out, size_t outsz)
+{
+    char server[192] = "", name[64] = "", enabled_s[16] = "";
+    query_param(body, "server", server, sizeof(server));
+    query_param(body, "name", name, sizeof(name));
+    query_param(body, "enabled", enabled_s, sizeof(enabled_s));
+    lc_trim(server);
+    lc_trim(name);
+    for (int i = 0; server[i]; i++) {
+        if (server[i] == '\r' || server[i] == '\n' || server[i] == ' ') {
+            snprintf(out, outsz, "{\"ok\":false,\"error\":\"server URL contains invalid characters\"}");
+            return;
+        }
+    }
+    if (server[0] && strncmp(server, "http://", 7) != 0) {
+        snprintf(out, outsz, "{\"ok\":false,\"error\":\"server must start with http:// (e.g. http://192.168.1.77:8095)\"}");
+        return;
+    }
+    if (strlen(server) > 180) {
+        snprintf(out, outsz, "{\"ok\":false,\"error\":\"server URL too long\"}");
+        return;
+    }
+    if (name[0]) {
+        int o = 0;
+        for (int i = 0; name[i] && o < (int)sizeof(name) - 1; i++) {
+            unsigned char c = (unsigned char)name[i];
+            if (c == '\r' || c == '\n' || c == '\t') continue;
+            name[o++] = (char)c;
+        }
+        name[o] = '\0';
+    }
+    int enabled = atoi(enabled_s) ? 1 : 0;
+    if (!server[0]) enabled = 0;
+    pthread_mutex_lock(&g_lc_mutex);
+    int changed_server = (strcmp(server, g_lc_server) != 0);
+    snprintf(g_lc_server, sizeof(g_lc_server), "%s", server);
+    if (name[0]) snprintf(g_lc_name, sizeof(g_lc_name), "%s", name);
+    g_lc_enabled = enabled;
+    if (!g_lc_name[0]) snprintf(g_lc_name, sizeof(g_lc_name), "智伴");
+    if (changed_server) {
+        g_lc_cursor = 0;
+        g_lc_baseline = 0;
+        g_lc_known_count = 0;
+        g_lc_connected = 0;
+        g_lc_last_error[0] = '\0';
+        g_lc_last_sync[0] = '\0';
+        lc_save_state_locked();
+    }
+    lc_save_conf_locked();
+    pthread_mutex_unlock(&g_lc_mutex);
+    lc_notify();
+    lanchat_config_json(out, outsz);
+}
+
+static void lanchat_start(void)
+{
+    mkdir_p("/var/upgrade/wxbridge");
+    lc_ensure_device_id();
+    pthread_mutex_lock(&g_lc_mutex);
+    lc_load_conf_locked();
+    lc_load_state_locked();
+    pthread_mutex_unlock(&g_lc_mutex);
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 160 * 1024);
+    int rc = pthread_create(&th, &attr, lanchat_thread, NULL);
+    pthread_attr_destroy(&attr);
+    if (rc != 0) wx_log("lanchat thread create failed: %d", rc);
+}
+
 static int resolve_msg_path(const char *dir, const char *name, char *path, size_t pathsz)
 {
     if (!dir || !name || !name[0]) return -1;
@@ -1121,6 +1931,15 @@ static void handle_http_client(int cfd)
         char resp[128];
         int rn = snprintf(resp, sizeof(resp), "{\"ok\":true,\"removed\":%d}", removed);
         http_send(cfd, 200, "application/json", resp, (size_t)rn);
+    } else if (strcmp(method, "GET") == 0 && strcmp(target, "/api/lanchat/config") == 0) {
+        char resp[1024];
+        lanchat_config_json(resp, sizeof(resp));
+        http_send(cfd, 200, "application/json; charset=utf-8", resp, strlen(resp));
+    } else if (strcmp(method, "POST") == 0 && strcmp(target, "/api/lanchat/config") == 0) {
+        char resp[1024];
+        lanchat_config_save(full_body ? full_body : "", resp, sizeof(resp));
+        int ok = strstr(resp, "\"ok\":true") != NULL;
+        http_send(cfd, ok ? 200 : 400, "application/json; charset=utf-8", resp, strlen(resp));
     } else if (strcmp(method, "GET") == 0 && strcmp(target, "/api/status") == 0) {
         char resp[256];
         int rn = snprintf(resp, sizeof(resp), "{\"ok\":true,\"recording\":%d,\"port\":%d}", g_recording, HTTP_PORT);
@@ -1235,6 +2054,8 @@ int main(int argc, char **argv)
     int pr2 = pthread_create(&htt, &attr, http_thread, NULL);
     pthread_attr_destroy(&attr);
     if (pr2 != 0) wx_log("http thread create failed: %d", pr2);
+
+    lanchat_start();
 
     char buf[MSG_SIZE];
     while (g_running) {

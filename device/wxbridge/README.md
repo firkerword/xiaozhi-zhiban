@@ -23,6 +23,22 @@ IPC 与 `mqtt_handle` 交互。本目录提供一个本地 `mqtt_handle` 替代�
 - 兼容原 `smqtt_recorder_start/stop/cancel/voice_resend` 服务命令
   （0x283/0x284/0x295/0x285）以及其它应用发来的 smqtt 服务命令（默认返回成功）。
 
+## 多智伴同步（中心服务器 = 小智控制台 / HA 加载项）
+
+多台智伴 1X 之间互发微聊，需要在同一局域网运行**小智控制台加载项**作为中心服务器（版本 1.0.55+，端口 `8095` 已映射到局域网）：
+
+1. 每台智伴打开 `http://<智伴IP>:8095/`，在顶部「多智伴同步」填写：
+   - 中心服务器：`http://<HA主机IP>:8095`
+   - 本机昵称：例如 `客厅智伴` / `卧室智伴`
+   - 勾选「启用」并保存
+2. 每台智伴会自动生成设备 ID（`/var/upgrade/wxbridge/device_id`），配置保存在 `/var/upgrade/wxbridge/lanchat.conf`，同步游标与已同步文件记录保存在 `/var/upgrade/wxbridge/lanchat_state.conf`。
+3. 同步行为：
+   - 本机新录制/新发送的文字或 AMR 语音自动上报中心服务器（按 `(设备ID, 本地文件名)` 去重）。
+   - 定时拉取中心服务器上其他智伴的新消息，写入本机原版微聊目录并调用 `media_navi_update()`，原版界面直接显示/播放；最长保留最近 2000 条，单次拉取 50 条。
+   - 通过网页/HA 控制台发到某台智伴的消息也会同步到其他智伴，发送者显示为网页昵称。
+   - 首次启用时会先记录本机已有消息为基线（不把历史消息批量上传）。
+4. 中心服务器 API 位于小智控制台 `8095` 端口：`/api/lanchat/ping`、`POST /api/lanchat/send`、`GET /api/lanchat/pull`、`GET /api/lanchat/file/<id>`；数据保存在 `/data/lanchat/`。
+
 ## 设备端文件
 
 | 路径 | 说明 |
