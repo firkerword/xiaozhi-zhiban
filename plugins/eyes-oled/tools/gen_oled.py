@@ -38,7 +38,7 @@ _STYLE_NAME = "OLED 灵动大眼"
 
 # 参考 esp32-sh1106-oled-emojis-web / EyePresets.h 的 18 种情绪配置
 _PRESETS_RAW = {
-    "Normal": dict(OffsetX=0, OffsetY=0, Height=40, Width=42, Slope_Top=0, Slope_Bottom=0, Radius_Top=15, Radius_Bottom=5, Inv_Bottom=8),
+    "Normal": dict(OffsetX=0, OffsetY=0, Height=39, Width=42, Slope_Top=0, Slope_Bottom=0, Radius_Top=17, Radius_Bottom=10, Inv_Bottom=4),
     "Happy": dict(OffsetX=0, OffsetY=0, Height=10, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=10, Radius_Bottom=0),
     "Glee": dict(OffsetX=0, OffsetY=0, Height=8, Width=40, Slope_Top=0, Slope_Bottom=0, Radius_Top=8, Radius_Bottom=0),
     "Sad": dict(OffsetX=0, OffsetY=0, Height=15, Width=40, Slope_Top=-0.5, Slope_Bottom=0, Radius_Top=1, Radius_Bottom=10),
@@ -448,36 +448,174 @@ def hold_frames(expr, count=8, look=None):
     return [base] * count
 
 
+def ease_in_out(t):
+    t = max(0.0, min(1.0, t))
+    return t * t * (3.0 - 2.0 * t)
+
+
+def make_frame(expr, look=None, scale=1.0, closed_scale=1.0, y_shift=0.0, pupils=None):
+    rname, lname = EXPRESSIONS[expr]
+    left = apply_preset(lname, True)
+    right = apply_preset(rname, False)
+    for c in (left, right):
+        if closed_scale != 1.0:
+            c["Height"] *= closed_scale
+            c["Radius_Top"] *= closed_scale
+            c["Radius_Bottom"] *= closed_scale
+        if scale != 1.0:
+            c["Height"] *= scale
+            c["Width"] *= (1.0 + (scale - 1.0) * 0.45)
+            c["Radius_Top"] *= scale
+            c["Radius_Bottom"] *= scale
+        if y_shift:
+            c["OffsetY"] += y_shift
+    if pupils is None:
+        pupils = min(left["Height"], right["Height"]) >= 10.0
+    return scene_shapes(left, right, show_pupils=pupils, look=look)
+
+
+def breath_frames(expr, count=6, look=None, amp=0.02):
+    frames = []
+    for i in range(max(1, count)):
+        t = (i / (count - 1.0)) if count > 1 else 0.0
+        s = 1.0 + amp * math.sin(math.pi * t)
+        frames.append(make_frame(expr, look=look, scale=s))
+    return frames
+
+
+def glance_frames(expr, start_look, end_look, steps=6, hold=0):
+    if start_look is None:
+        start_look = (0.0, 0.0)
+    if end_look is None:
+        end_look = (0.0, 0.0)
+    frames = []
+    for i in range(max(2, steps)):
+        t = ease_in_out(i / (steps - 1.0))
+        lx = start_look[0] + (end_look[0] - start_look[0]) * t
+        ly = start_look[1] + (end_look[1] - start_look[1]) * t
+        frames.append(make_frame(expr, look=(lx, ly)))
+    for _ in range(max(0, hold)):
+        frames.append(make_frame(expr, look=end_look))
+    return frames
+
+
+def smooth_blink_frames(expr, look=None, closed_hold=2):
+    rname, lname = EXPRESSIONS[expr]
+    left0 = apply_preset(lname, True)
+    right0 = apply_preset(rname, False)
+    pupils = min(left0["Height"], right0["Height"]) >= 10.0
+    frames = []
+    for t in (0.10, 0.26, 0.48, 0.72, 0.90, 1.0):
+        left = blink_cfg(left0, t)
+        right = blink_cfg(right0, t)
+        frames.append(scene_shapes(left, right, show_pupils=(pupils and t < 0.45), look=look))
+    for _ in range(max(1, closed_hold)):
+        frames.append(scene_shapes(blink_cfg(left0, 1.0), blink_cfg(right0, 1.0), show_pupils=False, look=look))
+    for t in (0.88, 0.68, 0.44, 0.22, 0.08):
+        left = blink_cfg(left0, t)
+        right = blink_cfg(right0, t)
+        frames.append(scene_shapes(left, right, show_pupils=(pupils and t < 0.45), look=look))
+    return frames
+
+
+def listen_dots(phase):
+    """??????????????????????? SWF ????"""
+    shapes = []
+    for side_x in (94, 706):
+        for i in range(3):
+            ph = 2.0 * math.pi * (phase + i * 0.30)
+            v = (math.sin(ph) + 1.0) / 2.0
+            r = int(round(4.5 + 4.0 * v))
+            shapes.append((EYE_RGB, circle_poly(side_x, 172 + i * 36, r, n=20)))
+    return shapes
+
+
 def make_idle_frames():
     frames = []
-    frames += hold_frames("normal", 10)
-    frames += blink_frames("normal", hold_open=2)[2:]   # 去掉前两帧重复
-    frames += hold_frames("normal", 6)
-    frames += blink_frames("normal", hold_open=2, look=(-0.22, 0.0))[2:]
-    frames += hold_frames("normal", 5, look=(-0.22, 0.0))
-    frames += hold_frames("normal", 5)
-    frames += blink_frames("normal", hold_open=2, look=(0.22, 0.0))[2:]
-    frames += hold_frames("normal", 5, look=(0.22, 0.0))
-    frames += hold_frames("normal", 7)
+    frames += breath_frames("normal", 8, amp=0.015)
+    frames += smooth_blink_frames("normal", closed_hold=2)
+    frames += breath_frames("normal", 6, amp=0.015)
+    frames += glance_frames("normal", (0.0, 0.0), (-0.16, 0.0), steps=6)
+    frames += breath_frames("normal", 4, look=(-0.16, 0.0), amp=0.012)
+    frames += smooth_blink_frames("normal", look=(-0.16, 0.0), closed_hold=1)
+    frames += glance_frames("normal", (-0.16, 0.0), (0.16, 0.0), steps=10)
+    frames += breath_frames("normal", 4, look=(0.16, 0.0), amp=0.012)
+    frames += smooth_blink_frames("normal", look=(0.16, 0.0), closed_hold=1)
+    frames += glance_frames("normal", (0.16, 0.0), (0.0, 0.0), steps=6)
+    frames += breath_frames("normal", 8, amp=0.015)
+    frames += smooth_blink_frames("normal", closed_hold=1)
+    frames += breath_frames("normal", 4, amp=0.01)
     return frames
 
 
 def make_listening_frames():
     frames = []
-    frames += hold_frames("normal", 4)
-    for lx in (-0.15, -0.3, -0.42, -0.42, -0.42, -0.3, -0.15, 0.0):
-        frames += hold_frames("normal", 1, look=(lx, 0.0))
-    frames += hold_frames("normal", 2)
-    for lx in (0.15, 0.3, 0.42, 0.42, 0.42, 0.3, 0.15, 0.0):
-        frames += hold_frames("normal", 1, look=(lx, 0.0))
-    frames += hold_frames("normal", 2)
-    for ly in (0.18, 0.36, 0.42, 0.42, 0.36, 0.18, 0.0):
-        frames += hold_frames("normal", 1, look=(0.0, ly))
-    frames += hold_frames("normal", 2)
-    for ly in (-0.18, -0.36, -0.28, -0.1, 0.0):
-        frames += hold_frames("normal", 1, look=(0.0, ly))
-    frames += blink_frames("normal", hold_open=2)[2:]
-    frames += hold_frames("normal", 2)
+    phase = 0.0
+    phase_step = 0.075
+    # ?????????????????????????
+    for i in range(5):
+        t = ease_in_out(i / 4.0)
+        s = 0.90 + 0.10 * t
+        shapes = make_frame("normal", scale=s)
+        shapes += listen_dots(phase)
+        frames.append(shapes)
+        phase += phase_step
+    # ????????? + ?? + ???? + ??????
+    frames += [make_frame("normal", scale=1.0 + 0.015 * math.sin(math.pi * i / 5.0)) + listen_dots(phase + i * phase_step) for i in range(5)]
+    phase += 5 * phase_step
+    for i in range(7):
+        t = ease_in_out(i / 6.0)
+        lx = -0.32 * t
+        frames.append(make_frame("normal", look=(lx, 0.0)) + listen_dots(phase))
+        phase += phase_step
+    for i in range(3):
+        frames.append(make_frame("normal", look=(-0.32, 0.0), scale=1.0 + 0.012 * math.sin(math.pi * (i + 1) / 4.0)) + listen_dots(phase))
+        phase += phase_step
+    for i in range(9):
+        t = ease_in_out(i / 8.0)
+        lx = -0.32 + 0.64 * t
+        frames.append(make_frame("normal", look=(lx, 0.0)) + listen_dots(phase))
+        phase += phase_step
+    for i in range(3):
+        frames.append(make_frame("normal", look=(0.32, 0.0), scale=1.0 + 0.012 * math.sin(math.pi * (i + 1) / 4.0)) + listen_dots(phase))
+        phase += phase_step
+    for i in range(7):
+        t = ease_in_out(i / 6.0)
+        lx = 0.32 * (1.0 - t)
+        ly = -0.08 * t
+        frames.append(make_frame("normal", look=(lx, ly)) + listen_dots(phase))
+        phase += phase_step
+    frames += [make_frame("normal", look=(0.0, -0.08), scale=1.0 + 0.014 * math.sin(math.pi * i / 4.0)) + listen_dots(phase + i * phase_step) for i in range(4)]
+    phase += 4 * phase_step
+    for f in smooth_blink_frames("normal", look=(0.0, -0.08), closed_hold=2):
+        frames.append(f + listen_dots(phase))
+        phase += phase_step
+    for i in range(4):
+        t = ease_in_out(i / 3.0)
+        frames.append(make_frame("normal", look=(0.0, -0.08 * (1.0 - t))) + listen_dots(phase))
+        phase += phase_step
+    for i in range(5):
+        frames.append(make_frame("normal", scale=1.0 + 0.012 * math.sin(math.pi * i / 4.0)) + listen_dots(phase))
+        phase += phase_step
+    return frames
+
+
+def make_default_talk_frames():
+    """?????????????????????????????????"""
+    frames = []
+    frames += breath_frames("normal", 6, amp=0.018)
+    frames += smooth_blink_frames("normal", closed_hold=2)
+    frames += breath_frames("normal", 5, amp=0.018)
+    frames += glance_frames("normal", (0.0, 0.0), (-0.14, 0.02), steps=6, hold=2)
+    frames += smooth_blink_frames("normal", look=(-0.14, 0.02), closed_hold=1)
+    frames += glance_frames("normal", (-0.14, 0.02), (0.0, 0.0), steps=6)
+    frames += breath_frames("normal", 4, amp=0.016)
+    frames += glance_frames("normal", (0.0, 0.0), (0.14, 0.02), steps=6, hold=2)
+    frames += smooth_blink_frames("normal", look=(0.14, 0.02), closed_hold=1)
+    frames += glance_frames("normal", (0.14, 0.02), (0.0, 0.0), steps=6)
+    frames += breath_frames("normal", 4, amp=0.016)
+    frames += smooth_blink_frames("normal", closed_hold=1)
+    frames += breath_frames("normal", 5, amp=0.012)
     return frames
 
 
@@ -590,6 +728,7 @@ def main():
     outputs = {
         "idle.swf": make_idle_frames(),
         "recognize.swf": make_listening_frames(),
+        "百科问答形象.swf": make_default_talk_frames(),
         "sleep.swf": make_sleep_frames(),
         "Confused.swf": make_confused_frames(),
     }
@@ -601,7 +740,6 @@ def main():
         "be_cool.swf": "unimpressed",
         "complacent.swf": "glee",
         "worship.swf": "awe",
-        "百科问答形象.swf": "normal",
         "serious.swf": "focused",
         "gsensor/dizziness.swf": "__DIZZY__",
         "gsensor/fear.swf": "scared",
@@ -668,7 +806,7 @@ def main():
             "size": len(data),
             "sha256": hashlib.sha256(data).hexdigest(),
         })
-        if rel in ("idle.swf", "recognize.swf", "sleep.swf", "gsensor/dizziness.swf", "Confused.swf"):
+        if rel in ("idle.swf", "recognize.swf", "百科问答形象.swf", "sleep.swf", "gsensor/dizziness.swf", "Confused.swf"):
             print(rel, len(data), "frames", len(outputs[rel]))
     print("total files", len(outputs), "bytes", total)
 
@@ -692,9 +830,9 @@ def main():
     manifest = {
         "id": "eyes-oled",
         "name": "OLED 灵动大眼表情包",
-        "version": "3.0.0",
+        "version": "3.1.0",
         "type": "eyes_style",
-        "description": "参考照片同款霓虹青纯色大眼与 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：无瞳孔、无高光、圆弧凹底笑眼与圆角斜眼睑，800x480 平滑矢量 SWF，无位图放大锯齿；支持眨眼、左右看、睡觉、头晕、触摸/重力感应表情，含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
+        "description": "参考照片同款霓虹青纯色大眼与 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：无瞳孔、圆弧凹底笑眼与圆角斜眼睑，800x480 平滑矢量 SWF；v3.1 优化对话默认表情与动态：更柔和的默认大眼造型、自然呼吸/平滑扫视/柔和眨眼，聆听时两侧三点脉冲光点，重新设计待机与问答默认动画；含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
         "plugin_name": "eyes",
         "plugin_binary": "xwplug-eyes",
         "plugin_size": os.path.getsize(plugin_bin) if os.path.exists(plugin_bin) else 0,

@@ -1,9 +1,9 @@
 {
   "id": "eyes-oled",
   "name": "OLED 灵动大眼表情包",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "type": "eyes_style",
-  "description": "参考照片同款霓虹青纯色大眼与 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：无瞳孔、无高光、圆弧凹底笑眼与圆角斜眼睑，800x480 平滑矢量 SWF，无位图放大锯齿；支持眨眼、左右看、睡觉、头晕、触摸/重力感应表情，含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
+  "description": "参考照片同款霓虹青纯色大眼与 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：无瞳孔、圆弧凹底笑眼与圆角斜眼睑，800x480 平滑矢量 SWF；v3.1 优化对话默认表情与动态：更柔和的默认大眼造型、自然呼吸/平滑扫视/柔和眨眼，聆听时两侧三点脉冲光点，重新设计待机与问答默认动画；含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
   "plugin_name": "eyes",
   "plugin_binary": "xwplug-eyes",
   "plugin_size": 58576,
@@ -138,8 +138,8 @@
     {
       "path": "files/idle.swf",
       "target": "idle.swf",
-      "size": 22170,
-      "sha256": "73a94fc209971f2fe262e8b06eb83656770bde954384554c987c4bb4e370c2a1"
+      "size": 52748,
+      "sha256": "16ea26a9069837ee3766f551552a3e432567047c53b74ab69172e86078459050"
     },
     {
       "path": "files/idle/hit_mouth.swf",
@@ -174,8 +174,8 @@
     {
       "path": "files/recognize.swf",
       "target": "recognize.swf",
-      "size": 19456,
-      "sha256": "020551fcc61ecad41fb7e2d6642d4993f1b9e1862272e8323d9088f5f3306a25"
+      "size": 52068,
+      "sha256": "11507d2de9110afa6d987ba3124a62381fe9ce47bdc2eb1e3fb0e0309d73f59c"
     },
     {
       "path": "files/sad.swf",
@@ -187,7 +187,7 @@
       "path": "files/sentiment/an_xin.swf",
       "target": "sentiment/an_xin.swf",
       "size": 7370,
-      "sha256": "4c30c151d382896e4e68a65a753ae5e13cda296a0537972a8ff27a0ed23dc0b7"
+      "sha256": "61cfab2374ddcc9a7215ba347d2cc52f8fc1d93970c5ff7b215bcae603fe4213"
     },
     {
       "path": "files/sentiment/cong_bai.swf",
@@ -372,8 +372,8 @@
     {
       "path": "files/百科问答形象.swf",
       "target": "百科问答形象.swf",
-      "size": 7370,
-      "sha256": "4c30c151d382896e4e68a65a753ae5e13cda296a0537972a8ff27a0ed23dc0b7"
+      "size": 44786,
+      "sha256": "e4e11c141c5b7b2173124c69649d95cb6e392273385e6c5879104de635bc1601"
     }
   ],
   "stickers": [
@@ -419,8 +419,8 @@
     },
     {
       "path": "stickers/normal.png",
-      "size": 5153,
-      "sha256": "230a47320f416d300954b251b33dad2379978182d30b13175a25f72365ae9ac2"
+      "size": 5652,
+      "sha256": "8cbf42d7b2f8e64ce3a8c0376001d489d90832282b043d44595f02879870595d"
     },
     {
       "path": "stickers/sad.png",
@@ -516,8 +516,8 @@
         },
         {
           "path": "stickers/normal.png",
-          "size": 5153,
-          "sha256": "230a47320f416d300954b251b33dad2379978182d30b13175a25f72365ae9ac2"
+          "size": 5652,
+          "sha256": "8cbf42d7b2f8e64ce3a8c0376001d489d90832282b043d44595f02879870595d"
         },
         {
           "path": "stickers/sad.png",
@@ -696,8 +696,8 @@
         {
           "path": "files/idle.swf",
           "target": "idle.swf",
-          "size": 22170,
-          "sha256": "73a94fc209971f2fe262e8b06eb83656770bde954384554c987c4bb4e370c2a1"
+          "size": 52748,
+          "sha256": "16ea26a9069837ee3766f551552a3e432567047c53b74ab69172e86078459050"
         },
         {
           "path": "files/idle/hit_mouth.swf",
@@ -732,8 +732,8 @@
         {
           "path": "files/recognize.swf",
           "target": "recognize.swf",
-          "size": 19456,
-          "sha256": "020551fcc61ecad41fb7e2d6642d4993f1b9e1862272e8323d9088f5f3306a25"
+          "size": 52068,
+          "sha256": "11507d2de9110afa6d987ba3124a62381fe9ce47bdc2eb1e3fb0e0309d73f59c"
         },
         {
           "path": "files/sad.swf",
@@ -745,7 +745,7 @@
           "path": "files/sentiment/an_xin.swf",
           "target": "sentiment/an_xin.swf",
           "size": 7370,
-          "sha256": "4c30c151d382896e4e68a65a753ae5e13cda296a0537972a8ff27a0ed23dc0b7"
+          "sha256": "61cfab2374ddcc9a7215ba347d2cc52f8fc1d93970c5ff7b215bcae603fe4213"
         },
         {
           "path": "files/sentiment/cong_bai.swf",
@@ -930,8 +930,8 @@
         {
           "path": "files/百科问答形象.swf",
           "target": "百科问答形象.swf",
-          "size": 7370,
-          "sha256": "4c30c151d382896e4e68a65a753ae5e13cda296a0537972a8ff27a0ed23dc0b7"
+          "size": 44786,
+          "sha256": "e4e11c141c5b7b2173124c69649d95cb6e392273385e6c5879104de635bc1601"
         }
       ]
     }
@@ -940,7 +940,7 @@
     "oled"
   ],
   "files_count": 60,
-  "size": 358447,
+  "size": 459053,
   "stickers_count": 18,
   "sticker_packs_count": 1
 }
