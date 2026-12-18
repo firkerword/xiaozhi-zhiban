@@ -211,6 +211,27 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 
   <section id="view-plugins" class="view" hidden>
     <div class="card" id="pluginsInstalled"><div class="loading">加载插件列表…</div></div>
+    <div class="card" id="pluginProxyCard">
+      <div class="card-head"><h2>GitHub 代理设置</h2><span class="hint">插件仓库与表情包下载线路</span></div>
+      <div class="form-grid">
+        <label class="field">下载线路
+          <select id="pluginProxyMode">
+            <option value="direct">直连 GitHub</option>
+            <option value="ghproxy">ghproxy.net</option>
+            <option value="ghproxy_com">gh-proxy.com</option>
+            <option value="ghfast">ghfast.top</option>
+            <option value="custom">自定义代理前缀</option>
+          </select>
+        </label>
+        <label class="field">自定义代理地址（URL 前缀，如 https://ghproxy.net/）
+          <input id="pluginProxyCustom" type="text" placeholder="https://ghproxy.net/" autocomplete="off">
+        </label>
+      </div>
+      <div class="actions" style="margin-top:10px">
+        <button class="btn sm primary" id="btnPluginProxySave" type="button">保存代理设置</button>
+        <span class="hint" id="pluginProxyState">当前：直连 GitHub</span>
+      </div>
+    </div>
     <div class="card" id="pluginsRepo"><div class="loading">加载插件仓库…</div></div>
   </section>
 
@@ -243,7 +264,73 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   var HOST = location.hostname;
   var CLOCK = 'http://' + HOST + ':8090';
   var WX = 'http://' + HOST + ':8095';
-  var REPO = 'https://raw.githubusercontent.com/firkerword/xiaozhi-zhiban/main/plugins/';
+  var REPO_BASE = 'https://raw.githubusercontent.com/firkerword/xiaozhi-zhiban/main/plugins/';
+  var GITHUB_PROXY_PRESETS = {
+    direct: '',
+    ghproxy: 'https://ghproxy.net/',
+    ghproxy_com: 'https://gh-proxy.com/',
+    ghfast: 'https://ghfast.top/'
+  };
+  var proxyCfg = { mode:'direct', custom:'' };
+  function normalizeProxyPrefix(p){
+    p = String(p || '').trim();
+    if(!p) return '';
+    return p.slice(-1) === '/' ? p : (p + '/');
+  }
+  function githubProxyPrefix(){
+    if(proxyCfg.mode === 'custom') return normalizeProxyPrefix(proxyCfg.custom);
+    return GITHUB_PROXY_PRESETS[proxyCfg.mode] || '';
+  }
+  function repoUrl(rel){
+    var url = REPO_BASE + rel;
+    var prefix = githubProxyPrefix();
+    return prefix ? (prefix + url) : url;
+  }
+  function renderPluginProxyUI(){
+    var sel = $('pluginProxyMode'), inp = $('pluginProxyCustom'), st = $('pluginProxyState');
+    if(sel) sel.value = GITHUB_PROXY_PRESETS.hasOwnProperty(proxyCfg.mode) || proxyCfg.mode === 'custom' ? proxyCfg.mode : 'direct';
+    if(inp) inp.value = proxyCfg.custom || '';
+    if(st){
+      var p = githubProxyPrefix();
+      st.textContent = p ? ('当前：' + p) : '当前：直连 GitHub';
+    }
+  }
+  async function loadPluginProxyCfg(){
+    try{
+      var c = await getJson('/api/config');
+      proxyCfg.mode = c.github_proxy_mode || 'direct';
+      proxyCfg.custom = c.github_proxy_custom || '';
+    }catch(e){
+      proxyCfg.mode = 'direct'; proxyCfg.custom = '';
+    }
+    renderPluginProxyUI();
+  }
+  async function savePluginProxyCfg(){
+    var sel = $('pluginProxyMode'), inp = $('pluginProxyCustom'), btn = $('btnPluginProxySave');
+    var mode = sel ? sel.value : 'direct';
+    var custom = inp ? inp.value.trim() : '';
+    if(mode === 'custom' && !/^https?:\/\//i.test(custom)){
+      toast('自定义代理地址需以 http:// 或 https:// 开头');
+      return;
+    }
+    if(custom && !/^https?:\/\//i.test(custom)){
+      toast('自定义代理地址需以 http:// 或 https:// 开头');
+      return;
+    }
+    btnBusy(btn, true, '保存中…');
+    try{
+      await getJson('/api/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ github_proxy_mode:mode, github_proxy_custom:custom }) });
+      proxyCfg.mode = mode; proxyCfg.custom = custom;
+      renderPluginProxyUI();
+      state.repo = null;
+      toast('GitHub 代理设置已保存');
+      loadPlugins();
+    }catch(e){
+      toast('保存代理设置失败：' + e.message);
+    }finally{
+      btnBusy(btn, false, '保存代理设置');
+    }
+  }
   var state = { tab:'status', filesPath:'/var/upgrade', logSource:'1', repo:null, busy:false, demoTimer:null, demoBusy:false };
   var PLUGIN_META = {
     battery:['电池守护','电池采样记录、电压/电流估算与低电关机守护'],
@@ -480,6 +567,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   }
   async function loadPlugins(){
     if(state.demoTimer){ clearInterval(state.demoTimer); state.demoTimer = null; }
+    await loadPluginProxyCfg();
     var instBox = $('pluginsInstalled'), repoBox = $('pluginsRepo');
     instBox.innerHTML = '<div class="loading">加载已安装插件…</div>';
     repoBox.innerHTML = '<div class="loading">加载插件仓库…</div>';
@@ -805,11 +893,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 
     try{
       var bust = '?ts=' + Date.now();
-      var idx = await getJson(REPO + 'index.json' + bust);
+      var idx = await getJson(repoUrl('index.json') + bust);
       var plugins = idx.plugins || [];
       var manifests = {};
       await Promise.all(plugins.map(async function(p){
-        if(p.manifest){ try{ manifests[p.id] = await getJson(REPO + p.manifest + bust); }catch(e){} }
+        if(p.manifest){ try{ manifests[p.id] = await getJson(repoUrl(p.manifest) + bust); }catch(e){} }
       }));
       state.repo = {plugins:plugins, manifests:manifests};
       var rhtml = '<div class="card-head"><h2>插件仓库 · 可安装</h2><div class="actions"><span class="hint">'+esc(idx.repo || 'firkerword/xiaozhi-zhiban')+' · '+esc(idx.updated || '')+'</span><button class="btn sm" id="repoReload" type="button">刷新插件源</button></div></div>';
@@ -830,7 +918,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
           sh += '<details class="detail"><summary style="cursor:pointer;font-weight:700;color:var(--accent)">' + esc(pack.name || '表情包') + ' · ' + list.length + ' 张预览</summary><div class="stickers">' +
             list.map(function(st){
               var fn = String(st.path || '').split('/').pop(); var label = fn.replace(/\.[^.]+$/, '');
-              var url = REPO + p.id + '/' + st.path;
+              var url = repoUrl(p.id + '/' + st.path);
               return '<div class="sticker"><img loading="lazy" alt="'+esc(label)+'" src="'+url+'"><span>'+esc(label)+'</span></div>';
             }).join('') + '</div></details>';
         });
@@ -844,7 +932,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       bind('repoReload', function(){ state.repo = null; loadPlugins(); });
       repoBox.querySelectorAll('[data-repo-install]').forEach(function(b){ b.addEventListener('click', function(){ installRepoPlugin(b.getAttribute('data-repo-install'), b); }); });
     }catch(e){
-      repoBox.innerHTML = '<div class="card-head"><h2>插件仓库 · 可安装</h2></div><div class="banner warn">无法读取插件仓库：' + esc(e.message) + '（设备需能访问 GitHub raw）</div>';
+      repoBox.innerHTML = '<div class="card-head"><h2>插件仓库 · 可安装</h2></div><div class="banner warn">无法读取插件仓库：' + esc(e.message) + '（请在插件页上方设置 GitHub 代理后点击“刷新插件源”重试）</div>';
     }
   }
   async function installRepoPlugin(id, btn){
@@ -857,7 +945,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     try{
       var bust = '?ts=' + Date.now();
       if(p.type === 'eyes_style'){
-        var bin = await (await fetch(REPO + p.plugin_binary + bust, {cache:'no-store'})).arrayBuffer();
+        var bin = await (await fetch(repoUrl(p.plugin_binary) + bust, {cache:'no-store'})).arrayBuffer();
         await uploadRaw('xwplug-' + p.plugin_name, bin);
         await getJson('/api/plugins/install', jsonOpts('POST', {name:p.plugin_name, path:'/var/upgrade/xwplug-' + p.plugin_name}));
         var styles = Array.isArray(mf.styles) && mf.styles.length ? mf.styles : [{id:(mf.style_id || p.style_id || 'karen'), files:(mf.files || [])}];
@@ -872,7 +960,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
           for(var i=0;i<files.length;i++){
             var f = files[i]; var target = f.target || f.path;
             btn.textContent = '表情包 ' + (si+1) + '/' + styles.length + ' · ' + (i+1) + '/' + files.length;
-            var resp = await fetch(REPO + id + '/' + f.path + bust, {cache:'no-store'});
+            var resp = await fetch(repoUrl(id + '/' + f.path) + bust, {cache:'no-store'});
             if(!resp.ok) throw new Error(target + ' 下载失败 HTTP ' + resp.status);
             await uploadRaw(sRoot + '/' + target, await resp.arrayBuffer());
             uploaded++;
@@ -893,7 +981,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         for(var j=0;j<sfiles.length;j++){
           var sf = sfiles[j]; var starget = sf.target || String(sf.path||'').split('/').pop();
           btn.textContent = '上传 ' + (j+1) + '/' + sfiles.length;
-          var resp3 = await fetch(REPO + id + '/' + sf.path + bust, {cache:'no-store'});
+          var resp3 = await fetch(repoUrl(id + '/' + sf.path) + bust, {cache:'no-store'});
           if(!resp3.ok) throw new Error(starget + ' 下载失败 HTTP ' + resp3.status);
           await uploadRaw(rootDir + '/' + starget, await resp3.arrayBuffer());
           upCount++;
@@ -902,7 +990,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         await uploadRaw(rootDir + '/files.list', slist, 'text/plain; charset=utf-8');
         toast('安装完成：' + (p.name || id) + '（' + upCount + ' 张表情包）');
       }else{
-        var resp2 = await fetch(REPO + p.file + bust, {cache:'no-store'});
+        var resp2 = await fetch(repoUrl(p.file) + bust, {cache:'no-store'});
         if(!resp2.ok) throw new Error('插件下载失败 HTTP ' + resp2.status);
         await uploadRaw('xwplug-' + p.plugin_name, await resp2.arrayBuffer());
         await getJson('/api/plugins/install', jsonOpts('POST', {name:p.plugin_name, path:'/var/upgrade/xwplug-' + p.plugin_name}));
@@ -1226,6 +1314,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   $('btnShow').onclick = showClock;
   bind('btnShow2', showClock);
   bind('clockRefresh', loadStyles);
+  bind('btnPluginProxySave', savePluginProxyCfg);
   setTab('status');
   setInterval(function(){ if(!document.hidden && state.tab === 'status' && !state.busy){ loadStatus(); loadDiag(); } }, 5000);
 })();

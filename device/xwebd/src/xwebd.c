@@ -82,6 +82,9 @@ static int g_persist_telnet = -1;
 static int g_persist_led = -1;
 static int g_persist_precache = 0;
 static char g_persist_custom_ws_url[512] = "";
+static char g_persist_github_proxy_mode[24] = "direct";
+static char g_persist_github_proxy_custom[256] = "";
+static void save_persist_conf(void);
 
 static int g_plog_fd = -1;
 static int g_plog_level = 2;
@@ -597,10 +600,17 @@ static int handle_get_version(int fd, const char *body, const char *query) {
 }
 
 static int handle_get_config(int fd, const char *body, const char *query) {
-    char buf[128];
-    snprintf(buf, sizeof(buf), "{\"upload_max_mb\":%d,\"log_level\":\"%s\"}",
+    char esc_mode[64] = "";
+    char esc_custom[512] = "";
+    json_escape(g_persist_github_proxy_mode, esc_mode, sizeof(esc_mode));
+    json_escape(g_persist_github_proxy_custom, esc_custom, sizeof(esc_custom));
+    char buf[768];
+    snprintf(buf, sizeof(buf),
+             "{\"upload_max_mb\":%d,\"log_level\":\"%s\","
+             "\"github_proxy_mode\":\"%s\",\"github_proxy_custom\":\"%s\"}",
              g_upload_max_mb,
-             g_plog_level == 3 ? "DEBUG" : g_plog_level == 2 ? "INFO" : g_plog_level == 1 ? "WARN" : "ERROR");
+             g_plog_level == 3 ? "DEBUG" : g_plog_level == 2 ? "INFO" : g_plog_level == 1 ? "WARN" : "ERROR",
+             esc_mode, esc_custom);
     return send_json(fd, 200, buf);
 }
 
@@ -625,6 +635,40 @@ static int handle_put_config(int fd, const char *body, const char *query) {
         else if (strcmp(log_level, "WARN") == 0) g_plog_level = 1;
         else g_plog_level = 0;
         has_changes = 1;
+    }
+
+    {
+        char proxy_mode[24] = {0};
+        char proxy_custom[256] = {0};
+        int has_mode = (parse_json_str(body, "github_proxy_mode", proxy_mode, sizeof(proxy_mode)) == 0);
+        int has_custom = (parse_json_str(body, "github_proxy_custom", proxy_custom, sizeof(proxy_custom)) == 0);
+        if (has_mode) {
+            if (strcmp(proxy_mode, "direct") != 0 &&
+                strcmp(proxy_mode, "ghproxy") != 0 &&
+                strcmp(proxy_mode, "ghproxy_com") != 0 &&
+                strcmp(proxy_mode, "ghfast") != 0 &&
+                strcmp(proxy_mode, "custom") != 0)
+                return send_error(fd, 400, "Invalid github_proxy_mode");
+        }
+        if (has_custom && proxy_custom[0]) {
+            if (strncmp(proxy_custom, "http://", 7) != 0 && strncmp(proxy_custom, "https://", 8) != 0)
+                return send_error(fd, 400, "github_proxy_custom must start with http:// or https://");
+            for (const char *q = proxy_custom; *q; q++) {
+                if (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n')
+                    return send_error(fd, 400, "github_proxy_custom contains whitespace");
+            }
+        }
+        if (has_mode) {
+            strncpy(g_persist_github_proxy_mode, proxy_mode, sizeof(g_persist_github_proxy_mode) - 1);
+            g_persist_github_proxy_mode[sizeof(g_persist_github_proxy_mode) - 1] = '\0';
+            has_changes = 1;
+        }
+        if (has_custom) {
+            strncpy(g_persist_github_proxy_custom, proxy_custom, sizeof(g_persist_github_proxy_custom) - 1);
+            g_persist_github_proxy_custom[sizeof(g_persist_github_proxy_custom) - 1] = '\0';
+            has_changes = 1;
+        }
+        if (has_mode || has_custom) save_persist_conf();
     }
 
     if (!has_changes) return send_error(fd, 400, "No valid config fields provided");
@@ -1077,8 +1121,12 @@ static int handle_get_services(int fd, const char *body, const char *query) {
 
     char esc_ws_url[512] = "";
     json_escape(g_persist_custom_ws_url, esc_ws_url, sizeof(esc_ws_url));
+    char esc_gh_mode[64] = "";
+    char esc_gh_custom[512] = "";
+    json_escape(g_persist_github_proxy_mode, esc_gh_mode, sizeof(esc_gh_mode));
+    json_escape(g_persist_github_proxy_custom, esc_gh_custom, sizeof(esc_gh_custom));
 
-    char buf[1024];
+    char buf[1536];
     int len = snprintf(buf, sizeof(buf),
         "{\"telnet\":{\"running\":%s},"
         "\"boot_watchdog\":{\"deployed\":%s,\"running\":%s},"
@@ -1088,6 +1136,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         "\"led\":{\"enabled\":%s},"
         "\"audio_precache\":{\"enabled\":%s},"
         "\"custom_ws_url\":\"%s\","
+        "\"github_proxy_mode\":\"%s\",\"github_proxy_custom\":\"%s\","
         "\"key_backlight\":{\"enabled\":%s}}",
         telnet_running ? "true" : "false",
         watchdog_exists ? "true" : "false", watchdog_running ? "true" : "false",
@@ -1097,6 +1146,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         led_enabled ? "true" : "false",
         precache_enabled ? "true" : "false",
         esc_ws_url,
+        esc_gh_mode, esc_gh_custom,
         key_backlight_enabled == -1 ? "null" : (key_backlight_enabled ? "true" : "false"));
     return send_response(fd, 200, "application/json", buf, len);
 }
@@ -1117,13 +1167,17 @@ static int is_usb_data_mode(void) {
 
 
 static void save_persist_conf(void) {
-    char buf[1024];
-    int len = snprintf(buf, sizeof(buf), "usb_lun=%d\ntelnet=%d\nled=%d\nprecache=%d\ncustom_ws_url=%s\n",
+    char buf[2048];
+    int len = snprintf(buf, sizeof(buf),
+                       "usb_lun=%d\ntelnet=%d\nled=%d\nprecache=%d\ncustom_ws_url=%s\n"
+                       "github_proxy_mode=%s\ngithub_proxy_custom=%s\n",
                        g_persist_usb_lun >= 0 ? g_persist_usb_lun : 0,
                        g_persist_telnet >= 0 ? g_persist_telnet : 1,
                        g_persist_led >= 0 ? g_persist_led : 1,
                        g_persist_precache,
-                       g_persist_custom_ws_url);
+                       g_persist_custom_ws_url,
+                       g_persist_github_proxy_mode,
+                       g_persist_github_proxy_custom);
     char tmp_path[256];
     snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", XWEBD_PERSIST_CONF);
     int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1145,7 +1199,7 @@ static void save_persist_conf(void) {
 }
 
 static void load_persist_conf(void) {
-    char buf[1024];
+    char buf[2048];
     int n = read_file_string(XWEBD_PERSIST_CONF, buf, sizeof(buf));
     if (n <= 0) return;
     char *p;
@@ -1167,6 +1221,22 @@ static void load_persist_conf(void) {
         while (*p && *p != '\n' && *p != '\r' && i < (int)sizeof(g_persist_custom_ws_url) - 1)
             g_persist_custom_ws_url[i++] = *p++;
         g_persist_custom_ws_url[i] = '\0';
+    }
+    p = strstr(buf, "github_proxy_mode=");
+    if (p) {
+        p += 18;
+        int i = 0;
+        while (*p && *p != '\n' && *p != '\r' && i < (int)sizeof(g_persist_github_proxy_mode) - 1)
+            g_persist_github_proxy_mode[i++] = *p++;
+        g_persist_github_proxy_mode[i] = '\0';
+    }
+    p = strstr(buf, "github_proxy_custom=");
+    if (p) {
+        p += 20;
+        int i = 0;
+        while (*p && *p != '\n' && *p != '\r' && i < (int)sizeof(g_persist_github_proxy_custom) - 1)
+            g_persist_github_proxy_custom[i++] = *p++;
+        g_persist_github_proxy_custom[i] = '\0';
     }
 }
 

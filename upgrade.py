@@ -102,6 +102,19 @@ def assistant_state(host, port):
     return d
 
 
+def stop_xwebd_and_wait(tr, timeout=6.0):
+    """停止 xwebd 并等待端口释放，避免旧进程尚未退出时新进程绑定 8080 失败。"""
+    tr.run("kill $(pidof xwebd) 2>/dev/null; true")
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        rc, out = tr.run("pidof xwebd", timeout=5)
+        if rc != 0 or not out.strip():
+            return
+        time.sleep(0.4)
+    tr.run("kill -9 $(pidof xwebd) 2>/dev/null; true")
+    time.sleep(0.5)
+
+
 def main():
     ap = argparse.ArgumentParser(description="小智·智伴无线一键热升级（无需重启）")
     ap.add_argument("host_pos", nargs="?", help="设备 IP")
@@ -310,8 +323,7 @@ def main():
                 raise RuntimeError("xwebd_new 上传校验失败")
             tr.run("cp -f /var/upgrade/xwebd /var/upgrade/xwebd.bak 2>/dev/null || true")
             tr.run("mv -f /var/upgrade/xwebd_new /var/upgrade/xwebd && chmod 755 /var/upgrade/xwebd")
-            tr.run("kill $(pidof xwebd) 2>/dev/null; true")
-            time.sleep(1.5)
+            stop_xwebd_and_wait(tr)
             tr.run("cd /var/upgrade && ./xwebd -d")
             ok, _ = wait_until(
                 lambda: urllib.request.urlopen(
@@ -319,8 +331,7 @@ def main():
                 15, 0.5)
             if not ok:
                 log("xwebd 启动未确认，尝试恢复 xwebd.bak ...")
-                tr.run("kill $(pidof xwebd) 2>/dev/null; true")
-                time.sleep(1)
+                stop_xwebd_and_wait(tr)
                 tr.run("cd /var/upgrade && mv -f xwebd.bak xwebd && chmod 755 xwebd")
                 tr.run("cd /var/upgrade && ./xwebd -d")
                 raise RuntimeError("xwebd 重启失败，已尝试回滚，请检查 /var/upgrade/xwebd.log")
