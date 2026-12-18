@@ -34,7 +34,7 @@ Linux/macOS：python3 install.py
 
 > 升级前建议备份 `/var/upgrade`。设备内存约 56MB、用户分区约 9.8MB，注意可用空间。
 
-## 升级固件
+## 升级更新
 
 详细步骤、接口命令、回滚与发布清单见 [`docs/UPGRADE.md`](docs/UPGRADE.md)。日常升级推荐一条命令完成（无需重启）：
 
