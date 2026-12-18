@@ -18,7 +18,7 @@ if %errorlevel%==0 (
 
 echo.
 echo 未检测到 Python 3，请先安装 Python 3.8 或更高版本，并勾选 "Add Python to PATH"。
-echo 下载地址：https://www.python.org/downloads/
+echo 下载地址（国内镜像）：https://mirrors.huaweicloud.com/python/
 echo.
 
 :done

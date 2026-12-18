@@ -20,7 +20,7 @@
 
 ## 快速安装（推荐一键工具）
 
-前置：Python 3.8+、USB 数据线（首次安装）或设备已联网并运行 `xwebd`。
+前置：Python 3.8+（国内镜像下载：<https://mirrors.huaweicloud.com/python/>）、USB 数据线（首次安装）或设备已联网并运行 `xwebd`。
 
 推荐使用统一的一键工具，双击后按菜单序号选择操作：
 
