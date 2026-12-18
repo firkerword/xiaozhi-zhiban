@@ -114,6 +114,9 @@
       <label class="field">休眠模式
         <span class="switch-field"><span>息屏后进入休眠省电</span><input id="cfgSleepMode" class="switch" type="checkbox" checked></span>
       </label>
+      <label class="field">休眠等待（秒）
+        <input id="cfgSleepSec" type="number" min="5" max="3600" step="1" placeholder="60">
+      </label>
       <label class="field">低电量省电
         <span class="switch-field"><span>低电量时省电显示</span><input id="cfgPowerSave" class="switch" type="checkbox" checked></span>
       </label>
@@ -219,6 +222,7 @@ function render(){
   if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = state.voice_end_sec ?? 10;
   if($('cfgEnabled')) $('cfgEnabled').checked = Number(state.enabled ?? 1) !== 0;
   if($('cfgSleepMode')) $('cfgSleepMode').checked = Number(state.sleep_mode ?? 1) !== 0;
+  if($('cfgSleepSec')) $('cfgSleepSec').value = state.low_power_sec ?? 60;
   if($('cfgPowerSave')) $('cfgPowerSave').checked = Number(state.power_save ?? 1) !== 0;
   if($('cfgPowerPct')) $('cfgPowerPct').value = state.power_save_pct ?? 20;
   const powerBrightRaw = Number(state.power_save_bright ?? 200);
@@ -287,6 +291,7 @@ async function saveConfig(){
     voice_end_sec: Number($('cfgVoiceEnd').value),
     enabled: $('cfgEnabled').checked ? 1 : 0,
     sleep_mode: $('cfgSleepMode').checked ? 1 : 0,
+    low_power_sec: Math.max(5, Math.min(3600, Number($('cfgSleepSec').value) || 60)),
     power_save: $('cfgPowerSave').checked ? 1 : 0,
     power_save_pct: Number($('cfgPowerPct').value),
     power_save_bright: Math.max(10, Math.min(900, Math.round(Number($('cfgPowerBright').value) * 9))),
