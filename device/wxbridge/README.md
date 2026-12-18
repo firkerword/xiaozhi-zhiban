@@ -7,6 +7,10 @@ IPC 与 `mqtt_handle` 交互。本目录提供一个本地 `mqtt_handle` 替代�
 
 ## 功能
 
+- **局域网多机群聊**：同一局域网内多台电脑/手机同时打开 `http://<设备IP>:8095/` 或 HA 控制台微聊，共享同一聊天记录。
+  - 每台设备首次打开网页可设置/修改昵称（浏览器本地保存），消息显示发送者昵称与时间。
+  - 网页端使用长轮询 `/api/messages?wait=1&since=<version>` 实时同步（消息变化立即推送，最长 20 秒超时重连）；服务端为每连接独立线程，最多 6 个并发连接。
+  - 权限控制：网页端只能删除自己昵称发送的消息；清空全部需要管理员口令（默认 `1234`，可写入 `/var/upgrade/wxbridge/admin_pass` 修改）。
 - 保留原版微聊界面与操作：
   - 设备按住麦克风说话 → 录 AMR 到 `/mnt/udisk/wechat/original/voice/<时间戳>.amr`，
     回复原版 0x26C 成功消息，界面显示右侧语音气泡（不再有红色感叹号）。
@@ -54,8 +58,11 @@ chmod 755 /var/upgrade/mqtt_handle
 | GET | `/` | 手机/电脑聊天页面 |
 | GET | `/api/messages` | 返回消息列表 JSON（text/voice/photo/video） |
 | GET | `/api/status` | 运行状态 |
-| POST | `/api/send_text?account=family` | 请求体为 UTF-8 文本（1..1000 字节） |
-| POST | `/api/send_voice?account=family` | 请求体为 AMR 文件字节（6B..512KB） |
+| POST | `/api/send_text?account=<昵称>` | 请求体为 UTF-8 文本（1..1000 字节），默认 account=family |
+| POST | `/api/send_voice?account=<昵称>` | 请求体为 AMR 文件字节（6B..512KB） |
+| POST | `/api/delete?dir=<dir>&name=<name>&account=<昵称>` | 删除自己发送的消息（需 account 与文件发送者一致） |
+| POST | `/api/clear?admin=<口令>` | 清空全部消息（管理员口令默认 1234） |
+| GET | `/api/messages?wait=1&since=<ver>` | 长轮询：消息版本变化立即返回，返回 JSON 含 `version` 和 `items` |
 | GET | `/files/<dir>/<name>` | 下载/播放消息文件（dir=text/voice/photo/video） |
 
 说明：

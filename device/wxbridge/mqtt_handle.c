@@ -92,6 +92,24 @@ static void *g_rec_handle = NULL;
 static int g_recording = 0;
 static uint64_t g_rec_start_ms = 0;
 
+/* 多机微聊：消息版本号 + 长轮询通知 + 并发连接控制 */
+static pthread_mutex_t g_msg_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_msg_cond = PTHREAD_COND_INITIALIZER;
+static unsigned long g_msg_ver = 1;
+static volatile int g_active_http = 0;
+#define WX_MAX_HTTP_CONNS 6
+#define WX_MAX_MSG_ITEMS 128
+#define WX_MSG_OUT_BUF (192 * 1024)
+#define WX_ADMIN_PASS_PATH "/var/upgrade/wxbridge/admin_pass"
+
+static void notify_messages_changed(void)
+{
+    pthread_mutex_lock(&g_msg_mutex);
+    g_msg_ver++;
+    pthread_cond_broadcast(&g_msg_cond);
+    pthread_mutex_unlock(&g_msg_mutex);
+}
+
 static uint64_t now_ms(void)
 {
     struct timespec ts;
@@ -330,6 +348,7 @@ static void finish_recording_locked(int is_cancel)
     if (fd >= 0) { fsync(fd); close(fd); }
     wx_log("rec_stop ok file=%s size=%ld", final_path, (long)st.st_size);
     notify_wechat_path(MSG_MH_VOICE_SEND_OK, final_path);
+    notify_messages_changed();
 }
 
 static void rec_resend(const char *path)
@@ -356,6 +375,7 @@ static void rec_resend(const char *path)
         }
         notify_wechat_path(MSG_MH_VOICE_SEND_OK, dest);
         wx_log("rec_resend ok -> %s", dest);
+        notify_messages_changed();
     } else {
         notify_wechat_path(MSG_MH_VOICE_SEND_OK, path);
     }
@@ -391,6 +411,7 @@ static int make_text_message(const char *account_in, const char *text, char *out
     pthread_mutex_lock(&g_wx_lock);
     media_navi_update(path, 1, 0);
     pthread_mutex_unlock(&g_wx_lock);
+    notify_messages_changed();
     return 0;
 }
 
@@ -421,6 +442,7 @@ static int make_voice_message(const char *account_in, const char *bytes, size_t 
     pthread_mutex_lock(&g_wx_lock);
     media_navi_update(path, 1, 0);
     pthread_mutex_unlock(&g_wx_lock);
+    notify_messages_changed();
     return 0;
 }
 
@@ -477,6 +499,7 @@ static void proc_srv_msg(void *req_ptr, int *resp_result)
             pthread_mutex_lock(&g_wx_lock);
             media_navi_update(payload, 1, 0);
             pthread_mutex_unlock(&g_wx_lock);
+            notify_messages_changed();
         }
         break;
     }
@@ -650,7 +673,12 @@ static int read_small_file(const char *path, char *buf, size_t bufsz)
 static void http_send(int fd, int code, const char *ctype, const char *body, size_t len)
 {
     char hdr[512];
-    const char *reason = code == 200 ? "OK" : (code == 400 ? "Bad Request" : (code == 404 ? "Not Found" : "Error"));
+    const char *reason = "Error";
+    if (code == 200) reason = "OK";
+    else if (code == 400) reason = "Bad Request";
+    else if (code == 403) reason = "Forbidden";
+    else if (code == 404) reason = "Not Found";
+    else if (code == 503) reason = "Service Unavailable";
     int n = snprintf(hdr, sizeof(hdr),
                      "HTTP/1.1 %d %s\r\nContent-Type: %s\r\nContent-Length: %u\r\n"
                      "Cache-Control: no-store\r\nConnection: close\r\n\r\n",
@@ -705,6 +733,27 @@ static int query_param(const char *query, const char *key, char *out, size_t out
         p++;
     }
     return -1;
+}
+
+static void get_admin_pass(char *out, size_t outsz)
+{
+    out[0] = '\0';
+    int fd = open(WX_ADMIN_PASS_PATH, O_RDONLY);
+    if (fd >= 0) {
+        char buf[128];
+        ssize_t n = read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+        if (n > 0) {
+            buf[n] = '\0';
+            char *s = buf;
+            while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+            int len = (int)strlen(s);
+            while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n'))
+                s[--len] = '\0';
+            if (len > 0) snprintf(out, outsz, "%s", s);
+        }
+    }
+    if (!out[0]) snprintf(out, outsz, "1234");
 }
 
 static int resolve_msg_path(const char *dir, const char *name, char *path, size_t pathsz)
@@ -815,42 +864,71 @@ static void handle_http_client(int cfd)
             free(html);
         }
     } else if (strcmp(method, "GET") == 0 && strcmp(target, "/api/messages") == 0) {
-        wx_item_t items[256];
+        unsigned long req_since = 0;
+        int wait_flag = 0;
+        if (query) {
+            char qv[24];
+            if (query_param(query, "wait", qv, sizeof(qv)) == 0) wait_flag = atoi(qv);
+            if (query_param(query, "since", qv, sizeof(qv)) == 0) req_since = strtoul(qv, NULL, 10);
+        }
+        pthread_mutex_lock(&g_msg_mutex);
+        if (wait_flag && req_since == g_msg_ver) {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            ts.tv_sec += 20;
+            while (g_running && req_since == g_msg_ver) {
+                int wr = pthread_cond_timedwait(&g_msg_cond, &g_msg_mutex, &ts);
+                if (wr != 0) break;
+            }
+        }
+        unsigned long cur_ver = g_msg_ver;
+        pthread_mutex_unlock(&g_msg_mutex);
+
+        wx_item_t *items = (wx_item_t *)calloc(WX_MAX_MSG_ITEMS, sizeof(wx_item_t));
+        char *out = (char *)malloc(WX_MSG_OUT_BUF);
+        if (!items || !out) {
+            if (items) free(items);
+            if (out) free(out);
+            const char *e = "{\"ok\":false,\"error\":\"out of memory\"}";
+            http_send(cfd, 500, "application/json", e, strlen(e));
+            if (full_body) free(full_body);
+            return;
+        }
         int cnt = 0;
-        cnt = scan_dir_items(WX_TEXT_DIR, "text", items, 256, cnt);
-        cnt = scan_dir_items(WX_VOICE_DIR, "voice", items, 256, cnt);
-        cnt = scan_dir_items(WX_PHOTO_DIR, "photo", items, 256, cnt);
-        cnt = scan_dir_items(WX_VIDEO_DIR, "video", items, 256, cnt);
+        cnt = scan_dir_items(WX_TEXT_DIR, "text", items, WX_MAX_MSG_ITEMS, cnt);
+        cnt = scan_dir_items(WX_VOICE_DIR, "voice", items, WX_MAX_MSG_ITEMS, cnt);
+        cnt = scan_dir_items(WX_PHOTO_DIR, "photo", items, WX_MAX_MSG_ITEMS, cnt);
+        cnt = scan_dir_items(WX_VIDEO_DIR, "video", items, WX_MAX_MSG_ITEMS, cnt);
         qsort(items, (size_t)cnt, sizeof(wx_item_t), item_cmp);
-        size_t outsz = 256 * 1024;
-        char *out = (char *)malloc(outsz);
-        if (!out) { free(full_body); return; }
+        size_t outsz = WX_MSG_OUT_BUF;
         size_t pos = 0;
-        pos += (size_t)snprintf(out + pos, outsz - pos, "{\"ok\":true,\"items\":[");
+        pos += (size_t)snprintf(out + pos, outsz - pos, "{\"ok\":true,\"version\":%lu,\"items\":[", cur_ver);
         int emitted = 0;
         for (int i = 0; i < cnt; i++) {
             wx_item_t *it = &items[i];
+            if (pos >= outsz - 2048) break;
             if (strcmp(it->type, "text") == 0 && it->ext[0]) {
                 char full[384], txt[1200];
                 snprintf(full, sizeof(full), WX_TEXT_DIR "/%s", it->name);
                 int tn = read_small_file(full, txt, sizeof(txt));
                 if (tn < 0) txt[0] = '\0';
-            if (emitted++) pos += (size_t)snprintf(out + pos, outsz - pos, ",");
-            pos += (size_t)snprintf(out + pos, outsz - pos,
-                "{\"type\":\"text\",\"dir\":\"%s\",\"ts\":\"%s\",\"account\":\"%s\",\"name\":\"%s\",\"failed\":%d,\"text\":\"",
-                it->dir, it->ts, it->account, it->name, it->failed);
-            json_escape_append(out, outsz, &pos, txt);
-            pos += (size_t)snprintf(out + pos, outsz - pos, "\"}");
+                if (emitted++) pos += (size_t)snprintf(out + pos, outsz - pos, ",");
+                pos += (size_t)snprintf(out + pos, outsz - pos,
+                    "{\"type\":\"text\",\"dir\":\"%s\",\"ts\":\"%s\",\"account\":\"%s\",\"name\":\"%s\",\"failed\":%d,\"text\":\"",
+                    it->dir, it->ts, it->account, it->name, it->failed);
+                json_escape_append(out, outsz, &pos, txt);
+                pos += (size_t)snprintf(out + pos, outsz - pos, "\"}");
             } else {
-            if (emitted++) pos += (size_t)snprintf(out + pos, outsz - pos, ",");
-            pos += (size_t)snprintf(out + pos, outsz - pos,
-                "{\"type\":\"%s\",\"dir\":\"%s\",\"ts\":\"%s\",\"account\":\"%s\",\"name\":\"%s\",\"ext\":\"%s\",\"failed\":%d,\"size\":%ld}",
-                it->type, it->dir, it->ts, it->account, it->name, it->ext, it->failed, it->size);
+                if (emitted++) pos += (size_t)snprintf(out + pos, outsz - pos, ",");
+                pos += (size_t)snprintf(out + pos, outsz - pos,
+                    "{\"type\":\"%s\",\"dir\":\"%s\",\"ts\":\"%s\",\"account\":\"%s\",\"name\":\"%s\",\"ext\":\"%s\",\"failed\":%d,\"size\":%ld}",
+                    it->type, it->dir, it->ts, it->account, it->name, it->ext, it->failed, it->size);
             }
         }
         pos += (size_t)snprintf(out + pos, outsz - pos, "]}");
         http_send(cfd, 200, "application/json; charset=utf-8", out, pos);
         free(out);
+        free(items);
     } else if (strcmp(method, "GET") == 0 && strncmp(target, "/files/", 7) == 0) {
         char rel[256];
         snprintf(rel, sizeof(rel), "%s", target + 7);
@@ -958,13 +1036,32 @@ static void handle_http_client(int cfd)
             }
         }
     } else if (strcmp(method, "POST") == 0 && strcmp(target, "/api/delete") == 0) {
-        char dir[16] = "", name[200] = "";
+        char dir[16] = "", name[200] = "", account_q[64] = "";
         query_param(query, "dir", dir, sizeof(dir));
         query_param(query, "name", name, sizeof(name));
+        query_param(query, "account", account_q, sizeof(account_q));
+        char san_account[48];
+        sanitize_account(account_q, san_account, sizeof(san_account));
+        int allowed = 0;
+        {
+            const char *us = strchr(name, '_');
+            const char *dot = strrchr(name, '.');
+            if (us && dot && us < dot) {
+                char file_account[48];
+                int alen = (int)(dot - us - 1);
+                if (alen >= (int)sizeof(file_account)) alen = (int)sizeof(file_account) - 1;
+                memcpy(file_account, us + 1, (size_t)alen);
+                file_account[alen] = '\0';
+                if (alen > 0 && strcmp(file_account, san_account) == 0) allowed = 1;
+            }
+        }
         char path[512];
         if (resolve_msg_path(dir, name, path, sizeof(path)) != 0) {
             const char *e = "{\"ok\":false,\"error\":\"invalid dir/name\"}";
             http_send(cfd, 400, "application/json", e, strlen(e));
+        } else if (!allowed) {
+            const char *e = "{\"ok\":false,\"error\":\"permission denied: can only delete your own messages\"}";
+            http_send(cfd, 403, "application/json", e, strlen(e));
         } else {
             struct stat st;
             if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
@@ -978,13 +1075,23 @@ static void handle_http_client(int cfd)
                 pthread_mutex_lock(&g_wx_lock);
                 media_navi_update(path, 1, 0);
                 pthread_mutex_unlock(&g_wx_lock);
+                notify_messages_changed();
                 const char *e = "{\"ok\":true}";
                 http_send(cfd, 200, "application/json", e, strlen(e));
             }
         }
     } else if (strcmp(method, "POST") == 0 && strcmp(target, "/api/clear") == 0) {
         char dir[16] = "";
+        char admin_q[128] = "", admin_pass[128] = "";
         query_param(query, "dir", dir, sizeof(dir));
+        query_param(query, "admin", admin_q, sizeof(admin_q));
+        get_admin_pass(admin_pass, sizeof(admin_pass));
+        if (strcmp(admin_q, admin_pass) != 0) {
+            const char *e = "{\"ok\":false,\"error\":\"admin password required (default 1234, change /var/upgrade/wxbridge/admin_pass)\"}";
+            http_send(cfd, 403, "application/json", e, strlen(e));
+            if (full_body) free(full_body);
+            return;
+        }
         int removed = 0;
         if (dir[0]) {
             char dirpath[256];
@@ -1010,6 +1117,7 @@ static void handle_http_client(int cfd)
                           (dir[0] && strcmp(dir, "voice") == 0 ? WX_VOICE_DIR : WX_ROOT "/original"),
                           1, 0);
         pthread_mutex_unlock(&g_wx_lock);
+        notify_messages_changed();
         char resp[128];
         int rn = snprintf(resp, sizeof(resp), "{\"ok\":true,\"removed\":%d}", removed);
         http_send(cfd, 200, "application/json", resp, (size_t)rn);
@@ -1023,6 +1131,16 @@ static void handle_http_client(int cfd)
     }
     if (full_body) free(full_body);
     (void)target;
+}
+
+static void *http_conn_thread(void *arg)
+{
+    int cfd = (int)(intptr_t)arg;
+    prctl(PR_SET_NAME, "wx_conn");
+    handle_http_client(cfd);
+    close(cfd);
+    __sync_sub_and_fetch(&g_active_http, 1);
+    return NULL;
 }
 
 static void *http_thread(void *arg)
@@ -1043,7 +1161,7 @@ static void *http_thread(void *arg)
         close(sfd);
         return NULL;
     }
-    if (listen(sfd, 8) != 0) { close(sfd); return NULL; }
+    if (listen(sfd, 16) != 0) { close(sfd); return NULL; }
     wx_log("http listening on :%d", HTTP_PORT);
     while (g_running) {
         int cfd = accept(sfd, NULL, NULL);
@@ -1052,8 +1170,23 @@ static void *http_thread(void *arg)
             usleep(100000);
             continue;
         }
-        handle_http_client(cfd);
-        close(cfd);
+        if (__sync_add_and_fetch(&g_active_http, 1) > WX_MAX_HTTP_CONNS) {
+            __sync_sub_and_fetch(&g_active_http, 1);
+            const char *e = "{\"ok\":false,\"error\":\"too many connections\"}";
+            http_send(cfd, 503, "application/json", e, strlen(e));
+            close(cfd);
+            continue;
+        }
+        pthread_t th;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setstacksize(&attr, 128 * 1024);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&th, &attr, http_conn_thread, (void *)(intptr_t)cfd) != 0) {
+            __sync_sub_and_fetch(&g_active_http, 1);
+            close(cfd);
+        }
+        pthread_attr_destroy(&attr);
     }
     close(sfd);
     return NULL;
