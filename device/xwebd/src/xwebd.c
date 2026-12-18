@@ -2710,7 +2710,19 @@ static void worker_loop(void) {
         _exit(2);
     }
 
+    /* 非阻塞 accept：浏览器会并行建立多个预连接，若同步等待首个请求会阻塞 10s。
+     * 下面用多客户端 poll 把已 accept 的连接挂起等待可读，只对已有数据的请求同步处理。 */
+    {
+        int fl = fcntl(g_server_fd, F_GETFL, 0);
+        if (fl >= 0) fcntl(g_server_fd, F_SETFL, fl | O_NONBLOCK);
+    }
+
     XLOG_I(TAG, "xwebd正在监听端口 %d", g_port);
+
+#define XWEBD_MAX_PENDING_CLIENTS 16
+    int pending_fds[XWEBD_MAX_PENDING_CLIENTS];
+    time_t pending_since[XWEBD_MAX_PENDING_CLIENTS];
+    int pending_n = 0;
 
     while (g_running) {
         while (waitpid(-1, NULL, WNOHANG) > 0) {}
@@ -2725,22 +2737,77 @@ static void worker_loop(void) {
             }
         }
 
-        struct pollfd pfd = {g_server_fd, POLLIN, 0};
-        int pret = poll(&pfd, 1, 1000);
+        time_t now_t = time(NULL);
+        /* 清理长时间未发送请求的预连接/空闲连接 */
+        for (int i = 0; i < pending_n; ) {
+            if (now_t - pending_since[i] >= 2) {
+                close(pending_fds[i]);
+                pending_fds[i] = pending_fds[pending_n - 1];
+                pending_since[i] = pending_since[pending_n - 1];
+                pending_n--;
+            } else {
+                i++;
+            }
+        }
+
+        struct pollfd pfds[1 + XWEBD_MAX_PENDING_CLIENTS];
+        int old_pending_n = pending_n;
+        pfds[0].fd = g_server_fd; pfds[0].events = POLLIN; pfds[0].revents = 0;
+        for (int i = 0; i < old_pending_n; i++) {
+            pfds[i + 1].fd = pending_fds[i];
+            pfds[i + 1].events = POLLIN;
+            pfds[i + 1].revents = 0;
+        }
+        int pret = poll(pfds, (nfds_t)(1 + old_pending_n), 500);
         if (pret <= 0) continue;
 
-        struct sockaddr_in client_addr;
-        socklen_t addr_len = sizeof(client_addr);
-        int client_fd = accept(g_server_fd, (struct sockaddr *)&client_addr, &addr_len);
-        if (client_fd < 0) continue;
+        /* 1) 接收所有排队的新连接（非阻塞），只挂起等待首包，不在此阻塞 */
+        if (pfds[0].revents & POLLIN) {
+            for (;;) {
+                struct sockaddr_in client_addr;
+                socklen_t addr_len = sizeof(client_addr);
+                int client_fd = accept(g_server_fd, (struct sockaddr *)&client_addr, &addr_len);
+                if (client_fd < 0) break;
 
-        struct timeval tv = {XWEBD_REQUEST_TIMEOUT, 0};
-        setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
-        setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+                struct timeval tv = {XWEBD_REQUEST_TIMEOUT, 0};
+                setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+                setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 
-        int ret = handle_request(client_fd);
-        if (ret != 1) close(client_fd);
+                if (pending_n < XWEBD_MAX_PENDING_CLIENTS) {
+                    pending_fds[pending_n] = client_fd;
+                    pending_since[pending_n] = time(NULL);
+                    pending_n++;
+                } else {
+                    close(client_fd);
+                }
+            }
+        }
+
+        /* 2) 只处理本次 poll 时已经有数据的旧待处理连接；空闲预连接继续等待 */
+        int ready_fds[XWEBD_MAX_PENDING_CLIENTS];
+        int ready_n = 0;
+        for (int i = 0; i < old_pending_n; i++) {
+            short re = pfds[i + 1].revents;
+            if (re & (POLLIN | POLLHUP | POLLERR)) {
+                ready_fds[ready_n++] = pending_fds[i];
+            }
+        }
+        for (int r = 0; r < ready_n; r++) {
+            int cfd = ready_fds[r];
+            /* 从 pending 列表移除该 fd */
+            for (int i = 0; i < pending_n; i++) {
+                if (pending_fds[i] == cfd) {
+                    pending_fds[i] = pending_fds[pending_n - 1];
+                    pending_since[i] = pending_since[pending_n - 1];
+                    pending_n--;
+                    break;
+                }
+            }
+            int ret = handle_request(cfd);
+            if (ret != 1) close(cfd);
+        }
     }
+#undef XWEBD_MAX_PENDING_CLIENTS
 
     if (g_upload_pid > 0) {
         XLOG_I(TAG, "等待上传子进程结束 (pid=%d)...", g_upload_pid);
