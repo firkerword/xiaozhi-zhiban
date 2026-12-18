@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""小智·智伴无线一键热升级脚本
+
+只升级仓库中变更的组件（按 MD5 跳过相同文件），无需重启设备：
+  xclock（二进制 + web 页面/预览图）
+  sair（上传 sair_new 后热更新，PID 不变）
+  xwebd（最后替换并自动重启，插件自动拉起）
+以及可选的小型资源（wakecfg、电量提示音、时长限制提示音）。
+
+用法：
+  python upgrade.py --host 192.168.1.143
+  python upgrade.py 192.168.1.143
+  python upgrade.py --host 192.168.1.143 --dry-run   # 只检查会更新哪些文件
+  python upgrade.py --host 192.168.1.143 --force     # 忽略 MD5 强制重传
+
+首次安装（设备还没有 xwebd）请仍使用 install.py；本脚本用于已安装设备的日常升级。
+"""
+
+import argparse
+import hashlib
+import json
+import shlex
+import sys
+import time
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from install import NetworkTransport, md5_file, ROOT, UPGRADE
+
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+
+def log(msg):
+    print("[upgrade] " + msg, flush=True)
+
+
+def http_json(host, port, method, path, obj=None, timeout=8):
+    data = None
+    headers = {}
+    if obj is not None:
+        data = json.dumps(obj).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+        headers["Content-Length"] = str(len(data))
+    req = urllib.request.Request(
+        "http://%s:%d%s" % (host, port, path),
+        data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            raw = r.read().decode("utf-8", "replace")
+            return json.loads(raw) if raw else {}
+    except urllib.error.HTTPError as e:
+        try:
+            body = e.read().decode("utf-8", "replace")
+            return json.loads(body)
+        except Exception:
+            return {"ok": False, "error": "HTTP %d" % e.code}
+
+
+def http_upload(host, port, local_path, remote_rel):
+    data = Path(local_path).read_bytes()
+    req = urllib.request.Request(
+        "http://%s:%d/api/upload" % (host, port),
+        data=data, method="POST",
+        headers={
+            "Content-Type": "application/octet-stream",
+            "X-Filename": remote_rel,
+            "Content-Length": str(len(data)),
+        })
+    try:
+        with urllib.request.urlopen(req, timeout=90) as r:
+            if r.status not in (200, 201):
+                raise RuntimeError("HTTP %d" % r.status)
+    except urllib.error.HTTPError as e:
+        raise RuntimeError("上传失败 %s: HTTP %d %s" % (
+            Path(local_path).name, e.code, e.read()[:200]))
+    except Exception as e:
+        raise RuntimeError("上传失败 %s: %s" % (Path(local_path).name, e))
+
+
+def wait_until(fn, timeout, interval=0.5):
+    end = time.time() + timeout
+    last = None
+    while time.time() < end:
+        try:
+            last = fn()
+            if last:
+                return True, last
+        except Exception as e:
+            last = str(e)
+        time.sleep(interval)
+    return False, last
+
+
+def assistant_state(host, port):
+    d = http_json(host, port, "GET", "/api/assistant/status")
+    return d
+
+
+def main():
+    ap = argparse.ArgumentParser(description="小智·智伴无线一键热升级（无需重启）")
+    ap.add_argument("host_pos", nargs="?", help="设备 IP")
+    ap.add_argument("--host", dest="host_opt", help="设备 IP")
+    ap.add_argument("--telnet-port", type=int, default=23)
+    ap.add_argument("--http-port", type=int, default=8080)
+    ap.add_argument("--clock-port", type=int, default=8090)
+    ap.add_argument("--dry-run", action="store_true", help="只检查/对比 MD5，不修改设备")
+    ap.add_argument("--force", action="store_true", help="忽略 MD5，强制重传所有组件")
+    args = ap.parse_args()
+
+    host = (args.host_opt or args.host_pos or "").strip()
+    if not host:
+        import os
+        host = os.environ.get("XIAOZHI_HOST", "").strip()
+    if not host and sys.stdin.isatty():
+        try:
+            host = input("请输入设备 IP（直接回车退出）: ").strip()
+        except EOFError:
+            host = ""
+    if not host:
+        log("缺少设备地址，请使用：python upgrade.py --host <设备IP>")
+        return 2
+
+    # 检查本地仓库文件
+    p_xwebd = ROOT / "device" / "xwebd" / "prebuilt" / "xwebd"
+    p_sair = ROOT / "device" / "assistant" / "prebuilt" / "sair"
+    p_xclock = ROOT / "device" / "xclock" / "prebuilt" / "xclock"
+    p_xclock_web = ROOT / "device" / "xclock" / "web" / "index.html"
+    for p in (p_xwebd, p_sair, p_xclock, p_xclock_web):
+        if not p.exists():
+            log("安装包不完整，缺少: %s" % p.relative_to(ROOT))
+            return 2
+    try:
+        sair_ver = (ROOT / "device" / "assistant" / ".version").read_text(encoding="utf-8").strip()
+    except Exception:
+        sair_ver = ""
+
+    log("连接设备 %s ..." % host)
+    try:
+        tr = NetworkTransport(host, args.telnet_port, args.http_port)
+    except Exception as e:
+        log("连接失败: %s" % e)
+        return 1
+
+    restore_sleep = None
+    changed_any = False
+    try:
+        # 1) 检查休眠模式：休眠时 sair/launcher 被暂停，先临时退出休眠
+        try:
+            xst = http_json(host, args.clock_port, "GET", "/api/status", timeout=5)
+        except Exception:
+            xst = {}
+        if xst.get("ok") and xst.get("low_power") == 1:
+            log("设备当前处于休眠模式，临时关闭休眠以执行热升级")
+            if not args.dry_run:
+                http_json(host, args.clock_port, "POST", "/api/config", {"sleep_mode": 0})
+                ok, _ = wait_until(
+                    lambda: http_json(host, args.clock_port, "GET", "/api/status", timeout=4).get("low_power") == 0,
+                    6, 0.5)
+                if not ok:
+                    log("无法退出休眠模式，请手动点击屏幕或按唤醒键后重试")
+                    return 1
+            restore_sleep = 1
+
+        # 2) 等待 sair Idle
+        a = assistant_state(host, args.http_port)
+        if a.get("state") != "Idle":
+            log("sair 当前状态=%s，发送中止命令并等待 Idle ..." % a.get("state"))
+            if not args.dry_run:
+                http_json(host, args.http_port, "POST", "/api/assistant/abort", {}, timeout=5)
+                wait_until(lambda: assistant_state(host, args.http_port).get("state") == "Idle", 10, 0.5)
+                a = assistant_state(host, args.http_port)
+            if a.get("state") != "Idle" and not args.dry_run:
+                log("sair 未能回到 Idle（当前=%s），升级中止" % a.get("state"))
+                return 1
+
+        # 3) 检查可用空间（最大单文件为 xclock ~1.5MB，上传时 xwebd 会在 /var/upgrade 建临时文件）
+        rc, out = tr.run("df -k /var/upgrade | tail -n 1")
+        avail_kb = 0
+        try:
+            avail_kb = int(out.strip().split()[-3])
+        except Exception:
+            pass
+        log("设备 /var/upgrade 可用空间约 %d KB" % avail_kb)
+        if avail_kb and avail_kb < 1600 and not args.dry_run:
+            log("可用空间不足 1600KB，请先清理 /var/upgrade/sair_backup 或旧文件")
+            return 1
+
+        def upload_if_changed(local_path, remote, mode=755, label=None):
+            nonlocal changed_any
+            local_path = Path(local_path)
+            if not local_path.exists():
+                return False
+            name = label or str(local_path.relative_to(ROOT))
+            lmd5 = md5_file(local_path)
+            rmd5 = tr.md5(remote)
+            if not args.force and rmd5 == lmd5:
+                log("跳过未变化: %s" % name)
+                return False
+            if args.dry_run:
+                log("将更新: %s -> %s" % (name, remote))
+                changed_any = True
+                return True
+            parent = remote.rsplit("/", 1)[0]
+            tr.run("mkdir -p %s" % shlex.quote(parent))
+            remote_rel = remote[len(UPGRADE) + 1:]
+            http_upload(host, args.http_port, local_path, remote_rel)
+            tr.run("chmod %s %s" % (mode, shlex.quote(remote)))
+            got = tr.md5(remote)
+            if got != lmd5:
+                raise RuntimeError("上传校验失败 %s: %s != %s" % (remote, got, lmd5))
+            log("已更新: %s" % name)
+            changed_any = True
+            return True
+
+        # ---------------- 4) xclock 网页与预览图 ----------------
+        upload_if_changed(p_xclock_web, UPGRADE + "/clock/web/index.html", 644)
+        pv_dir = ROOT / "device" / "xclock" / "web" / "previews"
+        if pv_dir.is_dir():
+            for p in sorted(pv_dir.glob("*.png")):
+                upload_if_changed(p, UPGRADE + "/clock/previews/" + p.name, 644)
+
+        # ---------------- 5) xclock 二进制 ----------------
+        xclock_remote = UPGRADE + "/clock/xclock"
+        need_xclock = args.force or (tr.md5(xclock_remote) != md5_file(p_xclock))
+        if not need_xclock:
+            log("跳过未变化: device/xclock/prebuilt/xclock")
+        elif args.dry_run:
+            log("将更新: device/xclock/prebuilt/xclock -> %s 并重启 xclock" % xclock_remote)
+            changed_any = True
+        else:
+            log("更新 xclock（上传 -> 替换 -> supervisor 自动重启）...")
+            tr.run("mkdir -p /var/upgrade/clock")
+            http_upload(host, args.http_port, p_xclock, "clock/xclock_new")
+            tr.run("chmod 755 /var/upgrade/clock/xclock_new")
+            lmd5 = md5_file(p_xclock)
+            if tr.md5("/var/upgrade/clock/xclock_new") != lmd5:
+                raise RuntimeError("xclock_new 上传校验失败")
+            rc, pidout = tr.run("pidof xclock")
+            old_pid = pidout.strip().splitlines()[-1].strip() if pidout.strip() else ""
+            tr.run("mv -f /var/upgrade/clock/xclock_new /var/upgrade/clock/xclock && "
+                   "chmod 755 /var/upgrade/clock/xclock && kill -TERM $(pidof xclock) 2>/dev/null; true")
+            time.sleep(2.5)
+            ok, _ = wait_until(
+                lambda: http_json(host, args.clock_port, "GET", "/api/status", timeout=3).get("ok") is True,
+                10, 0.5)
+            if not ok:
+                raise RuntimeError("xclock 重启后未能访问 :%d/api/status，请检查 clock.log" % args.clock_port)
+            log("xclock 已升级并重启")
+            changed_any = True
+
+        # ---------------- 6) sair 热更新 ----------------
+        sair_remote = UPGRADE + "/sair"
+        need_sair = args.force or (tr.md5(sair_remote) != md5_file(p_sair))
+        if not need_sair:
+            log("跳过未变化: device/assistant/prebuilt/sair" + ((" (v%s)" % sair_ver) if sair_ver else ""))
+        elif args.dry_run:
+            log("将更新: device/assistant/prebuilt/sair v%s（热更新，不换 PID）" % sair_ver)
+            changed_any = True
+        else:
+            log("更新 sair%s（上传 sair_new -> 热更新）..." % ((" v" + sair_ver) if sair_ver else ""))
+            http_upload(host, args.http_port, p_sair, "sair_new")
+            tr.run("chmod 755 /var/upgrade/sair_new")
+            lmd5 = md5_file(p_sair)
+            if tr.md5("/var/upgrade/sair_new") != lmd5:
+                raise RuntimeError("sair_new 上传校验失败")
+            r = http_json(host, args.http_port, "POST", "/api/assistant/upgrade", {}, timeout=15)
+            if not r.get("ok"):
+                raise RuntimeError("触发 sair 热更新失败: %s" % (r.get("error") or r))
+
+            def sair_ok():
+                s = assistant_state(host, args.http_port)
+                if not s.get("running"):
+                    return False
+                if sair_ver and s.get("version") != sair_ver:
+                    return False
+                if s.get("state") != "Idle":
+                    return False
+                return tr.md5("/var/upgrade/sair") == lmd5
+
+            ok, last = wait_until(sair_ok, 30, 0.6)
+            if not ok:
+                raise RuntimeError("sair 热更新未确认（保留 /var/upgrade/sair_backup 以便回滚）")
+            tr.run("rm -f /var/upgrade/sair_backup")
+            log("sair 已升级: %s" % (sair_ver or "ok"))
+            changed_any = True
+
+        # ---------------- 7) xwebd 最后升级并重启 ----------------
+        xwebd_remote = UPGRADE + "/xwebd"
+        need_xwebd = args.force or (tr.md5(xwebd_remote) != md5_file(p_xwebd))
+        if not need_xwebd:
+            log("跳过未变化: device/xwebd/prebuilt/xwebd")
+        elif args.dry_run:
+            log("将更新: device/xwebd/prebuilt/xwebd -> %s 并重启 xwebd" % xwebd_remote)
+            changed_any = True
+        else:
+            log("更新 xwebd（上传 -> 备份 -> 替换 -> 重启）...")
+            http_upload(host, args.http_port, p_xwebd, "xwebd_new")
+            tr.run("chmod 755 /var/upgrade/xwebd_new")
+            lmd5 = md5_file(p_xwebd)
+            if tr.md5("/var/upgrade/xwebd_new") != lmd5:
+                raise RuntimeError("xwebd_new 上传校验失败")
+            tr.run("cp -f /var/upgrade/xwebd /var/upgrade/xwebd.bak 2>/dev/null || true")
+            tr.run("mv -f /var/upgrade/xwebd_new /var/upgrade/xwebd && chmod 755 /var/upgrade/xwebd")
+            tr.run("kill $(pidof xwebd) 2>/dev/null; true")
+            time.sleep(1.5)
+            tr.run("cd /var/upgrade && ./xwebd -d")
+            ok, _ = wait_until(
+                lambda: urllib.request.urlopen(
+                    "http://%s:%d/api/assistant/status" % (host, args.http_port), timeout=3).status == 200,
+                15, 0.5)
+            if not ok:
+                log("xwebd 启动未确认，尝试恢复 xwebd.bak ...")
+                tr.run("kill $(pidof xwebd) 2>/dev/null; true")
+                time.sleep(1)
+                tr.run("cd /var/upgrade && mv -f xwebd.bak xwebd && chmod 755 xwebd")
+                tr.run("cd /var/upgrade && ./xwebd -d")
+                raise RuntimeError("xwebd 重启失败，已尝试回滚，请检查 /var/upgrade/xwebd.log")
+            tr.run("rm -f /var/upgrade/xwebd.bak")
+            log("xwebd 已升级并重启（插件自动拉起，eyes 最慢约 30 秒上线）")
+            changed_any = True
+
+        # ---------------- 8) 小型辅助资源（按 MD5 跳过） ----------------
+        extras = [
+            (ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg", UPGRADE + "/wakecfg", 755),
+            (ROOT / "device" / "battery_reminder" / "prebuilt" / "batt_prompt", UPGRADE + "/batt_prompt", 755),
+            (ROOT / "device" / "battery_reminder" / "battery_low.wav", UPGRADE + "/battery_low.wav", 644),
+            (ROOT / "device" / "battery_reminder" / "battery_full.wav", UPGRADE + "/battery_full.wav", 644),
+            (ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3",
+             UPGRADE + "/use_limit_exhausted.mp3", 644),
+        ]
+        for local_p, remote_p, mode in extras:
+            upload_if_changed(local_p, remote_p, mode)
+
+        # 9) 恢复休眠模式开关
+        if restore_sleep and not args.dry_run:
+            r = http_json(host, args.clock_port, "POST", "/api/config", {"sleep_mode": restore_sleep})
+            if r.get("ok"):
+                log("已恢复休眠模式开关")
+            else:
+                log("恢复休眠模式开关失败: %s" % (r.get("error") or r))
+
+        if args.dry_run:
+            log("dry-run 完成，未修改设备%s" % ("（有可更新项）" if changed_any else "（全部已是最新）"))
+        else:
+            log("升级完成%s。设备页面：http://%s:%d/  时钟：http://%s:%d/" % (
+                "" if changed_any else "（无变化）", host, args.http_port, host, args.clock_port))
+        return 0
+    except Exception as e:
+        log("升级失败: %s" % e)
+        if restore_sleep:
+            try:
+                http_json(host, args.clock_port, "POST", "/api/config", {"sleep_mode": restore_sleep})
+                log("已恢复休眠模式开关")
+            except Exception:
+                pass
+        return 1
+    finally:
+        tr.close()
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\n已取消。")
+        sys.exit(130)

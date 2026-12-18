@@ -36,14 +36,20 @@ Linux/macOS：python3 install.py
 
 ## 升级固件
 
-详细步骤、接口命令、回滚与发布清单见 [`docs/UPGRADE.md`](docs/UPGRADE.md)。速览：
+详细步骤、接口命令、回滚与发布清单见 [`docs/UPGRADE.md`](docs/UPGRADE.md)。日常升级推荐一条命令完成（无需重启）：
 
-- **HA 控制台**：加载项商店更新 → 重启加载项 → 浏览器强刷。
-- **sair**：上传为 `/var/upgrade/sair_new` → `POST /api/assistant/upgrade` 热更新（PID 不变）→ 确认 `/api/assistant/status` 版本 → 删除 `sair_backup`。
-- **xclock**：上传 `/var/upgrade/clock/xclock_new` → 替换二进制 → `kill -TERM $(pidof xclock)` 由 supervisor 自动重启；网页 `web/index.html` 需单独上传。
-- **xwebd**：上传 `xwebd_new` → 替换 → 停止旧进程后 `cd /var/upgrade && ./xwebd -d`；修改网页需重新生成 `xwebd_web.h` 并重编。
+```text
+python upgrade.py --host <设备IP>
+# 或双击 upgrade.bat；先检查差异可加 --dry-run
+```
+
+脚本会自动处理：退出休眠 → 等待 sair Idle → 按 MD5 只上传变更 → 重启 xclock → sair 热更新（PID 不变）→ 最后替换并重启 xwebd → 校验并清理备份 → 恢复休眠开关。首次安装或重装启动项/菜单插件仍使用 `install.py`。
+
+其他速览：
+
+- **HA 控制台**：加载项商店更新 → 重启加载项 → 浏览器强刷（Dockerfile 更新会自动重建）。
 - **插件/表情包**：直接在控制台「插件」页从插件仓库安装/更新。
-- 休眠模式下 `sair` 被暂停，升级前请先点屏或按唤醒键退出休眠；上传前检查 `df -k /var/upgrade`，保留 `sair_backup` 直到验证成功。
+- 手动单组件升级命令见 `docs/UPGRADE.md`；休眠模式下 `sair` 被暂停，手动升级前请先点屏或按唤醒键退出休眠；上传前检查 `df -k /var/upgrade`，保留 `sair_backup` 直到验证成功。
 
 ## 访问地址
 
@@ -106,7 +112,9 @@ device/wxbridge/        本地微聊后端
 device/menu_plugin/     launcher 菜单插件
 device/bootlog/         看门狗 / 内存监控 / 事件日志
 plugins/                插件仓库（index.json 与各插件资源）
-install.py              一键安装/更新脚本
+install.py              首次安装/完整安装脚本
+upgrade.py              日常无线一键热升级脚本（无需重启）
+upgrade.bat             Windows 双击运行 upgrade.py
 ```
 
 更多细节见各模块 README：`device/xclock/README.md`、`device/xwebd/`、`plugins/README.md`。

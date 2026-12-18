@@ -4,6 +4,30 @@
 
 适用设备：智伴 1X（GS705B，`192.168.1.143` 示例地址）。所有组件只部署到 `/var/upgrade`，不修改只读原厂系统分区。
 
+## 一键热升级（推荐，日常升级用这个）
+
+更新仓库代码/预编译产物后，在仓库根目录执行一条命令即可，**无需重启设备**：
+
+```text
+python upgrade.py --host <设备IP>
+# 或 Windows 双击 upgrade.bat，按提示输入设备 IP
+# 只检查将更新哪些文件：python upgrade.py --host <设备IP> --dry-run
+# 强制重传全部组件：    python upgrade.py --host <设备IP> --force
+```
+
+脚本自动完成：
+
+1. 连接设备（Telnet + xwebd）；若设备处于休眠模式，自动临时关闭休眠，升级结束后恢复开关。
+2. 若 `sair` 正在对话，自动中止并等待回到 `Idle`。
+3. 检查 `/var/upgrade` 可用空间。
+4. 按 MD5 只上传有变化的组件：xclock 网页/预览图、xclock 二进制、sair、xwebd、wakecfg、电量提示音等。
+5. 依次执行：重启 xclock（supervisor 自动拉起）→ `sair` 热更新（PID 不变，校验版本和 MD5 后删除 `sair_backup`）→ 最后备份并替换 xwebd、自动重启（失败自动回滚 `xwebd.bak`）。
+6. 输出升级结果；没有变化的文件会跳过，不会重复覆盖。
+
+升级完成后验证即可：设备 `:8080`、时钟 `:8090`、`/api/assistant/status` 版本正确、插件页正常（xwebd 重启后 eyes 最慢约 30 秒重新上线）。
+
+> 只有首次安装（设备还没有 xwebd）或需要重装启动项/菜单插件/wxbridge 时才需要使用 `install.py`。下面的手动步骤保留用于排查或单组件升级。
+
 ## 一、升级方式总览
 
 | 组件 | 路径 | 升级方式 |
