@@ -292,21 +292,34 @@ int use_limit_is_locked(void)
 
 /* ---- 使用时段限制(作息锁, 与达限锁独立, 延迟不豁免) ---- */
 
-static int span_hit(const char *span, int hhmm)
+/* 解析 "HHMM-HHMM"(严格校验小时/分钟范围, 归一为 hhmm 整数); 返回0成功 */
+static int span_bounds(const char *span, int *out_a, int *out_b)
 {
-    /* "HHMM-HHMM" 判定 hhmm 是否在窗口内; 支持跨午夜(如 2100-0700) */
-    if (!span[0])
-        return 0;
+    if (!span || !span[0])
+        return -1;
     const char *dash = strchr(span, '-');
-    if (!dash)
-        return 0;
-    int a = atoi(span);
-    int b = atoi(dash + 1);
+    if (!dash || dash != span + 4 || strlen(dash + 1) != 4)
+        return -1;
+    for (int i = 0; i < 4; i++)
+    {
+        if (span[i] < '0' || span[i] > '9')
+            return -1;
+        if (dash[1 + i] < '0' || dash[1 + i] > '9')
+            return -1;
+    }
+    int ah = (span[0] - '0') * 10 + (span[1] - '0');
+    int am = (span[2] - '0') * 10 + (span[3] - '0');
+    int bh = (dash[1] - '0') * 10 + (dash[2] - '0');
+    int bm = (dash[3] - '0') * 10 + (dash[4] - '0');
+    if (ah > 23 || am > 59 || bh > 23 || bm > 59)
+        return -1;
+    int a = ah * 100 + am;
+    int b = bh * 100 + bm;
     if (a == b)
-        return 0;
-    if (a < b)
-        return hhmm >= a && hhmm < b;
-    return hhmm >= a || hhmm < b; /* 跨午夜 */
+        return -1;
+    *out_a = a;
+    *out_b = b;
+    return 0;
 }
 
 int use_limit_out_of_span(void)
@@ -318,20 +331,35 @@ int use_limit_out_of_span(void)
     localtime_r(&t, &tmv);
     if (tmv.tm_year + 1900 < 2020)
         return 0; /* RTC 未对时(默认2018), 时段判定不可靠, 不误锁 */
-    if (!(g_ul.sched_days & (1 << tmv.tm_wday)))
-        return 1; /* 今天不在允许星期 */
+    int today_allowed = (g_ul.sched_days & (1 << tmv.tm_wday)) != 0;
+    int prev_wday = (tmv.tm_wday + 6) % 7;
+    int prev_allowed = (g_ul.sched_days & (1 << prev_wday)) != 0;
     int hhmm = tmv.tm_hour * 100 + tmv.tm_min;
     int any = 0;
     for (int i = 0; i < UL_MAX_SPANS; i++)
     {
         if (!g_ul.sched_spans[i][0])
             continue;
+        int a = 0, b = 0;
+        if (span_bounds(g_ul.sched_spans[i], &a, &b) != 0)
+            continue; /* 忽略无效时段, 防止脏配置导致全天误锁 */
         any = 1;
-        if (span_hit(g_ul.sched_spans[i], hhmm))
-            return 0;
+        if (a < b)
+        {
+            if (today_allowed && hhmm >= a && hhmm < b)
+                return 0;
+        }
+        else
+        {
+            /* 跨午夜: 当天晚间段看今天是否允许, 次日凌晨段看前一天是否允许 */
+            if (today_allowed && hhmm >= a)
+                return 0;
+            if (prev_allowed && hhmm < b)
+                return 0;
+        }
     }
     if (!any)
-        return 0; /* 未设时段=全天允许 */
+        return today_allowed ? 0 : 1; /* 未设时段=允许星期全天可用 */
     return 1;
 }
 
@@ -418,11 +446,17 @@ static void ul_parse_spans(const char *csv)
     int n = 0;
     while (tok && n < UL_MAX_SPANS)
     {
-        while (*tok == ' ')
+        while (*tok == ' ' || *tok == '\t')
             tok++;
-        if (tok[0])
-            snprintf(g_ul.sched_spans[n], sizeof(g_ul.sched_spans[n]), "%s", tok);
-        n++;
+        int len = (int)strlen(tok);
+        while (len > 0 && (tok[len - 1] == ' ' || tok[len - 1] == '\t'))
+            tok[--len] = '\0';
+        int a = 0, b = 0;
+        if (len > 0 && span_bounds(tok, &a, &b) == 0)
+        {
+            snprintf(g_ul.sched_spans[n], sizeof(g_ul.sched_spans[n]), "%04d-%04d", a, b);
+            n++;
+        }
         tok = strtok_r(NULL, ",", &save);
     }
 }
