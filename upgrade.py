@@ -29,7 +29,7 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from install import NetworkTransport, md5_file, ROOT, UPGRADE, auto_open_control_page
+from install import NetworkTransport, md5_file, ROOT, UPGRADE, auto_open_control_page, ASR_PATCH_SCRIPT
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -390,6 +390,24 @@ def main():
                         else:
                             log("wxbridge 已升级并重启")
                         changed_any = True
+
+        # ---------------- 8a2) DUI libsair_asr 兼容补丁 + saveprofile 开机复制 ----------------
+        if args.dry_run:
+            log("将应用 DUI libsair_asr.so 兼容补丁并检查 test.sh profile 复制")
+        else:
+            tmp_asr = ROOT / ".upgrade_asr_patch.sh"
+            try:
+                tmp_asr.write_text(ASR_PATCH_SCRIPT, encoding="utf-8", newline="\n")
+                http_upload(host, args.http_port, tmp_asr, ".upgrade_asr_patch.sh")
+                tr.run("chmod 755 /var/upgrade/.upgrade_asr_patch.sh")
+                rc, out = tr.run("sh /var/upgrade/.upgrade_asr_patch.sh; rm -f /var/upgrade/.upgrade_asr_patch.sh")
+                tail = out.strip().splitlines()[-1] if out.strip() else ("rc=%d" % rc)
+                log("DUI 兼容补丁: %s" % tail)
+            finally:
+                try:
+                    tmp_asr.unlink()
+                except OSError:
+                    pass
 
         # ---------------- 8b2) 内置插件二进制：只更新设备上已安装的插件 ----------------
         # 用户主动卸载的插件不自动装回，需要时可在控制台「插件」页或重新运行 install.py 安装。

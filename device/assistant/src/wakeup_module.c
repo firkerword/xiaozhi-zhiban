@@ -339,7 +339,9 @@ int wakeup_init(wakeup_module_t *mod, audio_dispatcher_t *disp,
     }
 
     /* 加载ASR引擎核心动态库（致命错误） */
-    mod->asr_lib = dlopen("libsair_asr.so", RTLD_NOW | RTLD_GLOBAL);
+    mod->asr_lib = dlopen("/var/upgrade/libsair_asr.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!mod->asr_lib)
+        mod->asr_lib = dlopen("libsair_asr.so", RTLD_NOW | RTLD_GLOBAL);
     if (!mod->asr_lib)
     {
         PLOG_E("WAKEUP", "dlopen libsair_asr.so失败: %s", dlerror());

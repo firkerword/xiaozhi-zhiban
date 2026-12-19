@@ -358,7 +358,7 @@ fi
 if [ -x /usr/bin/usb.sh ] && ! grep -qF '/usr/bin/usb.sh ADD_FUNCTIONS' "$TSH" 2>/dev/null; then
   printf '\n# 保持 USB ADB 调试可用\n/usr/bin/usb.sh ADD_FUNCTIONS adb\n' >> "$TSH"
 fi
-if [ -f /var/upgrade/saveprofile.txt ] && ! grep -qF 'saveprofile.txt /tmp/saveprofile.txt' "$TSH" 2>/dev/null; then
+if ! grep -qF 'saveprofile.txt /tmp/saveprofile.txt' "$TSH" 2>/dev/null; then
   printf '\n# DUI 授权 profile 复制\n[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt\n' >> "$TSH"
 fi
 if ! grep -qF '/var/upgrade/xwebd' "$TSH" 2>/dev/null; then
@@ -389,6 +389,34 @@ for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upg
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
 echo "test_sh_ok"
+'''
+
+
+# DUI ASR 兼容补丁：旧固件原厂 /usr/lib/libsair_asr.so 的授权检查会失败，
+# 现场复制并按 4 字节 NOP 补丁生成 /var/upgrade/libsair_asr.so（不随仓库分发厂商库）。
+ASR_PATCH_SCRIPT = r'''#!/bin/sh
+STOCK=/usr/lib/libsair_asr.so
+DST=/var/upgrade/libsair_asr.so
+TSH=/var/upgrade/test.sh
+if [ -f "$STOCK" ]; then
+  H=$(dd if="$STOCK" bs=1 skip=8816 count=4 2>/dev/null | md5sum | awk '{print $1}')
+  if [ "$H" = "8eb8bd958345bd33bb8b4b0d5a5a9d8d" ]; then
+    cp -f "$STOCK" "$DST" || { echo "asr_copy_failed"; exit 1; }
+    chmod 755 "$DST"
+    printf '\000\000\240\341' | dd of="$DST" bs=1 seek=8816 conv=notrunc 2>/dev/null || { echo "asr_patch_failed"; exit 1; }
+    echo "asr_patched:$(md5sum "$DST" | awk '{print $1}')"
+  else
+    echo "asr_lib_pattern_mismatch:$H"
+  fi
+else
+  echo "asr_stock_lib_missing"
+fi
+if [ -f "$TSH" ] && ! grep -qF 'saveprofile.txt /tmp/saveprofile.txt' "$TSH" 2>/dev/null; then
+  printf '\n# DUI auth profile copy\n[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt\n' >> "$TSH"
+  chmod 755 "$TSH" 2>/dev/null || true
+fi
+[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt 2>/dev/null || true
+exit 0
 '''
 
 
@@ -708,6 +736,23 @@ def main():
     # 2. sair + resource
     upload_file(transport, ROOT / "device" / "assistant" / "prebuilt" / "sair",
                 UPGRADE + "/sair", 755, args.dry_run)
+    # 2a. DUI libsair_asr compatibility patch (old firmware auth check workaround)
+    tmp_asr = ROOT / ".install_asr_patch.sh"
+    try:
+        tmp_asr.write_text(ASR_PATCH_SCRIPT, encoding="utf-8", newline="\n")
+        if args.dry_run:
+            log("将应用 DUI libsair_asr.so 兼容补丁 -> /var/upgrade/libsair_asr.so")
+        else:
+            transport.upload(tmp_asr, UPGRADE + "/.install_asr_patch.sh", 755)
+            rc, out = transport.run("sh /var/upgrade/.install_asr_patch.sh")
+            transport.run("rm -f /var/upgrade/.install_asr_patch.sh")
+            tail = out.strip().splitlines()[-1] if out.strip() else ("rc=%d" % rc)
+            log("DUI 兼容补丁: %s" % tail)
+    finally:
+        try:
+            tmp_asr.unlink()
+        except OSError:
+            pass
     mp3 = ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3"
     if mp3.exists():
         upload_file(transport, mp3, UPGRADE + "/use_limit_exhausted.mp3", 644, args.dry_run)
