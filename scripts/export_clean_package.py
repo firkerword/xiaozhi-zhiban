@@ -132,7 +132,7 @@ def main():
         len(files), len(docs), " +saveprofile" if profile is not None else ""))
     print("大小: %.2f MB" % (out.stat().st_size / 1024.0 / 1024.0))
     if profile is not None:
-        print("已附带 saveprofile.txt（DUI 授权文件）：请勿上传到公开群/公开仓库，仅私下分享。")
+        print("已附带 saveprofile.txt（旧固件离线 DUI 授权兼容文件，随分享包一起提供即可）。")
     else:
         print("未附带 saveprofile.txt（旧固件首次安装若 asr_engine_init 失败，需要另行提供）。")
 
