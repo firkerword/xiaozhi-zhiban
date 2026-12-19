@@ -659,20 +659,67 @@ static int handle_get_updates_local(int fd, const char *body, const char *query)
             "%s{\"id\":\"%s\",\"installed\":%s,\"version\":\"%s\"}",
             i ? "," : "", plist[i].id, inst ? "true" : "false", ver);
     }
+    /* 动态扫描以后新增插件的元数据文件 plugins/<id>.json（排除 xclock 和已知核心插件） */
+    {
+        DIR *d = opendir(XWEBD_BASE_DIR "/plugins");
+        if (d) {
+            struct dirent *de;
+            int extra = 0;
+            while ((de = readdir(d)) != NULL && extra < 32) {
+                const char *nm = de->d_name;
+                size_t nl = strlen(nm);
+                if (nl < 6 || strcmp(nm + nl - 5, ".json") != 0) continue;
+                char id[48];
+                size_t idl = nl - 5;
+                if (idl >= sizeof(id)) continue;
+                memcpy(id, nm, idl);
+                id[idl] = '\0';
+                if (strcmp(id, "xclock") == 0) continue;
+                int known = 0;
+                for (int i = 0; i < (int)(sizeof(plist) / sizeof(plist[0])); i++) {
+                    if (strcmp(plist[i].id, id) == 0) { known = 1; break; }
+                }
+                if (known) continue;
+                char path[PATH_MAX];
+                snprintf(path, sizeof(path), XWEBD_BASE_DIR "/plugins/%s", nm);
+                char meta[4096];
+                if (read_file_string(path, meta, sizeof(meta)) <= 0) continue;
+                char ver[48] = "", pname[48] = "";
+                parse_json_str(meta, "version", ver, sizeof(ver));
+                parse_json_str(meta, "plugin_name", pname, sizeof(pname));
+                int inst = 0;
+                if (strncmp(id, "eyes-", 5) == 0) {
+                    char lp[PATH_MAX];
+                    snprintf(lp, sizeof(lp), XWEBD_BASE_DIR "/eyes/%s/files.list", id + 5);
+                    inst = (access(lp, F_OK) == 0);
+                } else {
+                    char bp[PATH_MAX];
+                    snprintf(bp, sizeof(bp), XWEBD_BASE_DIR "/plugins/xwplug-%s", pname[0] ? pname : id);
+                    inst = (access(bp, F_OK) == 0);
+                }
+                APPEND_PRINTF(buf, pos, sizeof(buf),
+                    ",{\"id\":\"%s\",\"installed\":%s,\"version\":\"%s\"}",
+                    id, inst ? "true" : "false", ver);
+                extra++;
+            }
+            closedir(d);
+        }
+    }
     APPEND_PRINTF(buf, pos, sizeof(buf), "]}");
     return send_json(fd, 200, buf);
 }
 
-static const char *g_update_plugin_ids[] = {
-    "wakecfg", "eyes-karen", "eyes-oled", "battery", "demo", "files", "lights", "procs"
-};
-#define UPDATE_PLUGIN_COUNT ((int)(sizeof(g_update_plugin_ids) / sizeof(g_update_plugin_ids[0])))
+#define UPD_MAX_PLUGINS 64
+typedef struct {
+    char id[48];
+    int val;
+} upd_plugin_conf_t;
 
-static void updates_conf_load(int *auto_all, int *vals) {
+static int updates_conf_load(int *auto_all, upd_plugin_conf_t *plug, int max_plug) {
     *auto_all = 0;
-    for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++) vals[i] = 0;
+    int count = 0;
     FILE *f = fopen(XWEBD_BASE_DIR "/updates.conf", "r");
-    if (!f) return;
+    if (!f) return 0;
     char line[160];
     while (fgets(line, sizeof(line), f)) {
         char *nl = strchr(line, '\n');
@@ -683,36 +730,66 @@ static void updates_conf_load(int *auto_all, int *vals) {
         int v = (atoi(eq + 1) != 0) ? 1 : 0;
         if (strcmp(line, "auto_all") == 0) {
             *auto_all = v;
-        } else {
-            for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++) {
-                if (strcmp(line, g_update_plugin_ids[i]) == 0) { vals[i] = v; break; }
+        } else if (line[0] && strlen(line) < sizeof(plug[0].id)) {
+            int found = -1;
+            for (int i = 0; i < count; i++) {
+                if (strcmp(plug[i].id, line) == 0) { found = i; break; }
             }
+            if (found < 0 && count < max_plug) {
+                found = count++;
+                memset(&plug[found], 0, sizeof(plug[found]));
+                strncpy(plug[found].id, line, sizeof(plug[found].id) - 1);
+            }
+            if (found >= 0) plug[found].val = v;
         }
     }
     fclose(f);
+    return count;
 }
 
-static int updates_conf_save(int auto_all, const int *vals) {
+static int updates_conf_save(int auto_all, const upd_plugin_conf_t *plug, int count) {
     char tmp[] = XWEBD_BASE_DIR "/.updates.conf.tmp";
     FILE *f = fopen(tmp, "w");
     if (!f) return -1;
     fprintf(f, "auto_all=%d\n", auto_all ? 1 : 0);
-    for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++)
-        fprintf(f, "%s=%d\n", g_update_plugin_ids[i], vals[i] ? 1 : 0);
+    for (int i = 0; i < count; i++)
+        fprintf(f, "%s=%d\n", plug[i].id, plug[i].val ? 1 : 0);
     fclose(f);
     rename(tmp, XWEBD_BASE_DIR "/updates.conf");
     chmod(XWEBD_BASE_DIR "/updates.conf", 0644);
     return 0;
 }
 
-static int send_updates_config_json(int fd, int auto_all, const int *vals) {
-    char buf[1024];
+static void updates_conf_set(upd_plugin_conf_t *plug, int *count, int max_plug,
+                             const char *id, int val) {
+    if (!id || !id[0]) return;
+    for (int i = 0; i < *count; i++) {
+        if (strcmp(plug[i].id, id) == 0) { plug[i].val = val ? 1 : 0; return; }
+    }
+    if (*count < max_plug) {
+        memset(&plug[*count], 0, sizeof(plug[*count]));
+        strncpy(plug[*count].id, id, sizeof(plug[*count].id) - 1);
+        plug[*count].val = val ? 1 : 0;
+        (*count)++;
+    }
+}
+
+static int is_safe_update_plugin_id(const char *s) {
+    if (!s || !s[0]) return 0;
+    for (const char *p = s; *p; p++) {
+        if (!(isalnum((unsigned char)*p) || *p == '_' || *p == '-' || *p == '.')) return 0;
+    }
+    return 1;
+}
+
+static int send_updates_config_json(int fd, int auto_all, const upd_plugin_conf_t *plug, int count) {
+    char buf[4096];
     int pos = 0;
     APPEND_PRINTF(buf, pos, sizeof(buf), "{\"ok\":true,\"auto_all\":%s,\"plugins\":{",
                   auto_all ? "true" : "false");
-    for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++) {
+    for (int i = 0; i < count; i++) {
         APPEND_PRINTF(buf, pos, sizeof(buf), "%s\"%s\":%s",
-                      i ? "," : "", g_update_plugin_ids[i], vals[i] ? "true" : "false");
+                      i ? "," : "", plug[i].id, plug[i].val ? "true" : "false");
     }
     APPEND_PRINTF(buf, pos, sizeof(buf), "}}");
     return send_json(fd, 200, buf);
@@ -720,27 +797,45 @@ static int send_updates_config_json(int fd, int auto_all, const int *vals) {
 
 static int handle_get_updates_config(int fd, const char *body, const char *query) {
     (void)body; (void)query;
-    int auto_all = 0, vals[UPDATE_PLUGIN_COUNT];
-    updates_conf_load(&auto_all, vals);
-    return send_updates_config_json(fd, auto_all, vals);
+    int auto_all = 0;
+    upd_plugin_conf_t plug[UPD_MAX_PLUGINS];
+    int count = updates_conf_load(&auto_all, plug, UPD_MAX_PLUGINS);
+    return send_updates_config_json(fd, auto_all, plug, count);
 }
 
 static int handle_put_updates_config(int fd, const char *body, const char *query) {
     (void)query;
     if (!body || !*body) return send_error(fd, 400, "Empty request body");
-    int auto_all = 0, vals[UPDATE_PLUGIN_COUNT];
-    updates_conf_load(&auto_all, vals);
+    int auto_all = 0;
+    upd_plugin_conf_t plug[UPD_MAX_PLUGINS];
+    int count = updates_conf_load(&auto_all, plug, UPD_MAX_PLUGINS);
     int b = parse_json_bool(body, "auto_all");
     if (b >= 0) auto_all = b;
-    for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++) {
-        char key[64];
-        snprintf(key, sizeof(key), "plugin_%s", g_update_plugin_ids[i]);
-        int v = parse_json_bool(body, key);
-        if (v >= 0) vals[i] = v;
+
+    const char *p = body;
+    while ((p = strstr(p, "\"plugin_")) != NULL) {
+        p += 8;
+        char id[48] = "";
+        int n = 0;
+        while (*p && *p != '"' && n < (int)sizeof(id) - 1) {
+            if (!(isalnum((unsigned char)*p) || *p == '_' || *p == '-' || *p == '.')) { n = 0; break; }
+            id[n++] = *p++;
+        }
+        if (n > 0 && *p == '"') {
+            id[n] = '\0';
+            const char *q = p + 1;
+            while (*q == ' ' || *q == ':' || *q == '\t') q++;
+            int v = -1;
+            if (strncmp(q, "true", 4) == 0) v = 1;
+            else if (strncmp(q, "false", 5) == 0) v = 0;
+            if (v >= 0 && is_safe_update_plugin_id(id))
+                updates_conf_set(plug, &count, UPD_MAX_PLUGINS, id, v);
+        }
+        if (*p) p++;
     }
-    if (updates_conf_save(auto_all, vals) != 0)
+    if (updates_conf_save(auto_all, plug, count) != 0)
         return send_error(fd, 500, "save updates config failed");
-    return send_updates_config_json(fd, auto_all, vals);
+    return send_updates_config_json(fd, auto_all, plug, count);
 }
 
 static int handle_get_config(int fd, const char *body, const char *query) {

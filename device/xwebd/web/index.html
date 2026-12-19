@@ -220,16 +220,14 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             <option value="ghproxy">ghproxy.net</option>
             <option value="ghproxy_com">gh-proxy.com</option>
             <option value="ghfast">ghfast.top</option>
-            <option value="custom">自定义代理前缀</option>
           </select>
         </label>
-        <label class="field">自定义代理地址（URL 前缀，如 https://ghproxy.net/）
-          <input id="pluginProxyCustom" type="text" placeholder="https://ghproxy.net/" autocomplete="off">
-        </label>
       </div>
-      <div class="actions" style="margin-top:10px">
+      <div class="actions" style="margin-top:10px;align-items:center;flex-wrap:wrap">
         <button class="btn sm primary" id="btnPluginProxySave" type="button">保存代理设置</button>
         <span class="hint" id="pluginProxyState">当前：直连 GitHub</span>
+        <input id="localPluginFile" type="file" style="display:none" accept=".zip,.xwplug,.bin,application/zip,application/octet-stream">
+        <button class="btn sm" id="localPluginBtn" type="button" style="margin-left:auto">本地安装插件包</button>
       </div>
     </div>
     <div class="card" id="pluginsRepo"><div class="loading">加载插件仓库…</div></div>
@@ -293,9 +291,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     return prefix ? (prefix + url) : url;
   }
   function renderPluginProxyUI(){
-    var sel = $('pluginProxyMode'), inp = $('pluginProxyCustom'), st = $('pluginProxyState');
-    if(sel) sel.value = GITHUB_PROXY_PRESETS.hasOwnProperty(proxyCfg.mode) || proxyCfg.mode === 'custom' ? proxyCfg.mode : 'direct';
-    if(inp) inp.value = proxyCfg.custom || '';
+    var sel = $('pluginProxyMode'), st = $('pluginProxyState');
+    if(sel) sel.value = GITHUB_PROXY_PRESETS.hasOwnProperty(proxyCfg.mode) ? proxyCfg.mode : 'direct';
     if(st){
       var p = githubProxyPrefix();
       st.textContent = p ? ('当前：' + p) : '当前：直连 GitHub';
@@ -312,21 +309,13 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     renderPluginProxyUI();
   }
   async function savePluginProxyCfg(){
-    var sel = $('pluginProxyMode'), inp = $('pluginProxyCustom'), btn = $('btnPluginProxySave');
+    var sel = $('pluginProxyMode'), btn = $('btnPluginProxySave');
     var mode = sel ? sel.value : 'direct';
-    var custom = inp ? inp.value.trim() : '';
-    if(mode === 'custom' && !/^https?:\/\//i.test(custom)){
-      toast('自定义代理地址需以 http:// 或 https:// 开头');
-      return;
-    }
-    if(custom && !/^https?:\/\//i.test(custom)){
-      toast('自定义代理地址需以 http:// 或 https:// 开头');
-      return;
-    }
+    if(!GITHUB_PROXY_PRESETS.hasOwnProperty(mode)) mode = 'direct';
     btnBusy(btn, true, '保存中…');
     try{
-      await getJson('/api/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ github_proxy_mode:mode, github_proxy_custom:custom }) });
-      proxyCfg.mode = mode; proxyCfg.custom = custom;
+      await getJson('/api/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ github_proxy_mode:mode, github_proxy_custom:'' }) });
+      proxyCfg.mode = mode; proxyCfg.custom = '';
       renderPluginProxyUI();
       state.repo = null;
       clearUpdateCache();
@@ -1018,6 +1007,180 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       return '';
     }
   }
+  async function inflateZipRaw(bytes){
+    if(typeof DecompressionStream === 'undefined') throw new Error('当前浏览器不支持 zip 解压，请升级浏览器或上传 xwplug-xxx 单文件');
+    const ds = new DecompressionStream('deflate-raw');
+    const stream = new Blob([bytes]).stream().pipeThrough(ds);
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+  async function unzipPackage(buf){
+    const dv = new DataView(buf), u8 = new Uint8Array(buf);
+    let eocd = -1;
+    const min = Math.max(0, u8.length - 65557);
+    for(let i = u8.length - 22; i >= min; i--){
+      if(dv.getUint32(i, true) === 0x06054b50){ eocd = i; break; }
+    }
+    if(eocd < 0) throw new Error('不是有效的 zip 文件');
+    const total = dv.getUint16(eocd + 10, true);
+    const cdOff = dv.getUint32(eocd + 16, true);
+    const entries = {};
+    let pos = cdOff;
+    for(let i = 0; i < total; i++){
+      if(pos + 46 > u8.length || dv.getUint32(pos, true) !== 0x02014b50) throw new Error('zip 目录损坏');
+      const cdStart = pos;
+      const method = dv.getUint16(pos + 10, true);
+      const compSize = dv.getUint32(pos + 20, true);
+      const nameLen = dv.getUint16(pos + 28, true);
+      const extraLen = dv.getUint16(pos + 30, true);
+      const cmtLen = dv.getUint16(pos + 32, true);
+      const lho = dv.getUint32(pos + 42, true);
+      const nameBytes = u8.slice(pos + 46, pos + 46 + nameLen);
+      pos = cdStart + 46 + nameLen + extraLen + cmtLen;
+      let name = '';
+      try{
+        name = new TextDecoder('utf-8').decode(nameBytes);
+        if(name.indexOf('\uFFFD') >= 0){
+          try{ name = new TextDecoder('gb18030').decode(nameBytes); }catch(e){}
+        }
+      }catch(e){ name = String.fromCharCode.apply(null, nameBytes); }
+      name = name.replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, '');
+      if(!name || name.endsWith('/')) continue;
+      if(lho + 30 > u8.length || dv.getUint32(lho, true) !== 0x04034b50) throw new Error('zip 文件头损坏');
+      const lnLen = dv.getUint16(lho + 26, true), leLen = dv.getUint16(lho + 28, true);
+      const dstart = lho + 30 + lnLen + leLen;
+      if(dstart + compSize > u8.length) throw new Error('zip 数据越界');
+      const cdata = u8.slice(dstart, dstart + compSize);
+      let data;
+      if(method === 0) data = cdata;
+      else if(method === 8) data = await inflateZipRaw(cdata);
+      else throw new Error('不支持的 zip 压缩方式：' + method);
+      entries[name] = data;
+    }
+    return entries;
+  }
+  function zipFindEntry(entries, path, manifestDir){
+    const norm = function(s){ return String(s || '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/^\/+/, ''); };
+    const p = norm(path);
+    if(!p) return null;
+    if(manifestDir && entries[manifestDir + p]) return entries[manifestDir + p];
+    if(entries[p]) return entries[p];
+    const base = p.split('/').pop();
+    let found = null, count = 0;
+    Object.keys(entries).forEach(function(k){
+      if(k.split('/').pop() === base){ found = entries[k]; count++; }
+    });
+    return count === 1 ? found : null;
+  }
+  function findManifestEntry(entries){
+    let bestName = null;
+    Object.keys(entries).forEach(function(name){
+      if(name === 'manifest.json' || name.endsWith('/manifest.json')){
+        if(!bestName || name.split('/').length < bestName.split('/').length) bestName = name;
+      }
+    });
+    if(!bestName) return null;
+    try{
+      const obj = JSON.parse(new TextDecoder('utf-8').decode(entries[bestName]));
+      if(obj && (obj.id || obj.plugin_name || obj.type || obj.name)){
+        return {name: bestName, dir: bestName === 'manifest.json' ? '' : bestName.slice(0, bestName.length - 'manifest.json'.length), data: obj};
+      }
+    }catch(e){}
+    return null;
+  }
+  async function handleLocalPluginFile(file){
+    if(!file || state.busy) return;
+    const fname = file.name || '';
+    state.busy = true;
+    toast('正在读取本地插件：' + fname);
+    try{
+      if(!/\.zip$/i.test(fname)){
+        let pname = fname.replace(/\.(bin|xwplug)$/i, '');
+        if(pname.indexOf('xwplug-') === 0) pname = pname.slice(7);
+        if(!/^[A-Za-z0-9._-]+$/.test(pname)) throw new Error('单文件插件名需为 xwplug-<名称> 或上传 .zip 插件包');
+        if(!confirm('安装本地单文件插件「' + pname + '」？')) return;
+        const buf = await file.arrayBuffer();
+        if(buf.byteLength < 1000) throw new Error('插件文件过小或无效');
+        await uploadRaw('xwplug-' + pname, buf);
+        await getJson('/api/plugins/install', jsonOpts('POST', {name: pname, path: '/var/upgrade/xwplug-' + pname}));
+        await saveLocalPluginMeta(pname, {id: pname, name: pname, version: '', type: 'xwplug', plugin_name: pname, plugin_binary: 'xwplug-' + pname});
+        toast('本地插件已安装：' + pname);
+        loadPlugins();
+        return;
+      }
+      if(file.size > 20 * 1024 * 1024) throw new Error('插件包过大（最大 20MB）');
+      const entries = await unzipPackage(await file.arrayBuffer());
+      const mfInfo = findManifestEntry(entries);
+      if(!mfInfo) throw new Error('插件包缺少 manifest.json');
+      const mf = mfInfo.data, mdir = mfInfo.dir;
+      const id = String(mf.id || (mf.plugin_name || fname.replace(/\.zip$/i, ''))).replace(/[^A-Za-z0-9._-]/g, '');
+      if(!id) throw new Error('manifest.json 缺少 id');
+      const pname = String(mf.plugin_name || ((mf.styles || mf.type === 'eyes_style') ? 'eyes' : id)).replace(/[^A-Za-z0-9._-]/g, '');
+      if(!pname) throw new Error('插件包缺少 plugin_name');
+      if(!confirm('安装本地插件包「' + (mf.name || id) + '」？')) return;
+      if(mf.type === 'eyes_style' || Array.isArray(mf.styles)){
+        const binPath = mf.plugin_binary || 'xwplug-eyes';
+        const bin = zipFindEntry(entries, binPath, mdir) || zipFindEntry(entries, 'xwplug-eyes', mdir);
+        if(!bin) throw new Error('插件包缺少表情插件二进制 ' + binPath);
+        await uploadRaw('xwplug-' + pname, bin);
+        await getJson('/api/plugins/install', jsonOpts('POST', {name: pname, path: '/var/upgrade/xwplug-' + pname}));
+        const styles = Array.isArray(mf.styles) && mf.styles.length ? mf.styles : [{id: (mf.style_id || id.replace(/^eyes-/, '') || 'custom'), files: (mf.files || [])}];
+        let uploaded = 0, firstStyle = '';
+        for(let si = 0; si < styles.length; si++){
+          const st = styles[si];
+          const sid = st.id || ('style' + si);
+          if(!firstStyle) firstStyle = sid;
+          const sroot = st.root || ('eyes/' + sid);
+          const files = st.files || [];
+          for(let i = 0; i < files.length; i++){
+            const f = files[i];
+            const target = f.target || f.path;
+            const data = zipFindEntry(entries, f.path, mdir);
+            if(!data) throw new Error('插件包缺少文件：' + f.path);
+            await uploadRaw(sroot + '/' + target, data);
+            uploaded++;
+          }
+          const listText = files.map(function(f){ return f.target || f.path; }).join('\n') + '\n';
+          await uploadRaw(sroot + '/files.list', listText, 'text/plain; charset=utf-8');
+        }
+        const applyStyle = mf.style_id || (mf.styles && mf.styles[0] && mf.styles[0].id) || (id.indexOf('eyes-') === 0 ? id.slice(5) : '') || firstStyle;
+        try{ await getJson('/api/plugin/eyes/apply', jsonOpts('POST', {style: applyStyle})); }catch(e){}
+        await saveLocalPluginMeta(id, mf);
+        toast('本地插件包已安装：' + (mf.name || id) + '（' + uploaded + ' 个文件）');
+      }else if(mf.type === 'sticker_pack'){
+        const rootDir = mf.install_root || ('stickers/' + (mf.style_id || id));
+        let sfiles = mf.files || [];
+        if(!sfiles.length && Array.isArray(mf.sticker_packs)){
+          sfiles = [];
+          mf.sticker_packs.forEach(function(pk){ (pk.stickers || []).forEach(function(st){ sfiles.push({path: st.path, target: String(st.path || '').split('/').pop()}); }); });
+        }
+        if(!sfiles.length) throw new Error('表情包清单为空');
+        for(let i = 0; i < sfiles.length; i++){
+          const sf = sfiles[i];
+          const target = sf.target || String(sf.path || '').split('/').pop();
+          const data = zipFindEntry(entries, sf.path, mdir);
+          if(!data) throw new Error('插件包缺少文件：' + sf.path);
+          await uploadRaw(rootDir + '/' + target, data);
+        }
+        const slist = sfiles.map(function(f){ return f.target || String(f.path || '').split('/').pop(); }).join('\n') + '\n';
+        await uploadRaw(rootDir + '/files.list', slist, 'text/plain; charset=utf-8');
+        await saveLocalPluginMeta(id, mf);
+        toast('本地表情包已安装：' + (mf.name || id));
+      }else{
+        const binPath = mf.file || mf.plugin_binary || ('xwplug-' + pname);
+        const bin = zipFindEntry(entries, binPath, mdir) || zipFindEntry(entries, 'xwplug-' + pname, mdir) || zipFindEntry(entries, 'xwplug-' + id, mdir);
+        if(!bin) throw new Error('插件包缺少二进制文件：' + binPath);
+        await uploadRaw('xwplug-' + pname, bin);
+        await getJson('/api/plugins/install', jsonOpts('POST', {name: pname, path: '/var/upgrade/xwplug-' + pname}));
+        await saveLocalPluginMeta(id, mf);
+        toast('本地插件已安装：' + (mf.name || id));
+      }
+      loadPlugins();
+    }catch(e){
+      toast('本地安装失败：' + e.message);
+    }finally{
+      state.busy = false;
+    }
+  }
   async function installRepoPlugin(id, btn){
     if(state.busy) return;
     var repo = state.repo; if(!repo) { toast('插件仓库未加载'); return; }
@@ -1666,6 +1829,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   bind('btnShow2', showClock);
   bind('clockRefresh', loadStyles);
   bind('btnPluginProxySave', savePluginProxyCfg);
+  bind('localPluginBtn', function(){ var fi = $('localPluginFile'); if(fi){ fi.value = ''; fi.click(); } });
+  (function(){
+    var fi = $('localPluginFile');
+    if(fi) fi.addEventListener('change', function(){ if(fi.files && fi.files[0]) handleLocalPluginFile(fi.files[0]); });
+  })();
   loadUpdateCache();
   loadUpdateConfig();
   setTab('status');

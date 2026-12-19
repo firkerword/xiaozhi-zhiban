@@ -57,9 +57,16 @@ curl -X POST http://<设备IP>:8080/api/plugins/install \
 
 也可以直接把文件上传到 `/var/upgrade/plugins/xwplug-<name>`，xwebd 网关会自动发现并启动。
 
-### 方式二：电脑 Panel 下载后上传
+### 方式二：电脑 Panel 下载后上传 / 设备网页本地安装
 
 适合设备不能直接访问 GitHub 的环境：Panel 或手动下载插件文件，通过 ADB push 或 xwebd 上传到设备，再调用 `/api/plugins/install`。
+
+设备控制台 `:8080`「插件」页右侧还提供 **「本地安装插件包」** 按钮，支持：
+
+- 标准插件 `.zip` 包：包内包含 `manifest.json` 和对应二进制/资源文件（可直接把 `wakecfg/`、`eyes-karen/` 这类插件目录打包，或把 manifest 与文件放在 zip 根目录）
+- `xwplug-<name>` 单文件插件二进制（无 manifest 时用于简单 xwplug 插件）
+
+本地安装成功后会把 manifest 写入 `/var/upgrade/plugins/<id>.json`，后续仓库若有同名插件条目即可参与版本检测和自动更新。仓库以后新增插件只需更新 `plugins/index.json` 与文件，插件页刷新插件源后会自动加载。
 
 安装后通过 xwebd 访问插件接口：
 
