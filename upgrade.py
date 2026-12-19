@@ -133,7 +133,6 @@ def main():
 
     host = (args.host_opt or args.host_pos or "").strip()
     if not host:
-        import os
         host = os.environ.get("XIAOZHI_HOST", "").strip()
     if not host and sys.stdin.isatty():
         try:
