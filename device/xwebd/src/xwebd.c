@@ -3239,6 +3239,10 @@ static void worker_loop(void) {
 
     int opt = 1;
     setsockopt(g_server_fd, SOL_SOCKET, SO_REUSEADDR, &opt, sizeof(opt));
+    /* 防止 system()/fork 拉起的子进程(如 telnetd)继承监听 socket 占住 8080:
+     * 之前通过面板开启 Telnet 时, telnetd 继承了 xwebd 的监听 fd, xwebd
+     * 重启后新进程因端口被 telnetd 占用而启动失败。 */
+    fcntl(g_server_fd, F_SETFD, FD_CLOEXEC);
 
     struct sockaddr_in addr;
     memset(&addr, 0, sizeof(addr));
@@ -3317,6 +3321,7 @@ static void worker_loop(void) {
                 socklen_t addr_len = sizeof(client_addr);
                 int client_fd = accept(g_server_fd, (struct sockaddr *)&client_addr, &addr_len);
                 if (client_fd < 0) break;
+                fcntl(client_fd, F_SETFD, FD_CLOEXEC);
 
                 struct timeval tv = {XWEBD_REQUEST_TIMEOUT, 0};
                 setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
