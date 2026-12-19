@@ -720,6 +720,9 @@ def main():
     wk_plugin = ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg"
     if wk_plugin.exists():
         upload_file(transport, wk_plugin, UPGRADE + "/plugins/xwplug-wakecfg", 755, args.dry_run)
+    wk_meta = ROOT / "plugins" / "wakecfg" / "manifest.json"
+    if wk_meta.exists():
+        upload_file(transport, wk_meta, UPGRADE + "/plugins/wakecfg.json", 644, args.dry_run, quiet=True)
     # 1d. eyes plugin + all built-in eye style packs (karen / oled)
     eyes_bin = ROOT / "plugins" / "eyes-karen" / "xwplug-eyes"
     if not eyes_bin.exists():
@@ -731,6 +734,7 @@ def main():
         mf_path = pdir / "manifest.json"
         if not mf_path.exists():
             continue
+        upload_file(transport, mf_path, UPGRADE + "/plugins/" + eye_dir + ".json", 644, args.dry_run, quiet=True)
         try:
             mf = json.loads(mf_path.read_text(encoding="utf-8"))
         except Exception as e:
@@ -824,6 +828,9 @@ def main():
                 UPGRADE + "/clock/xclock", 755, args.dry_run)
     upload_file(transport, ROOT / "device" / "xclock" / "xclock_supervisor.sh",
                 UPGRADE + "/clock/xclock_supervisor.sh", 755, args.dry_run)
+    xclock_meta = ROOT / "plugins" / "xclock" / "manifest.json"
+    if xclock_meta.exists():
+        upload_file(transport, xclock_meta, UPGRADE + "/plugins/xclock.json", 644, args.dry_run, quiet=True)
     # 4b. local wechat bridge (keeps original wechat.so UI, replaces dead vendor cloud)
     wxh = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle"
     wxs = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle_supervisor"

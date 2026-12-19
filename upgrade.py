@@ -380,6 +380,15 @@ def main():
         if builtin_dir.is_dir():
             for p in sorted(builtin_dir.glob("*.json")):
                 infra.append((p, UPGRADE + "/plugins/" + p.name, 644))
+        for src_rel, dst_name in (
+            ("wakecfg/manifest.json", "wakecfg.json"),
+            ("eyes-karen/manifest.json", "eyes-karen.json"),
+            ("eyes-oled/manifest.json", "eyes-oled.json"),
+            ("xclock/manifest.json", "xclock.json"),
+        ):
+            p = ROOT / "plugins" / src_rel
+            if p.exists():
+                infra.append((p, UPGRADE + "/plugins/" + dst_name, 644))
         for local_p, remote_p, mode in infra:
             upload_if_changed(local_p, remote_p, mode)
 

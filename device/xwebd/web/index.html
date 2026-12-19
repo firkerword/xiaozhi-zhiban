@@ -334,15 +334,18 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       proxyCfg.mode = mode; proxyCfg.custom = custom;
       renderPluginProxyUI();
       state.repo = null;
+      clearUpdateCache();
       toast('GitHub 代理设置已保存');
       loadPlugins();
+      setTimeout(function(){ runUpdateCheck({silent:true}); }, 800);
     }catch(e){
       toast('保存代理设置失败：' + e.message);
     }finally{
       btnBusy(btn, false, '保存代理设置');
     }
   }
-  var state = { tab:'status', filesPath:'/var/upgrade', logSource:'1', repo:null, busy:false, demoTimer:null, demoBusy:false };
+  var state = { tab:'status', filesPath:'/var/upgrade', logSource:'1', repo:null, busy:false, demoTimer:null, demoBusy:false,
+                updateCheck:null, updateChecking:false, updateError:'', updateBusy:false, updateCheckedAt:0 };
   var PLUGIN_META = {
     battery:['电池守护','电池采样记录、电压/电流估算与低电关机守护'],
     demo:['框架演示','插件框架演示与崩溃隔离测试'],
@@ -972,73 +975,103 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       repoBox.innerHTML = '<div class="card-head"><h2>插件仓库 · 可安装</h2></div><div class="banner warn">无法读取插件仓库：' + esc(e.message) + '（请在插件页上方设置 GitHub 代理后点击“刷新插件源”重试）</div>';
     }
   }
+  async function saveLocalPluginMeta(id, mf){
+    if(!id || !mf) return;
+    try{
+      await uploadRaw('plugins/' + id + '.json', JSON.stringify(mf, null, 2), 'application/json');
+    }catch(e){}
+  }
+  async function installPluginFromRepo(p, mf, onProgress){
+    onProgress = onProgress || function(){};
+    var bust = '?ts=' + Date.now();
+    if(p.type === 'eyes_style'){
+      onProgress('下载表情插件…');
+      var binResp = await fetch(repoUrl(p.plugin_binary) + bust, {cache:'no-store'});
+      if(!binResp.ok) throw new Error('表情插件下载失败 HTTP ' + binResp.status);
+      await uploadRaw('xwplug-' + p.plugin_name, await binResp.arrayBuffer());
+      await getJson('/api/plugins/install', jsonOpts('POST', {name:p.plugin_name, path:'/var/upgrade/xwplug-' + p.plugin_name}));
+      var styles = Array.isArray(mf.styles) && mf.styles.length ? mf.styles : [{id:(mf.style_id || p.style_id || 'karen'), files:(mf.files || [])}];
+      var uploaded = 0, totalFiles = 0, firstStyle = '';
+      for(var si=0;si<styles.length;si++){
+        var stDef = styles[si];
+        var sId = stDef.id || ('style' + si);
+        if(!firstStyle) firstStyle = sId;
+        var sRoot = stDef.root || ('eyes/' + sId);
+        var files = stDef.files || [];
+        totalFiles += files.length;
+        for(var i=0;i<files.length;i++){
+          var f = files[i]; var target = f.target || f.path;
+          onProgress('表情包 ' + (si+1) + '/' + styles.length + ' · ' + (i+1) + '/' + files.length);
+          var resp = await fetch(repoUrl(p.id + '/' + f.path) + bust, {cache:'no-store'});
+          if(!resp.ok) throw new Error(target + ' 下载失败 HTTP ' + resp.status);
+          await uploadRaw(sRoot + '/' + target, await resp.arrayBuffer());
+          uploaded++;
+        }
+        var listText = files.map(function(f){ return f.target || f.path; }).join('\n') + '\n';
+        await uploadRaw(sRoot + '/files.list', listText, 'text/plain; charset=utf-8');
+      }
+      var applyStyle = mf.style_id || p.style_id || firstStyle || 'karen';
+      await getJson('/api/plugin/eyes/apply', jsonOpts('POST', {style:applyStyle}));
+      onProgress('完成');
+      return uploaded + ' 个文件 / ' + styles.length + ' 种表情包，已应用 ' + applyStyle;
+    }else if(p.type === 'sticker_pack'){
+      var rootDir = mf.install_root || ('stickers/' + (mf.style_id || p.id));
+      var sfiles = mf.files || [];
+      if(!sfiles.length && Array.isArray(mf.sticker_packs)){
+        mf.sticker_packs.forEach(function(pk){ (pk.stickers||[]).forEach(function(st){ var fn=String(st.path||'').split('/').pop(); sfiles.push({path:st.path, target:fn}); }); });
+      }
+      var upCount = 0;
+      for(var j=0;j<sfiles.length;j++){
+        var sf = sfiles[j]; var starget = sf.target || String(sf.path||'').split('/').pop();
+        onProgress('上传 ' + (j+1) + '/' + sfiles.length);
+        var resp3 = await fetch(repoUrl(p.id + '/' + sf.path) + bust, {cache:'no-store'});
+        if(!resp3.ok) throw new Error(starget + ' 下载失败 HTTP ' + resp3.status);
+        await uploadRaw(rootDir + '/' + starget, await resp3.arrayBuffer());
+        upCount++;
+      }
+      var slist = sfiles.map(function(f){ return f.target || String(f.path||'').split('/').pop(); }).join('\n') + '\n';
+      await uploadRaw(rootDir + '/files.list', slist, 'text/plain; charset=utf-8');
+      onProgress('完成');
+      return upCount + ' 张表情包';
+    }else{
+      onProgress('下载插件…');
+      var resp2 = await fetch(repoUrl(p.file) + bust, {cache:'no-store'});
+      if(!resp2.ok) throw new Error('插件下载失败 HTTP ' + resp2.status);
+      await uploadRaw('xwplug-' + p.plugin_name, await resp2.arrayBuffer());
+      await getJson('/api/plugins/install', jsonOpts('POST', {name:p.plugin_name, path:'/var/upgrade/xwplug-' + p.plugin_name}));
+      onProgress('完成');
+      return '';
+    }
+  }
   async function installRepoPlugin(id, btn){
     if(state.busy) return;
     var repo = state.repo; if(!repo) { toast('插件仓库未加载'); return; }
     var p = repo.plugins.filter(function(x){ return x.id === id; })[0]; if(!p) return;
     var mf = repo.manifests[id] || {};
     if(!confirm('确定从插件仓库安装/更新「' + (p.name || id) + '」到设备？')) return;
-    state.busy = true; var oldText = btn.textContent; btnBusy(btn, true, '下载中…');
+    state.busy = true; var oldText = btn ? btn.textContent : '下载中…'; if(btn) btnBusy(btn, true, '下载中…');
     try{
-      var bust = '?ts=' + Date.now();
-      if(p.type === 'eyes_style'){
-        var bin = await (await fetch(repoUrl(p.plugin_binary) + bust, {cache:'no-store'})).arrayBuffer();
-        await uploadRaw('xwplug-' + p.plugin_name, bin);
-        await getJson('/api/plugins/install', jsonOpts('POST', {name:p.plugin_name, path:'/var/upgrade/xwplug-' + p.plugin_name}));
-        var styles = Array.isArray(mf.styles) && mf.styles.length ? mf.styles : [{id:(mf.style_id || p.style_id || 'karen'), files:(mf.files || [])}];
-        var uploaded = 0, totalFiles = 0, firstStyle = '';
-        for(var si=0;si<styles.length;si++){
-          var stDef = styles[si];
-          var sId = stDef.id || ('style' + si);
-          if(!firstStyle) firstStyle = sId;
-          var sRoot = stDef.root || ('eyes/' + sId);
-          var files = stDef.files || [];
-          totalFiles += files.length;
-          for(var i=0;i<files.length;i++){
-            var f = files[i]; var target = f.target || f.path;
-            btn.textContent = '表情包 ' + (si+1) + '/' + styles.length + ' · ' + (i+1) + '/' + files.length;
-            var resp = await fetch(repoUrl(id + '/' + f.path) + bust, {cache:'no-store'});
-            if(!resp.ok) throw new Error(target + ' 下载失败 HTTP ' + resp.status);
-            await uploadRaw(sRoot + '/' + target, await resp.arrayBuffer());
-            uploaded++;
-          }
-          var listText = files.map(function(f){ return f.target || f.path; }).join('\n') + '\n';
-          await uploadRaw(sRoot + '/files.list', listText, 'text/plain; charset=utf-8');
-        }
-        var applyStyle = mf.style_id || p.style_id || firstStyle || 'karen';
-        await getJson('/api/plugin/eyes/apply', jsonOpts('POST', {style:applyStyle}));
-        toast('安装完成：' + (p.name || id) + '（' + uploaded + ' 个文件 / ' + styles.length + ' 种表情包，已应用 ' + applyStyle + '）');
-      }else if(p.type === 'sticker_pack'){
-        var rootDir = mf.install_root || ('stickers/' + (mf.style_id || id));
-        var sfiles = mf.files || [];
-        if(!sfiles.length && Array.isArray(mf.sticker_packs)){
-          mf.sticker_packs.forEach(function(pk){ (pk.stickers||[]).forEach(function(st){ var fn=String(st.path||'').split('/').pop(); sfiles.push({path:st.path, target:fn}); }); });
-        }
-        var upCount = 0;
-        for(var j=0;j<sfiles.length;j++){
-          var sf = sfiles[j]; var starget = sf.target || String(sf.path||'').split('/').pop();
-          btn.textContent = '上传 ' + (j+1) + '/' + sfiles.length;
-          var resp3 = await fetch(repoUrl(id + '/' + sf.path) + bust, {cache:'no-store'});
-          if(!resp3.ok) throw new Error(starget + ' 下载失败 HTTP ' + resp3.status);
-          await uploadRaw(rootDir + '/' + starget, await resp3.arrayBuffer());
-          upCount++;
-        }
-        var slist = sfiles.map(function(f){ return f.target || String(f.path||'').split('/').pop(); }).join('\n') + '\n';
-        await uploadRaw(rootDir + '/files.list', slist, 'text/plain; charset=utf-8');
-        toast('安装完成：' + (p.name || id) + '（' + upCount + ' 张表情包）');
-      }else{
-        var resp2 = await fetch(repoUrl(p.file) + bust, {cache:'no-store'});
-        if(!resp2.ok) throw new Error('插件下载失败 HTTP ' + resp2.status);
-        await uploadRaw('xwplug-' + p.plugin_name, await resp2.arrayBuffer());
-        await getJson('/api/plugins/install', jsonOpts('POST', {name:p.plugin_name, path:'/var/upgrade/xwplug-' + p.plugin_name}));
-        toast('安装完成：' + (p.name || id));
-      }
-      state.busy = false; btnBusy(btn, false, oldText);
+      var info = await installPluginFromRepo(p, mf, function(msg){ if(btn && msg) btn.textContent = msg; });
+      await saveLocalPluginMeta(p.id, mf);
+      state.busy = false; if(btn) btnBusy(btn, false, oldText);
+      toast('安装完成：' + (p.name || id) + (info ? '（' + info + '）' : ''));
       loadPlugins();
     }catch(e){
-      state.busy = false; btnBusy(btn, false, oldText);
+      state.busy = false; if(btn) btnBusy(btn, false, oldText);
       toast('安装失败：' + e.message);
     }
+  }
+  async function doXclockUpdate(mf, onProgress){
+    var files = mf.files || [];
+    for(var i=0;i<files.length;i++){
+      var f = files[i];
+      if(onProgress) onProgress(i+1, files.length);
+      var resp = await fetch(repoRootUrl(f.path) + '?ts=' + Date.now(), {cache:'no-store'});
+      if(!resp.ok) throw new Error(f.path + ' 下载失败 HTTP ' + resp.status);
+      await uploadRaw(f.remote, await resp.arrayBuffer());
+    }
+    await getJson('/api/clock/update', jsonOpts('POST', {}));
+    try{ await uploadRaw('plugins/xclock.json', JSON.stringify(mf, null, 2), 'application/json'); }catch(e){}
   }
   async function installRepoXclock(btn){
     if(state.busy || !state.xclock) return;
@@ -1047,16 +1080,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     state.busy = true; var oldText = btn ? btn.textContent : '更新时钟内核'; if(btn) btnBusy(btn, true, '下载中…');
     var okUpdate = false;
     try{
-      var files = xc.files || [];
-      for(var i=0;i<files.length;i++){
-        var f = files[i];
-        if(btn) btn.textContent = '下载时钟 ' + (i+1) + '/' + files.length;
-        var resp = await fetch(repoRootUrl(f.path) + '?ts=' + Date.now(), {cache:'no-store'});
-        if(!resp.ok) throw new Error(f.path + ' 下载失败 HTTP ' + resp.status);
-        await uploadRaw(f.remote, await resp.arrayBuffer());
-      }
+      await doXclockUpdate(xc, function(i,t){ if(btn) btn.textContent = '下载时钟 ' + i + '/' + t; });
       if(btn) btn.textContent = '应用更新…';
-      await getJson('/api/clock/update', jsonOpts('POST', {}));
       toast('待机时钟已更新并重启');
       okUpdate = true;
     }catch(e){ toast('时钟更新失败：' + e.message); }
@@ -1310,6 +1335,247 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     }catch(e){ box.innerHTML = '<div class="card-head"><h2>设备进程</h2></div><div class="err">读取失败：' + esc(e.message) + '</div>'; }
   }
 
+  /* ---------- 系统更新检测 ---------- */
+  var UPDATE_CACHE_KEY = 'xiaozhi_update_cache_v1';
+  function clearUpdateCache(){
+    state.updateCheck = null; state.updateCheckedAt = 0; state.updateError = '';
+    try{ localStorage.removeItem(UPDATE_CACHE_KEY); }catch(e){}
+    renderUpdatePanel();
+  }
+  function loadUpdateCache(){
+    try{
+      var raw = localStorage.getItem(UPDATE_CACHE_KEY);
+      if(!raw) return;
+      var c = JSON.parse(raw);
+      if(c && c.result){ state.updateCheck = c.result; state.updateCheckedAt = c.ts || 0; }
+    }catch(e){}
+  }
+  function saveUpdateCache(){
+    try{
+      localStorage.setItem(UPDATE_CACHE_KEY, JSON.stringify({ts: state.updateCheckedAt || Date.now(), result: state.updateCheck}));
+    }catch(e){}
+  }
+  function verParts(v){
+    return String(v || '').replace(/^v/i, '').split(/[^0-9]+/).filter(function(x){ return x !== ''; }).map(function(x){ return parseInt(x, 10) || 0; });
+  }
+  function verCmp(a, b){
+    if(!a && !b) return 0;
+    if(!a) return -1;
+    if(!b) return 1;
+    var pa = verParts(a), pb = verParts(b), n = Math.max(pa.length, pb.length);
+    for(var i=0;i<n;i++){
+      var x = pa[i] || 0, y = pb[i] || 0;
+      if(x < y) return -1;
+      if(x > y) return 1;
+    }
+    return 0;
+  }
+  async function fetchText(url){
+    var r = await fetch(url, {cache:'no-store'});
+    if(!r.ok) throw new Error('HTTP ' + r.status);
+    return (await r.text()).trim();
+  }
+  async function runUpdateCheck(opts){
+    opts = opts || {};
+    if(state.updateChecking) return state.updateCheck;
+    state.updateChecking = true;
+    state.updateError = '';
+    renderUpdatePanel();
+    try{
+      await loadPluginProxyCfg();
+      var bust = '?ts=' + Date.now();
+      var rs = await Promise.all([
+        getJson('/api/updates/local'),
+        getJson('/api/assistant/status').catch(function(){ return {}; }),
+        getJson(repoUrl('index.json') + bust),
+        fetchText(repoRootUrl('device/xwebd/.version') + bust).catch(function(){ return ''; }),
+        fetchText(repoRootUrl('device/assistant/.version') + bust).catch(function(){ return ''; }),
+        getJson(repoUrl('xclock/manifest.json') + bust).catch(function(){ return null; })
+      ]);
+      var local = rs[0] || {}, asst = rs[1] || {}, idx = rs[2] || {};
+      var latestXwebd = rs[3] || '', latestSair = rs[4] || '', xclockMf = rs[5] || null;
+      var curX = (local.xwebd && local.xwebd.version) || '';
+      var curS = asst.version || (local.sair && local.sair.version) || '';
+      var xloc = local.xclock || {};
+      var comps = [
+        {id:'xwebd', name:'xwebd 设备控制台', kind:'xwebd', type:'xwebd', installed:true,
+         current:curX, latest:latestXwebd, needsUpdate: !!(latestXwebd && verCmp(latestXwebd, curX) > 0)},
+        {id:'sair', name:'sair 语音助手', kind:'sair', type:'sair', installed:true,
+         current:curS, latest:latestSair, needsUpdate: !!(latestSair && verCmp(latestSair, curS) > 0)},
+        {id:'xclock', name:'xclock 待机时钟', kind:'xclock', type:'xclock', installed:!!xloc.installed,
+         current:xloc.version || '', latest:(xclockMf && xclockMf.version) || '',
+         needsUpdate: !!(xloc.installed && xclockMf && xclockMf.version && verCmp(xclockMf.version, xloc.version || '') > 0),
+         manifest:xclockMf}
+      ];
+      var localMap = {};
+      (local.plugins || []).forEach(function(x){ localMap[x.id] = x; });
+      (idx.plugins || []).forEach(function(p){
+        var lm = localMap[p.id] || {};
+        var inst = !!lm.installed;
+        var cur = lm.version || '';
+        var latest = p.version || '';
+        var need = false;
+        if(inst && latest){
+          if(!cur) need = true;
+          else if(verCmp(latest, cur) > 0) need = true;
+        }
+        comps.push({id:p.id, name:p.name || p.id, kind:'plugin', type:p.type || 'xwplug', installed:inst,
+          current:cur, latest:latest, needsUpdate:need, manifestPath:p.manifest,
+          file:p.file, plugin_name:p.plugin_name, plugin_binary:p.plugin_binary, style_id:p.style_id});
+      });
+      var updateCount = comps.filter(function(c){ return c.needsUpdate; }).length;
+      state.updateCheck = {components:comps, updates:updateCount, proxy:githubProxyPrefix()};
+      state.updateCheckedAt = Date.now();
+      state.updateError = '';
+      saveUpdateCache();
+      if(!opts.silent) toast(updateCount ? ('检测完成：发现 ' + updateCount + ' 项可更新') : '检测完成：全部已是最新');
+      renderUpdatePanel();
+      return state.updateCheck;
+    }catch(e){
+      state.updateError = e.message || String(e);
+      if(!opts.silent) toast('检测更新失败：' + state.updateError);
+      renderUpdatePanel();
+      return null;
+    }finally{
+      state.updateChecking = false;
+      renderUpdatePanel();
+    }
+  }
+  function renderUpdatePanel(){
+    var hint = $('updateHint'), sum = $('updateSummary'), list = $('updateList');
+    var chkBtn = $('btnUpdateCheck'), allBtn = $('btnUpdateAll');
+    if(!hint || !list) return;
+    var chk = state.updateCheck;
+    var needCount = chk ? (chk.components || []).filter(function(c){ return c.needsUpdate; }).length : 0;
+    if(chkBtn){ chkBtn.disabled = state.updateChecking || state.updateBusy; chkBtn.textContent = state.updateChecking ? '检测中…' : '检查更新'; }
+    if(allBtn){ allBtn.disabled = state.updateChecking || state.updateBusy || !needCount; allBtn.textContent = state.updateBusy ? '更新中…' : (needCount ? '更新全部 (' + needCount + ')' : '更新全部'); }
+    if(!chk){
+      hint.textContent = state.updateChecking ? '正在检测…' : (state.updateError ? '检测失败' : '尚未检测');
+      sum.textContent = state.updateError ? ('检测失败：' + state.updateError + '（请在插件页设置 GitHub 代理后重试）') : '检测 xwebd、sair、xclock 与核心插件版本；与插件页共用 GitHub 代理设置。';
+      list.innerHTML = state.updateChecking ? '<div class="loading">正在检查更新…</div>' : '';
+      return;
+    }
+    var comps = chk.components || [];
+    hint.textContent = '上次检测：' + (state.updateCheckedAt ? new Date(state.updateCheckedAt).toLocaleString() : '--') + ' · ' + (chk.proxy ? ('代理 ' + chk.proxy) : '直连 GitHub');
+    sum.innerHTML = '共 ' + comps.length + ' 个核心组件 · ' + (needCount ? '<b style="color:var(--warn)">发现 ' + needCount + ' 项可更新</b>' : '<b style="color:var(--ok)">全部已是最新</b>') + (state.updateChecking ? ' · <span class="hint">后台检测中…</span>' : '') + (state.updateError ? ' · <span class="bad">最近检测失败：' + esc(state.updateError) + '</span>' : '');
+    var html = '<div style="display:grid;gap:8px">';
+    comps.forEach(function(c){
+      var cur = c.current || (c.installed ? '未知' : '未安装');
+      var latest = c.latest || '--';
+      var status = !c.installed ? '<span class="pill muted">未安装</span>' : (c.needsUpdate ? '<span class="pill warn">可更新</span>' : '<span class="pill ok">已是最新</span>');
+      var canInstall = !c.installed && c.kind === 'plugin';
+      var actions = '<button class="btn sm" data-upd-check="' + esc(c.id) + '" type="button"' + ((state.updateChecking || state.updateBusy) ? ' disabled' : '') + '>检测</button>';
+      if(c.needsUpdate || canInstall){
+        actions += '<button class="btn sm primary" data-upd-go="' + esc(c.id) + '" type="button"' + (state.updateBusy ? ' disabled' : '') + '>' + (canInstall ? '安装' : '更新') + '</button>';
+      }
+      html += '<div class="toggle-row" style="align-items:center;gap:8px"><span style="flex:1;min-width:0"><b>' + esc(c.name) + '</b> <span class="hint">当前 ' + esc(cur) + ' → 最新 ' + esc(latest) + '</span></span>' + status + '<span style="display:inline-flex;gap:6px;flex-shrink:0">' + actions + '</span></div>';
+    });
+    html += '</div>';
+    list.innerHTML = html;
+    list.querySelectorAll('[data-upd-check]').forEach(function(b){ b.addEventListener('click', function(){ runUpdateCheck({silent:false}); }); });
+    list.querySelectorAll('[data-upd-go]').forEach(function(b){ b.addEventListener('click', function(){ updateOneComponent(b.getAttribute('data-upd-go'), b); }); });
+  }
+  async function updateXwebdComponent(){
+    var resp = await fetch(repoRootUrl('device/xwebd/prebuilt/xwebd') + '?ts=' + Date.now(), {cache:'no-store'});
+    if(!resp.ok) throw new Error('xwebd 下载失败 HTTP ' + resp.status);
+    var buf = await resp.arrayBuffer();
+    if(buf.byteLength < 100000) throw new Error('xwebd 文件大小异常');
+    await uploadRaw('xwebd_new', buf);
+    try{ await getJson('/api/self-update', jsonOpts('POST', {})); }catch(e){}
+    toast('xwebd 已替换，设备即将重启，请稍候刷新页面');
+  }
+  async function updateSairComponent(c){
+    var resp = await fetch(repoRootUrl('device/assistant/prebuilt/sair') + '?ts=' + Date.now(), {cache:'no-store'});
+    if(!resp.ok) throw new Error('sair 下载失败 HTTP ' + resp.status);
+    var buf = await resp.arrayBuffer();
+    if(buf.byteLength < 500000) throw new Error('sair 文件大小异常');
+    await uploadRaw('sair_new', buf);
+    var res = await getJson('/api/assistant/upgrade', jsonOpts('POST', {}));
+    if(!res.ok) throw new Error(res.error || '热更新触发失败');
+    var end = Date.now() + 25000;
+    while(Date.now() < end){
+      await new Promise(function(r){ setTimeout(r, 700); });
+      try{
+        var st = await getJson('/api/assistant/status');
+        if(st && st.running && st.state === 'Idle' && (!c.latest || verCmp(st.version, c.latest) >= 0)) return;
+      }catch(e){}
+    }
+  }
+  async function updateXclockComponent(c){
+    var mf = c.manifest;
+    if(!mf) mf = await getJson(repoUrl('xclock/manifest.json') + '?ts=' + Date.now());
+    if(!mf || !mf.files || !mf.files.length) throw new Error('时钟更新清单为空');
+    await doXclockUpdate(mf, null);
+    await new Promise(function(r){ setTimeout(r, 2500); });
+  }
+  async function updatePluginComponent(c, btn){
+    var mf = await getJson(repoUrl(c.manifestPath) + '?ts=' + Date.now());
+    var p = {id:c.id, type:c.type, name:c.name, manifest:c.manifestPath, file:c.file,
+             plugin_name:c.plugin_name, plugin_binary:c.plugin_binary, style_id:c.style_id};
+    await installPluginFromRepo(p, mf, function(msg){ if(btn && msg) btn.textContent = msg; });
+    await saveLocalPluginMeta(c.id, mf);
+  }
+  async function updateOneComponent(id, btn){
+    if(state.updateBusy || state.updateChecking) return;
+    var chk = state.updateCheck; if(!chk) return;
+    var c = (chk.components || []).filter(function(x){ return x.id === id; })[0]; if(!c) return;
+    var label = c.installed ? '更新' : '安装';
+    var extra = c.type === 'xwebd' ? '更新 xwebd 后设备会自动重启。' : (c.type === 'sair' ? '语音助手会短暂热更新。' : '');
+    if(!confirm('确定' + label + '「' + c.name + '」？' + extra)) return;
+    state.updateBusy = true; renderUpdatePanel();
+    try{
+      await loadPluginProxyCfg();
+      if(c.type === 'xwebd') await updateXwebdComponent();
+      else if(c.type === 'sair') await updateSairComponent(c);
+      else if(c.type === 'xclock') await updateXclockComponent(c);
+      else await updatePluginComponent(c, btn);
+      state.updateBusy = false;
+      if(c.type !== 'xwebd'){
+        toast(label + '完成：' + c.name);
+        await runUpdateCheck({silent:true});
+      }
+    }catch(e){
+      state.updateBusy = false;
+      toast(label + '失败：' + e.message);
+      renderUpdatePanel();
+    }
+  }
+  async function updateAllComponents(){
+    if(state.updateBusy || state.updateChecking) return;
+    var chk = state.updateCheck;
+    if(!chk){ await runUpdateCheck({silent:false}); chk = state.updateCheck; }
+    if(!chk) return;
+    var list = (chk.components || []).filter(function(c){ return c.needsUpdate; });
+    if(!list.length){ toast('全部已是最新'); return; }
+    list.sort(function(a,b){ return (a.type === 'xwebd' ? 1 : 0) - (b.type === 'xwebd' ? 1 : 0); });
+    var names = list.map(function(c){ return c.name; }).join('、');
+    var hasXwebd = list.some(function(c){ return c.type === 'xwebd'; });
+    if(!confirm('确定更新以下 ' + list.length + ' 个组件？\n' + names + (hasXwebd ? '\n\nxwebd 更新完成后设备会自动重启。' : ''))) return;
+    state.updateBusy = true; renderUpdatePanel();
+    var okCount = 0, errs = [];
+    for(var i=0;i<list.length;i++){
+      var c = list[i];
+      try{
+        toast('更新中（' + (i+1) + '/' + list.length + '）：' + c.name);
+        await loadPluginProxyCfg();
+        if(c.type === 'xwebd'){ await updateXwebdComponent(); okCount++; break; }
+        else if(c.type === 'sair') await updateSairComponent(c);
+        else if(c.type === 'xclock') await updateXclockComponent(c);
+        else await updatePluginComponent(c, null);
+        okCount++;
+      }catch(e){ errs.push(c.name + '：' + e.message); }
+    }
+    state.updateBusy = false;
+    if(!hasXwebd){
+      await runUpdateCheck({silent:true});
+      if(errs.length) toast('部分更新失败：' + errs.join('；'));
+      else toast('更新完成：' + okCount + ' 项');
+    }else if(errs.length){
+      renderUpdatePanel();
+      toast('部分更新失败：' + errs.join('；'));
+    }
+  }
+
   /* ---------- 系统 ---------- */
   async function loadSystem(){
     var box = $('systemBox'); box.innerHTML = '<div class="loading">加载系统信息…</div>';
@@ -1339,10 +1605,18 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             svcRow('启动看门狗','boot_watchdog',!!(svcs.boot_watchdog && svcs.boot_watchdog.deployed),false,false,(svcs.boot_watchdog && svcs.boot_watchdog.running) ? '运行中' : '安全机制·受保护') +
           '</div></div>' +
         '</div>' +
+        '<div class="card" id="sysUpdateCard"><div class="card-head"><h2>整体更新检测</h2><div class="actions"><span class="hint" id="updateHint">尚未检测</span><button class="btn sm" id="btnUpdateCheck" type="button">检查更新</button><button class="btn sm primary" id="btnUpdateAll" type="button">更新全部</button></div></div>' +
+          '<div class="hint" id="updateSummary" style="margin-bottom:8px"></div>' +
+          '<div id="updateList"></div>' +
+        '</div>' +
         '<div class="card"><div class="card-head"><h2>设备维护</h2><span class="hint">危险操作需确认</span></div>' +
           '<div class="actions"><button class="btn sm" id="sysCleanup" type="button">清理垃圾文件</button><button class="btn sm danger" id="sysReboot" type="button">重启设备</button><button class="btn sm danger" id="sysPoweroff" type="button">关机</button></div>' +
-          '<div class="hint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。插件与表情包安装请在「插件」页操作；固件/内核更新可先通过「文件」上传新版本。</div>' +
+          '<div class="hint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。插件与表情包安装请在「插件」页操作；核心组件和插件更新可直接使用上方「整体更新检测」。</div>' +
         '</div>';
+      bind('btnUpdateCheck', function(){ runUpdateCheck({silent:false}); });
+      bind('btnUpdateAll', updateAllComponents);
+      renderUpdatePanel();
+      if(!state.updateCheck && !state.updateChecking){ runUpdateCheck({silent:true}); }
       bind('sysSave', async function(){
         var btn = $('sysSave'); btnBusy(btn, true, '保存中…');
         try{ await getJson('/api/config', jsonOpts('PUT', {log_level:$('sysLogLevel').value, upload_max_mb:Number($('sysUploadMax').value)||10})); toast('xwebd 配置已保存'); loadSystem(); }
@@ -1378,7 +1652,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   bind('btnShow2', showClock);
   bind('clockRefresh', loadStyles);
   bind('btnPluginProxySave', savePluginProxyCfg);
+  loadUpdateCache();
   setTab('status');
+  setTimeout(function(){ runUpdateCheck({silent:true}); }, 3000);
+  setInterval(function(){ runUpdateCheck({silent:true}); }, 6 * 60 * 60 * 1000);
   setInterval(function(){ if(!document.hidden && state.tab === 'status' && !state.busy){ loadStatus(); loadDiag(); } }, 5000);
 })();
 </script>

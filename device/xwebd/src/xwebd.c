@@ -599,6 +599,70 @@ static int handle_get_version(int fd, const char *body, const char *query) {
     return send_json(fd, 200, buf);
 }
 
+static int is_valid_elf_file(const char *path, long min_size) {
+    struct stat st;
+    if (stat(path, &st) != 0 || st.st_size < min_size) return 0;
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    unsigned char magic[4] = {0};
+    ssize_t rn = read(fd, magic, sizeof(magic));
+    close(fd);
+    return (rn == (ssize_t)sizeof(magic) && magic[0] == 0x7f &&
+            magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F');
+}
+
+static int read_meta_version(const char *path, char *out, int out_size) {
+    char buf[4096];
+    int n = read_file_string(path, buf, sizeof(buf));
+    if (n <= 0) return -1;
+    return parse_json_str(buf, "version", out, out_size);
+}
+
+static int handle_get_updates_local(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    char buf[XWEBD_RESP_BUF_SIZE];
+    int pos = 0;
+
+    char sair_ver[32] = "";
+    read_file_string(XWEBD_BASE_DIR "/.xiaozhi_version", sair_ver, sizeof(sair_ver));
+    int sair_installed = (access(XWEBD_SAIR_BIN, X_OK) == 0);
+    char xclock_ver[64] = "";
+    read_meta_version(XWEBD_BASE_DIR "/plugins/xclock.json", xclock_ver, sizeof(xclock_ver));
+    int xclock_installed = (access(XWEBD_BASE_DIR "/clock/xclock", F_OK) == 0);
+
+    APPEND_PRINTF(buf, pos, sizeof(buf),
+        "{\"ok\":true,\"xwebd\":{\"version\":\"%s\"},"
+        "\"sair\":{\"installed\":%s,\"version\":\"%s\"},"
+        "\"xclock\":{\"installed\":%s,\"version\":\"%s\"},\"plugins\":[",
+        XWEBD_VERSION, sair_installed ? "true" : "false", sair_ver,
+        xclock_installed ? "true" : "false", xclock_ver);
+
+    static const struct {
+        const char *id;
+        const char *check_path;
+        const char *meta_path;
+    } plist[] = {
+        {"wakecfg",    XWEBD_BASE_DIR "/plugins/xwplug-wakecfg", XWEBD_BASE_DIR "/plugins/wakecfg.json"},
+        {"eyes-karen", XWEBD_BASE_DIR "/eyes/karen/files.list", XWEBD_BASE_DIR "/plugins/eyes-karen.json"},
+        {"eyes-oled",  XWEBD_BASE_DIR "/eyes/oled/files.list",  XWEBD_BASE_DIR "/plugins/eyes-oled.json"},
+        {"battery",    XWEBD_BASE_DIR "/plugins/xwplug-battery", XWEBD_BASE_DIR "/plugins/battery.json"},
+        {"lights",     XWEBD_BASE_DIR "/plugins/xwplug-lights",  XWEBD_BASE_DIR "/plugins/lights.json"},
+        {"files",      XWEBD_BASE_DIR "/plugins/xwplug-files",   XWEBD_BASE_DIR "/plugins/files.json"},
+        {"procs",      XWEBD_BASE_DIR "/plugins/xwplug-procs",   XWEBD_BASE_DIR "/plugins/procs.json"},
+        {"demo",       XWEBD_BASE_DIR "/plugins/xwplug-demo",    XWEBD_BASE_DIR "/plugins/demo.json"},
+    };
+    for (int i = 0; i < (int)(sizeof(plist) / sizeof(plist[0])); i++) {
+        int inst = (access(plist[i].check_path, F_OK) == 0);
+        char ver[48] = "";
+        if (inst) read_meta_version(plist[i].meta_path, ver, sizeof(ver));
+        APPEND_PRINTF(buf, pos, sizeof(buf),
+            "%s{\"id\":\"%s\",\"installed\":%s,\"version\":\"%s\"}",
+            i ? "," : "", plist[i].id, inst ? "true" : "false", ver);
+    }
+    APPEND_PRINTF(buf, pos, sizeof(buf), "]}");
+    return send_json(fd, 200, buf);
+}
+
 static int handle_get_config(int fd, const char *body, const char *query) {
     char esc_mode[64] = "";
     char esc_custom[512] = "";
@@ -2016,6 +2080,8 @@ static int handle_post_assistant_upgrade(int fd, const char *body, const char *q
     char sair_new_path[PATH_MAX] = XWEBD_BASE_DIR "/sair_new";
     if (access(sair_new_path, R_OK) != 0)
         return send_error(fd, 404, "sair_new not found, upload first");
+    if (!is_valid_elf_file(sair_new_path, 500000))
+        return send_error(fd, 400, "sair_new invalid or too small");
 
     int want_hot = 1;
     {
@@ -2213,6 +2279,8 @@ static int handle_get_assistant_diag(int fd, const char *body, const char *query
 static int handle_post_self_update(int fd, const char *body, const char *query) {
     if (access(XWEBD_BASE_DIR "/xwebd_new", F_OK) != 0)
         return send_error(fd, 404, "xwebd_new not found");
+    if (!is_valid_elf_file(XWEBD_BASE_DIR "/xwebd_new", 100000))
+        return send_error(fd, 400, "xwebd_new invalid or too small");
 
     char self_path[512] = {0};
     int n = readlink("/proc/self/exe", self_path, sizeof(self_path) - 1);
@@ -2287,6 +2355,7 @@ static const route_t g_routes[] = {
     {"GET",    "/index.html",               handle_get_index},
     {"GET",    "/api/ping",                handle_get_ping},
     {"GET",    "/api/version",             handle_get_version},
+    {"GET",    "/api/updates/local",       handle_get_updates_local},
     {"GET",    "/api/config",              handle_get_config},
     {"PUT",    "/api/config",              handle_put_config},
     {"GET",    "/api/system",              handle_get_system},
