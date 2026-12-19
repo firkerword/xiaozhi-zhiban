@@ -75,6 +75,7 @@ static int g_port = XWEBD_DEFAULT_PORT;
 static int g_daemon = 0;
 
 static int g_upload_max_mb = XWEBD_UPLOAD_MAX_MB_DEFAULT;
+static int g_log_download = 1;
 static volatile pid_t g_upload_pid = 0;
 
 static int g_persist_usb_lun = -1;
@@ -322,6 +323,18 @@ static pid_t find_pid_by_cmdline(const char *substr) {
     }
     closedir(d);
     return 0;
+}
+
+static int kill_pids_by_cmdline(const char *substr) {
+    int total = 0;
+    for (int attempt = 0; attempt < 8; attempt++) {
+        pid_t p = find_pid_by_cmdline(substr);
+        if (p <= 0 || p == getpid()) break;
+        kill(p, SIGTERM);
+        total++;
+        usleep(80000);
+    }
+    return total;
 }
 
 /* ===== 呼吸灯控制 ===== */
@@ -593,6 +606,57 @@ static int handle_get_ping(int fd, const char *body, const char *query) {
     return send_json(fd, 200, "{\"ok\":true}");
 }
 
+static int handle_get_network_test(int fd, const char *body, const char *query) {
+    (void)body;
+    char host[128] = "github.com";
+    if (query) {
+        const char *p = strstr(query, "host=");
+        if (p) {
+            p += 5;
+            int i = 0;
+            while (*p && *p != '&' && i < (int)sizeof(host) - 1) host[i++] = *p++;
+            host[i] = '\0';
+        }
+    }
+    int valid = host[0] != '\0' && strlen(host) < 100;
+    for (const char *q = host; valid && *q; q++) {
+        if (!(isalnum((unsigned char)*q) || *q == '.' || *q == '-')) valid = 0;
+    }
+    if (!valid) return send_error(fd, 400, "Invalid host");
+    char cmd[256];
+    snprintf(cmd, sizeof(cmd), "ping -c 1 -W 3 %s 2>&1", host);
+    int reachable = 0, ms = -1;
+    FILE *fp = popen(cmd, "r");
+    if (fp) {
+        char line[256];
+        while (fgets(line, sizeof(line), fp)) {
+            char *t = strstr(line, "time=");
+            if (t) {
+                t += 5;
+                int v = 0, any = 0;
+                while (*t >= '0' && *t <= '9') { v = v * 10 + (*t - '0'); any = 1; t++; }
+                if (any) {
+                    ms = v;
+                    if (*t == '.' && *(t + 1) >= '5' && *(t + 1) <= '9') ms++;
+                    reachable = 1;
+                }
+            } else if ((t = strstr(line, "time<")) != NULL) {
+                t += 5;
+                int v = 0, any = 0;
+                while (*t >= '0' && *t <= '9') { v = v * 10 + (*t - '0'); any = 1; t++; }
+                ms = any ? v : 1;
+                if (ms > 0) reachable = 1;
+            }
+        }
+        int rc = pclose(fp);
+        if (rc == 0 && !reachable) { reachable = 1; ms = 0; }
+    }
+    char buf[256];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"host\":\"%s\",\"reachable\":%s,\"ms\":%d}",
+             host, reachable ? "true" : "false", ms);
+    return send_json(fd, 200, buf);
+}
+
 static int handle_get_version(int fd, const char *body, const char *query) {
     char buf[64];
     snprintf(buf, sizeof(buf), "{\"version\":\"%s\"}", XWEBD_VERSION);
@@ -838,6 +902,125 @@ static int handle_put_updates_config(int fd, const char *body, const char *query
     return send_updates_config_json(fd, auto_all, plug, count);
 }
 
+static int handle_get_assistant_live(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    static char asr[256] = "", tts[256] = "";
+    static long cache_sz = -1;
+    static time_t cache_mt = 0;
+    struct stat st;
+    if (stat(XWEBD_SAIR_LOG, &st) == 0) {
+        if (st.st_size != cache_sz || st.st_mtime != cache_mt) {
+            asr[0] = '\0'; tts[0] = '\0';
+            FILE *f = fopen(XWEBD_SAIR_LOG, "r");
+            if (f) {
+                fseek(f, 0, SEEK_END);
+                long sz = ftell(f);
+                long start = (sz > 16384) ? (sz - 16384) : 0;
+                fseek(f, start, SEEK_SET);
+                char line[1024];
+                if (start > 0) { if (!fgets(line, sizeof(line), f)) { /* ignore partial line */ } }
+                while (fgets(line, sizeof(line), f)) {
+                    char *p = strstr(line, "STT ");
+                    if (p) {
+                        char *q = strstr(p, "text='");
+                        if (q) {
+                            q += 6;
+                            char *e = strchr(q, '\'');
+                            if (e) {
+                                int n = (int)(e - q);
+                                if (n > (int)sizeof(asr) - 1) n = (int)sizeof(asr) - 1;
+                                memcpy(asr, q, n);
+                                asr[n] = '\0';
+                            }
+                        }
+                    }
+                    p = strstr(line, "TTS sentence_start: text='");
+                    if (p) {
+                        char *q = p + (int)strlen("TTS sentence_start: text='");
+                        char *e = strchr(q, '\'');
+                        if (e) {
+                            int n = (int)(e - q);
+                            if (n > (int)sizeof(tts) - 1) n = (int)sizeof(tts) - 1;
+                            memcpy(tts, q, n);
+                            tts[n] = '\0';
+                        }
+                    }
+                }
+                fclose(f);
+            }
+            cache_sz = st.st_size;
+            cache_mt = st.st_mtime;
+        }
+    } else if (cache_sz != -1) {
+        asr[0] = '\0'; tts[0] = '\0';
+        cache_sz = -1; cache_mt = 0;
+    }
+    char esc_asr[1024] = "", esc_tts[1024] = "";
+    json_escape(asr, esc_asr, sizeof(esc_asr));
+    json_escape(tts, esc_tts, sizeof(esc_tts));
+    char buf[2400];
+    snprintf(buf, sizeof(buf), "{\"ok\":true,\"asr\":\"%s\",\"tts\":\"%s\"}", esc_asr, esc_tts);
+    return send_json(fd, 200, buf);
+}
+
+static int handle_post_system_repair(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    const char *execs[] = {
+        XWEBD_SAIR_BIN, XWEBD_BASE_DIR "/xwebd",
+        XWEBD_BASE_DIR "/clock/xclock", XWEBD_BASE_DIR "/clock/xclock_supervisor.sh",
+        XWEBD_BASE_DIR "/wakecfg", XWEBD_BASE_DIR "/eventlogd",
+        XWEBD_BASE_DIR "/eventlogd_init.sh", XWEBD_BASE_DIR "/memwatch.sh",
+        XWEBD_BASE_DIR "/boot_watchdog.sh", XWEBD_BASE_DIR "/watchdog_guard.sh",
+        XWEBD_BASE_DIR "/menu_plugin_apply.sh", XWEBD_BASE_DIR "/dui_auth_patch.sh",
+        XWEBD_TEST_SH, NULL
+    };
+    for (int i = 0; execs[i]; i++) {
+        if (access(execs[i], F_OK) == 0) chmod(execs[i], 0755);
+    }
+    if (access(XWEBD_BASE_DIR "/wxbridge.enabled", F_OK) != 0) {
+        int fd2 = open(XWEBD_BASE_DIR "/wxbridge.enabled", O_WRONLY | O_CREAT, 0644);
+        if (fd2 >= 0) { ssize_t w = write(fd2, "1\n", 2); (void)w; close(fd2); }
+    }
+    /* copy saveprofile to /tmp */
+    int in = open(XWEBD_BASE_DIR "/saveprofile.txt", O_RDONLY);
+    if (in >= 0) {
+        int out = open("/tmp/saveprofile.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (out >= 0) {
+            char cbuf[512];
+            ssize_t n;
+            while ((n = read(in, cbuf, sizeof(cbuf))) > 0) {
+                ssize_t off = 0;
+                while (off < n) { ssize_t w = write(out, cbuf + off, n - off); if (w <= 0) break; off += w; }
+            }
+            close(out);
+        }
+        close(in);
+    }
+    /* ensure test.sh has boot profile copy line */
+    if (access(XWEBD_TEST_SH, F_OK) == 0) {
+        FILE *tf = fopen(XWEBD_TEST_SH, "r");
+        int has_line = 0;
+        if (tf) {
+            char l[512];
+            while (fgets(l, sizeof(l), tf)) { if (strstr(l, "saveprofile.txt /tmp/saveprofile.txt")) { has_line = 1; break; } }
+            fclose(tf);
+        }
+        if (!has_line) {
+            FILE *af = fopen(XWEBD_TEST_SH, "a");
+            if (af) {
+                fputs("\n# DUI auth profile copy\n[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt\n", af);
+                fclose(af);
+            }
+        }
+        chmod(XWEBD_TEST_SH, 0755);
+    }
+    if (access(XWEBD_BASE_DIR "/dui_auth_patch.sh", R_OK) == 0)
+        system("sh /var/upgrade/dui_auth_patch.sh >/dev/null 2>&1");
+    if (access(XWEBD_BASE_DIR "/saveprofile.txt", R_OK) == 0)
+        system("cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt 2>/dev/null");
+    return send_json(fd, 200, "{\"ok\":true,\"message\":\"系统修复完成：已检查授权文件、DUI 兼容补丁、启动项与运行权限\"}");
+}
+
 static int handle_get_config(int fd, const char *body, const char *query) {
     char esc_mode[64] = "";
     char esc_custom[512] = "";
@@ -845,10 +1028,11 @@ static int handle_get_config(int fd, const char *body, const char *query) {
     json_escape(g_persist_github_proxy_custom, esc_custom, sizeof(esc_custom));
     char buf[768];
     snprintf(buf, sizeof(buf),
-             "{\"upload_max_mb\":%d,\"log_level\":\"%s\","
+             "{\"upload_max_mb\":%d,\"log_level\":\"%s\",\"log_download\":%d,"
              "\"github_proxy_mode\":\"%s\",\"github_proxy_custom\":\"%s\"}",
              g_upload_max_mb,
              g_plog_level == 3 ? "DEBUG" : g_plog_level == 2 ? "INFO" : g_plog_level == 1 ? "WARN" : "ERROR",
+             g_log_download ? 1 : 0,
              esc_mode, esc_custom);
     return send_json(fd, 200, buf);
 }
@@ -857,12 +1041,19 @@ static int handle_put_config(int fd, const char *body, const char *query) {
     if (!body || !*body) return send_error(fd, 400, "Empty request body");
 
     int upload_mb = -1;
+    int log_download = -1;
     char log_level[16] = {0};
     int has_changes = 0;
 
     if (parse_json_int(body, "upload_max_mb", &upload_mb) == 0) {
         if (upload_mb < 1 || upload_mb > 100) return send_error(fd, 400, "upload_max_mb must be 1-100");
         g_upload_max_mb = upload_mb;
+        has_changes = 1;
+    }
+    if (parse_json_int(body, "log_download", &log_download) == 0) {
+        if (log_download != 0 && log_download != 1) return send_error(fd, 400, "log_download must be 0 or 1");
+        g_log_download = log_download;
+        save_persist_conf();
         has_changes = 1;
     }
     if (parse_json_str(body, "log_level", log_level, sizeof(log_level)) == 0) {
@@ -1299,7 +1490,7 @@ static int handle_get_logs(int fd, const char *body, const char *query) {
 }
 
 static int handle_get_services(int fd, const char *body, const char *query) {
-    int telnet_running = (find_pid_by_name("telnetd") > 0);
+    int telnet_running = (find_pid_by_name("telnetd") > 0 || find_pid_by_cmdline("telnetd") > 0);
     int watchdog_exists = (access(XWEBD_WATCHDOG_SH, X_OK) == 0);
     int watchdog_running = (find_pid_by_name("boot_watchdog") > 0 || find_pid_by_cmdline("boot_watchdog.sh") > 0);
     int xwebd_autostart = 0;
@@ -1312,6 +1503,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
     int sair_running = (find_pid_by_name("sair_main") > 0 || find_pid_by_name("sair") > 0);
     int xwebd_running = (find_pid_by_name("xwebd") > 0);
     int usb_lun_enabled = 0;
+    int usb_lun_supported = (access("/sys/class/android_usb/android0/f_mass_storage/lun0/file", F_OK) == 0);
     {
         char lun_buf[256] = "";
         int lf = open("/sys/class/android_usb/android0/f_mass_storage/lun0/file", O_RDONLY);
@@ -1371,7 +1563,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         "\"boot_watchdog\":{\"deployed\":%s,\"running\":%s},"
         "\"xwebd\":{\"running\":%s,\"autostart\":%s},"
         "\"sair\":{\"installed\":%s,\"running\":%s},"
-        "\"usb_lun\":{\"enabled\":%s},"
+        "\"usb_lun\":{\"enabled\":%s,\"supported\":%s},"
         "\"led\":{\"enabled\":%s},"
         "\"audio_precache\":{\"enabled\":%s},"
         "\"custom_ws_url\":\"%s\","
@@ -1382,6 +1574,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         xwebd_running ? "true" : "false", xwebd_autostart ? "true" : "false",
         sair_installed ? "true" : "false", sair_running ? "true" : "false",
         usb_lun_enabled ? "true" : "false",
+        usb_lun_supported ? "true" : "false",
         led_enabled ? "true" : "false",
         precache_enabled ? "true" : "false",
         esc_ws_url,
@@ -1396,27 +1589,19 @@ static int handle_get_services(int fd, const char *body, const char *query) {
 
 
 
-static int is_usb_data_mode(void) {
-    char enable[8] = "";
-    char functions[64] = "";
-    read_file_string("/sys/class/android_usb/android0/enable", enable, sizeof(enable));
-    read_file_string("/sys/class/android_usb/android0/functions", functions, sizeof(functions));
-    return (enable[0] == '1' && strstr(functions, "adb") != NULL);
-}
-
-
 static void save_persist_conf(void) {
     char buf[2048];
     int len = snprintf(buf, sizeof(buf),
                        "usb_lun=%d\ntelnet=%d\nled=%d\nprecache=%d\ncustom_ws_url=%s\n"
-                       "github_proxy_mode=%s\ngithub_proxy_custom=%s\n",
+                       "github_proxy_mode=%s\ngithub_proxy_custom=%s\nlog_download=%d\n",
                        g_persist_usb_lun >= 0 ? g_persist_usb_lun : 0,
                        g_persist_telnet >= 0 ? g_persist_telnet : 1,
                        g_persist_led >= 0 ? g_persist_led : 1,
                        g_persist_precache,
                        g_persist_custom_ws_url,
                        g_persist_github_proxy_mode,
-                       g_persist_github_proxy_custom);
+                       g_persist_github_proxy_custom,
+                       g_log_download ? 1 : 0);
     char tmp_path[256];
     snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", XWEBD_PERSIST_CONF);
     int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
@@ -1477,16 +1662,18 @@ static void load_persist_conf(void) {
             g_persist_github_proxy_custom[i++] = *p++;
         g_persist_github_proxy_custom[i] = '\0';
     }
+    p = strstr(buf, "log_download=");
+    if (p) g_log_download = atoi(p + 13) ? 1 : 0;
 }
 
 static void apply_persist_conf(void) {
     if (g_persist_telnet >= 0) {
         if (!g_persist_telnet) {
-            system("killall telnetd 2>/dev/null");
+            kill_pids_by_cmdline("telnetd");
             XLOG_I(TAG, "恢复Telnet: 关闭");
-        } else if (find_pid_by_name("telnetd") <= 0) {
+        } else if (find_pid_by_name("telnetd") <= 0 && find_pid_by_cmdline("telnetd") <= 0) {
             /* 持久开启态开机自启(原版仅 test.sh 拉起, test.sh 缺失时开机无 telnet) */
-            system("busybox telnetd -p 23 -l /bin/sh 2>/dev/null &");
+            system("/bin/busybox telnetd -p 23 -l /bin/sh </dev/null >/dev/null 2>&1 &");
             XLOG_I(TAG, "恢复Telnet: 开启(开机自启)");
         }
     }
@@ -1524,23 +1711,28 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
     int enable = (strcmp(action, "enable") == 0);
 
     if (strcmp(service, "usb_lun") == 0) {
+        const char *lun_path = "/sys/class/android_usb/android0/f_mass_storage/lun0/file";
+        if (access(lun_path, F_OK) != 0)
+            return send_error(fd, 400, "当前固件不支持 USB 存储卡切换");
+        int lf = open(lun_path, O_WRONLY);
+        if (lf < 0)
+            return send_error(fd, 500, "无法写入 USB 存储卡控制节点");
+        const char *val = enable ? "/dev/mmcblk0p1\n" : "\n";
+        ssize_t wn = write(lf, val, strlen(val));
+        close(lf);
+        if (wn < 0)
+            return send_error(fd, 500, "USB 存储卡切换失败");
         g_persist_usb_lun = enable;
         save_persist_conf();
-        if (is_usb_data_mode()) {
-            if (enable) {
-                system("echo /dev/mmcblk0p1 > /sys/class/android_usb/android0/f_mass_storage/lun0/file");
-            } else {
-                system("echo '' > /sys/class/android_usb/android0/f_mass_storage/lun0/file");
-            }
-            XLOG_I(TAG, "USB LUN: %s (数据传输模式, 已应用)", enable ? "enabled" : "disabled");
-        } else {
-            XLOG_I(TAG, "USB LUN: %s (非数据传输模式, 仅保存设置)", enable ? "enabled" : "disabled");
-        }
+        XLOG_I(TAG, "USB LUN: %s", enable ? "enabled" : "disabled");
     } else if (strcmp(service, "telnet") == 0) {
         if (enable) {
-            system("busybox telnetd -p 23 -l /bin/sh 2>/dev/null");
+            if (find_pid_by_name("telnetd") <= 0 && find_pid_by_cmdline("telnetd") <= 0) {
+                system("/bin/busybox telnetd -p 23 -l /bin/sh </dev/null >/dev/null 2>&1 &");
+                usleep(120000);
+            }
         } else {
-            system("killall telnetd 2>/dev/null");
+            kill_pids_by_cmdline("telnetd");
         }
         g_persist_telnet = enable;
         save_persist_conf();
@@ -2529,10 +2721,13 @@ static const route_t g_routes[] = {
     {"GET",    "/",                        handle_get_index},
     {"GET",    "/index.html",               handle_get_index},
     {"GET",    "/api/ping",                handle_get_ping},
+    {"GET",    "/api/network/test",        handle_get_network_test},
     {"GET",    "/api/version",             handle_get_version},
     {"GET",    "/api/updates/local",       handle_get_updates_local},
     {"GET",    "/api/updates/config",      handle_get_updates_config},
     {"PUT",    "/api/updates/config",      handle_put_updates_config},
+    {"GET",    "/api/assistant/live",      handle_get_assistant_live},
+    {"POST",   "/api/system/repair",       handle_post_system_repair},
     {"GET",    "/api/config",              handle_get_config},
     {"PUT",    "/api/config",              handle_put_config},
     {"GET",    "/api/system",              handle_get_system},
