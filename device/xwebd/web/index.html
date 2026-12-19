@@ -425,6 +425,23 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
   function btnBusy(el, on, text){ if(!el) return; el.disabled=!!on; if(text) el.textContent=text; }
 
   /* ---------- tab switching ---------- */
+  var PLUGIN_TAB_MAP = { files:'files', processes:'procs' };
+  function applyPluginTabs(names){
+    var has = {}; (names || []).forEach(function(n){ has[n] = true; });
+    document.querySelectorAll('#tabs .tab').forEach(function(b){
+      var tab = b.getAttribute('data-tab');
+      if(Object.prototype.hasOwnProperty.call(PLUGIN_TAB_MAP, tab))
+        b.hidden = !has[PLUGIN_TAB_MAP[tab]];
+    });
+    if(state.tab && Object.prototype.hasOwnProperty.call(PLUGIN_TAB_MAP, state.tab) && !has[PLUGIN_TAB_MAP[state.tab]])
+      setTab('status');
+  }
+  async function refreshPluginTabs(){
+    try{
+      var d = await getJson('/api/plugins');
+      applyPluginTabs((d.plugins || []).map(function(p){ return p.name; }));
+    }catch(e){}
+  }
   function setTab(name){
     if(name !== 'plugins' && state.demoTimer){ clearInterval(state.demoTimer); state.demoTimer = null; }
     if(name !== 'assistant' && state.assistantTimer){ clearInterval(state.assistantTimer); state.assistantTimer = null; }
@@ -663,6 +680,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       ]);
       installed = rs[0].plugins || []; eyes = rs[1];
       svcs = rs[2] || {}; bl = rs[3] || {}; wake = rs[4] || {}; batt = rs[5] || {}; bcfg = rs[6] || {}; usbMode = rs[7] || null;
+      applyPluginTabs(installed.map(function(p){ return p.name; }));
     }catch(e){ instBox.innerHTML = '<div class="err">读取插件失败：' + esc(e.message) + '</div>'; return; }
     var installedMap = {}; installed.forEach(function(p){ installedMap[p.name] = p; });
     function pluginStatus(p){ return p.disabled ? pill('已停用','bad') : (p.online ? pill('运行中','ok') : pill('离线','warn')); }
@@ -2180,7 +2198,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
   /* ---------- init ---------- */
   $('linkClock').href = CLOCK + '/';
   $('linkWx').href = WX + '/';
-  $('btnRefresh').onclick = function(){ setTab(state.tab); toast('已刷新'); };
+  $('btnRefresh').onclick = async function(){ await refreshPluginTabs(); setTab(state.tab); toast('已刷新'); };
   bind('btnShow2', showClock);
   (function initTheme(){
     var sw = $('themeSwitch'), lb = $('themeLabel');
@@ -2206,6 +2224,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
   loadUpdateCache();
   loadUpdateConfig();
   setTab('status');
+  refreshPluginTabs();
   setTimeout(function(){ runUpdateCheck({silent:true, auto:true}); }, 3000);
   setInterval(function(){ runUpdateCheck({silent:true, auto:true}); }, 6 * 60 * 60 * 1000);
   setInterval(function(){ if(!document.hidden && state.tab === 'status' && !state.busy){ loadStatus(); loadDiag(); } }, 5000);
