@@ -3,7 +3,7 @@
   "name": "灯控管理",
   "version": "1.0.0",
   "type": "xwplug",
-  "description": "屏幕背光、呼吸灯与按键背光控制（内置插件）",
+  "description": "屏幕背光、头顶呼吸灯与按键背光控制（内置插件）",
   "plugin_name": "lights",
   "plugin_binary": "builtin/xwplug-lights",
   "plugin_size": 53456,
