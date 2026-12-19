@@ -1,19 +1,21 @@
 /**
  * @file xwplug_lights.c
- * @brief 灯控插件（三灯聚合: 屏幕背光 + 呼吸灯 + 按键背光）
+ * @brief 灯控插件（三灯聚合: 屏幕背光 + 呼吸头灯 + 按键背灯总开关）
  *
  * 用户诉求(2026-08-31): 呼吸灯/屏幕背光/按键背光语义同族, 聚合单插件管理。
  * 屏幕背光自 xwplug-backlight 迁入(迁移后旧插件卸载)。
  *
  * 端点(经 /api/plugin/lights/<sub> 或旧路径改写访问):
- *   GET /state   -> {"backlight":{...},"led":{"enabled":B},"key_backlight":{"enabled":B|null}}
+ *   GET /state   -> {"backlight":{...},"led":{"enabled":B},"key_backlight":{"enabled":B,"hardware":B|null}}
  *   PUT /backlight {"enable":N,"brightness":N} -> 屏幕背光, 持久化
- *   PUT /led      {"enable":N} -> 呼吸灯(unix socket 0x2cec -> mqtt_custom_server), 持久化
- *   PUT /key_backlight {"enable":N} -> 按键背光(sysfs, 0=亮 1=灭), 不持久化(同原内置行为)
+ *   PUT /led      {"enable":N} -> 呼吸头灯(unix socket 0x2cec -> mqtt_custom_server), 持久化
+ *   PUT /key_backlight {"enable":N} -> 按键背灯总开关(持久化); 关闭后任何场景不得点亮,
+ *                                      开启后按当前屏幕亮灭状态控制硬件
  *
  * 持久化走插件自有配置 xwplug_lights.conf;
- * 开机恢复: backlight 直接应用; led 由 fork 子进程重试(mqtt_custom_server
- * 启动时序晚于插件, plug_init 内 3s 探测窗口不允许阻塞等待)。
+ * 开机恢复: backlight 直接应用; key_enable 根据当前屏幕状态应用;
+ * led 由 fork 子进程重试(mqtt_custom_server 启动时序晚于插件,
+ * plug_init 内 3s 探测窗口不允许阻塞等待)。
  */
 
 #include "xwplug_common.h"
@@ -25,7 +27,11 @@
 #define BL_MAXVAL      900
 /* 路径/范围修正(2026-08-31): 实测 owl_backlight, max_brightness=900;
  * 旧插件路径 backlight/ 不存在(GET 一直兜底假值 150, PUT 从未写成功) */
+/* bl_onoff 实际极性: 1=亮, 0=灭 */
 #define KEYBL_SYSFS    "/sys/class/input/input2/bl_onoff"
+#define KEYBL_ON       "1"
+#define KEYBL_OFF      "0"
+#define BL_POWER_SYSFS "/sys/class/backlight/owl_backlight/bl_power"
 #define LED_SOCK       "/tmp/service/mqtt_custom_server"
 #define PLUG           "lights"
 
@@ -140,6 +146,15 @@ int plug_init(void)
             }
         }
     }
+
+    /* 按键背灯总开关: 关机后禁止点亮; 开启时按当前屏幕状态应用(息屏保持灭) */
+    int key_en = xwplug_conf_get(PLUG, "key_enable", 1);
+    if (!key_en) {
+        sysfs_write(KEYBL_SYSFS, KEYBL_OFF);
+    } else {
+        int bp = sysfs_read_int(BL_POWER_SYSFS, 1);
+        sysfs_write(KEYBL_SYSFS, bp == 1 ? KEYBL_OFF : KEYBL_ON);
+    }
     return 0;
 }
 
@@ -229,7 +244,13 @@ static int handle_key_backlight(const xwplug_req_t *req, char *resp, int resp_si
             snprintf(resp, resp_size, "{\"error\":\"Missing enable field\"}");
             return 400;
         }
-        if (sysfs_write(KEYBL_SYSFS, enable ? "0" : "1") != 0) {
+        xwplug_conf_set(PLUG, "key_enable", enable);
+        const char *val = KEYBL_OFF;
+        if (enable) {
+            int bp = sysfs_read_int(BL_POWER_SYSFS, 1);
+            val = (bp == 1) ? KEYBL_OFF : KEYBL_ON;
+        }
+        if (sysfs_write(KEYBL_SYSFS, val) != 0) {
             snprintf(resp, resp_size, "{\"error\":\"sysfs write fail\"}");
             return 500;
         }
@@ -245,14 +266,14 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
     if (strcmp(req->path, "/state") == 0 && strcmp(req->method, "GET") == 0) {
         int bl_en = xwplug_conf_get(PLUG, "backlight_enable", 0);
         int led_en = xwplug_conf_get(PLUG, "led_enable", -1);
-        int kb = sysfs_read_int(KEYBL_SYSFS, -1);
+        int key_master = xwplug_conf_get(PLUG, "key_enable", 1) ? 1 : 0;
         snprintf(resp, resp_size,
                  "{\"backlight\":{\"enable\":%d,\"brightness\":%d},"
                  "\"led\":{\"enabled\":%s},"
                  "\"key_backlight\":{\"enabled\":%s}}",
                  bl_en, bl_read_cur(),
                  led_en < 0 ? "null" : (led_en ? "true" : "false"),
-                 kb < 0 ? "null" : ((kb == 0) ? "true" : "false"));
+                 key_master ? "true" : "false");
         return 200;
     }
     if (strcmp(req->path, "/backlight") == 0)

@@ -97,14 +97,14 @@
     {
       "id": "lights",
       "name": "灯控管理",
-      "version": "1.0.0",
+      "version": "1.1.0",
       "type": "xwplug",
-      "description": "屏幕背光、头顶呼吸灯与按键背光控制（内置插件）",
+      "description": "?????????????????????????",
       "manifest": "builtin/lights.json",
       "file": "builtin/xwplug-lights",
       "plugin_name": "lights",
-      "size": 53456,
-      "sha256": "112c963adede1444c2b5a068cb74da5a5537ad4114a4fabcee1fd057bfd2126b"
+      "size": 53584,
+      "sha256": "8dd23bc7164630d64bc201ee4596efd3dc615277a1789b9c533f893ad11fd1af"
     },
     {
       "id": "procs",
@@ -115,8 +115,8 @@
       "manifest": "builtin/procs.json",
       "file": "builtin/xwplug-procs",
       "plugin_name": "procs",
-      "size": 9544,
-      "sha256": "9919ada0ca96a85ddbd1a0f5784dcc538ffa9d11f3570d2aea06ccb0ece64085"
+      "size": 55108,
+      "sha256": "830672b12fc68dc11d0ca523331da4a37352a0ed98a34da2b17654e0376c9ba8"
     },
     {
       "id": "usb",

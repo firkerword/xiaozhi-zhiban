@@ -58,6 +58,7 @@
 #define GOODIX_KEY_BACK    30
 #define GOODIX_KEY_WAKE    167  /* ?????(KEY_RECORD) */
 #define KEY_BL_PATH        "/sys/class/input/input2/bl_onoff"
+#define LIGHTS_CONF_PATH   "/var/upgrade/xwplug_lights.conf"
 
 #define CPUFREQ_MAX_PATH   "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
 #define SLEEP_CPU_MAX      240000
@@ -2995,10 +2996,29 @@ static void render_clock_into_fb(void)
 }
 
 /* ---------------- 状态切换 ---------------- */
+static int key_backlight_master_enabled(void)
+{
+    /* 灯控插件配置 key_enable=0 表示按键背灯总开关关闭，任何场景不得点亮；
+     * 插件未安装/无配置时默认允许场景控制。 */
+    FILE *f = fopen(LIGHTS_CONF_PATH, "r");
+    if (!f) return 1;
+    char line[128];
+    int val = 1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "key_enable=", 11) == 0) {
+            val = atoi(line + 11) ? 1 : 0;
+            break;
+        }
+    }
+    fclose(f);
+    return val;
+}
+
 static void set_key_backlight(int on)
 {
-    /* ?? bl_onoff: 0=?, 1=? */
-    write_sysfs_int(KEY_BL_PATH, on ? 0 : 1);
+    /* bl_onoff 实际极性: 1=亮, 0=灭 */
+    if (on && !key_backlight_master_enabled()) on = 0;
+    write_sysfs_int(KEY_BL_PATH, on ? 1 : 0);
 }
 
 static void set_backlight_on(void)

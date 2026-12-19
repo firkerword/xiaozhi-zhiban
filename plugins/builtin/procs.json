@@ -6,6 +6,6 @@
   "description": "设备进程清单查看与启停控制（内置插件）",
   "plugin_name": "procs",
   "plugin_binary": "builtin/xwplug-procs",
-  "plugin_size": 9544,
-  "plugin_sha256": "9919ada0ca96a85ddbd1a0f5784dcc538ffa9d11f3570d2aea06ccb0ece64085"
+  "plugin_size": 55108,
+  "plugin_sha256": "830672b12fc68dc11d0ca523331da4a37352a0ed98a34da2b17654e0376c9ba8"
 }

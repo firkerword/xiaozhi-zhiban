@@ -24,6 +24,7 @@
 #define BL_POWER      BL_BASE "bl_power"
 #define BL_BRIGHTNESS BL_BASE "brightness"
 #define KEY_BL_PATH   "/sys/class/input/input2/bl_onoff"
+#define LIGHTS_CONF_PATH "/var/upgrade/xwplug_lights.conf"
 
 #define POLL_INTERVAL_MS 500
 
@@ -136,6 +137,30 @@ static int write_sysfs(const char *path, const char *val)
     ssize_t n = write(fd, val, strlen(val));
     close(fd);
     return n > 0 ? 0 : -1;
+}
+
+static int key_backlight_master_enabled(void)
+{
+    /* 灯控插件 key_enable=0 表示按键背灯总开关关闭，任何场景不得点亮 */
+    FILE *f = fopen(LIGHTS_CONF_PATH, "r");
+    if (!f) return 1;
+    char line[128];
+    int val = 1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "key_enable=", 11) == 0) {
+            val = atoi(line + 11) ? 1 : 0;
+            break;
+        }
+    }
+    fclose(f);
+    return val;
+}
+
+static void key_bl_set(int on)
+{
+    /* bl_onoff 实际极性: 1=亮, 0=灭 */
+    if (on && !key_backlight_master_enabled()) on = 0;
+    write_sysfs(KEY_BL_PATH, on ? "1" : "0");
 }
 
 static void wake_launcher_screensaver(int keep_panel_off)
@@ -330,7 +355,7 @@ static void screen_off_apply(void)
     g_dc.saved_brightness = read_brightness(200);
     if (write_sysfs(BL_POWER, "1") == 0)
     {
-        write_sysfs(KEY_BL_PATH, "1");
+        key_bl_set(0);
         g_dc.screen_off = 1;
         PLOG_I("DISP", "息屏 (saved brightness=%d)", g_dc.saved_brightness);
     }
@@ -344,7 +369,7 @@ static void screen_on_restore(const char *reason)
     snprintf(buf, sizeof(buf), "%d", g_dc.saved_brightness > 0 ? g_dc.saved_brightness : 200);
     write_sysfs(BL_POWER, "0");
     write_sysfs(BL_BRIGHTNESS, buf);
-    write_sysfs(KEY_BL_PATH, "0");
+    key_bl_set(1);
     g_dc.screen_off = 0;
     PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
 }
@@ -360,7 +385,7 @@ static void screen_force_on_external(const char *reason)
     snprintf(buf, sizeof(buf), "%d", br);
     write_sysfs(BL_POWER, "0");
     write_sysfs(BL_BRIGHTNESS, buf);
-    write_sysfs(KEY_BL_PATH, "0");
+    key_bl_set(1);
     g_dc.saved_brightness = br;
     g_dc.screen_off = 0;
     PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
@@ -399,7 +424,7 @@ void display_ctrl_start(void)
      * (2026-10-13 采纳 onlytoy fork 同款修复) */
     if (read_bl_power() == 1)
     {
-        write_sysfs(KEY_BL_PATH, "1");
+        key_bl_set(0);
         g_dc.screen_off = 1;
         g_dc.saved_brightness = read_brightness(200);
         PLOG_I("DISP", "启动同步: 硬件为息屏态(热更新残留), screen_off=1");
@@ -456,13 +481,13 @@ void display_ctrl_wake_display(const char *reason)
         write_sysfs(BL_POWER, "1");
         screen_force_on_external(why);
         if (read_bl_power() == 0)
-            write_sysfs(KEY_BL_PATH, "0");
+            key_bl_set(1);
     } else if (read_bl_power() == 1) {
         screen_force_on_external(why);
         if (read_bl_power() == 0)
-            write_sysfs(KEY_BL_PATH, "0");
+            key_bl_set(1);
     } else {
-        write_sysfs(KEY_BL_PATH, "0");
+        key_bl_set(1);
     }
     int sr = sys_screensaver_exit();
     if (sr != 0)
@@ -516,7 +541,7 @@ int display_ctrl_manual_off(void)
         return -1;
     }
     /* 已是息屏(自动/手动)态: 升级为手动标志(会话结束不亮) */
-    write_sysfs(KEY_BL_PATH, "1");
+    key_bl_set(0);
     g_dc.manual_off = 1;
     return 0;
 }
