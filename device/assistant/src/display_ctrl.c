@@ -330,7 +330,7 @@ static void screen_off_apply(void)
     g_dc.saved_brightness = read_brightness(200);
     if (write_sysfs(BL_POWER, "1") == 0)
     {
-        write_sysfs(KEY_BL_PATH, "0");
+        write_sysfs(KEY_BL_PATH, "1");
         g_dc.screen_off = 1;
         PLOG_I("DISP", "息屏 (saved brightness=%d)", g_dc.saved_brightness);
     }
@@ -344,7 +344,7 @@ static void screen_on_restore(const char *reason)
     snprintf(buf, sizeof(buf), "%d", g_dc.saved_brightness > 0 ? g_dc.saved_brightness : 200);
     write_sysfs(BL_POWER, "0");
     write_sysfs(BL_BRIGHTNESS, buf);
-    write_sysfs(KEY_BL_PATH, "1");
+    write_sysfs(KEY_BL_PATH, "0");
     g_dc.screen_off = 0;
     PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
 }
@@ -360,7 +360,7 @@ static void screen_force_on_external(const char *reason)
     snprintf(buf, sizeof(buf), "%d", br);
     write_sysfs(BL_POWER, "0");
     write_sysfs(BL_BRIGHTNESS, buf);
-    write_sysfs(KEY_BL_PATH, "1");
+    write_sysfs(KEY_BL_PATH, "0");
     g_dc.saved_brightness = br;
     g_dc.screen_off = 0;
     PLOG_I("DISP", "亮屏 (%s, brightness=%s)", reason, buf);
@@ -399,7 +399,7 @@ void display_ctrl_start(void)
      * (2026-10-13 采纳 onlytoy fork 同款修复) */
     if (read_bl_power() == 1)
     {
-        write_sysfs(KEY_BL_PATH, "0");
+        write_sysfs(KEY_BL_PATH, "1");
         g_dc.screen_off = 1;
         g_dc.saved_brightness = read_brightness(200);
         PLOG_I("DISP", "启动同步: 硬件为息屏态(热更新残留), screen_off=1");
@@ -456,13 +456,13 @@ void display_ctrl_wake_display(const char *reason)
         write_sysfs(BL_POWER, "1");
         screen_force_on_external(why);
         if (read_bl_power() == 0)
-            write_sysfs(KEY_BL_PATH, "1");
+            write_sysfs(KEY_BL_PATH, "0");
     } else if (read_bl_power() == 1) {
         screen_force_on_external(why);
         if (read_bl_power() == 0)
-            write_sysfs(KEY_BL_PATH, "1");
+            write_sysfs(KEY_BL_PATH, "0");
     } else {
-        write_sysfs(KEY_BL_PATH, "1");
+        write_sysfs(KEY_BL_PATH, "0");
     }
     int sr = sys_screensaver_exit();
     if (sr != 0)
@@ -516,7 +516,7 @@ int display_ctrl_manual_off(void)
         return -1;
     }
     /* 已是息屏(自动/手动)态: 升级为手动标志(会话结束不亮) */
-    write_sysfs(KEY_BL_PATH, "0");
+    write_sysfs(KEY_BL_PATH, "1");
     g_dc.manual_off = 1;
     return 0;
 }

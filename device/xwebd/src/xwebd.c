@@ -1096,7 +1096,7 @@ static int handle_get_system(int fd, const char *body, const char *query) {
     {
         char bl_buf[8] = {0};
         if (read_file_string("/sys/class/input/input2/bl_onoff", bl_buf, sizeof(bl_buf)) > 0) {
-            key_backlight = (bl_buf[0] == '1') ? 1 : 0;
+            key_backlight = (bl_buf[0] == '0') ? 1 : 0;
         }
     }
 
@@ -1353,7 +1353,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         } else {
             char bl_buf[8] = {0};
             if (read_file_string("/sys/class/input/input2/bl_onoff", bl_buf, sizeof(bl_buf)) > 0) {
-                key_backlight_enabled = (bl_buf[0] == '1') ? 1 : 0;
+                key_backlight_enabled = (bl_buf[0] == '0') ? 1 : 0;
             }
         }
     }
@@ -1607,7 +1607,7 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
         }
         int bl_fd = open("/sys/class/input/input2/bl_onoff", O_WRONLY);
         if (bl_fd >= 0) {
-            write(bl_fd, enable ? "1" : "0", 1);
+            write(bl_fd, enable ? "0" : "1", 1);
             close(bl_fd);
             XLOG_I(TAG, "按键背光: %s", enable ? "enabled" : "disabled");
         } else {

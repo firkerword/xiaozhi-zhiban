@@ -2997,7 +2997,8 @@ static void render_clock_into_fb(void)
 /* ---------------- 状态切换 ---------------- */
 static void set_key_backlight(int on)
 {
-    write_sysfs_int(KEY_BL_PATH, on ? 1 : 0);
+    /* ?? bl_onoff: 0=?, 1=? */
+    write_sysfs_int(KEY_BL_PATH, on ? 0 : 1);
 }
 
 static void set_backlight_on(void)

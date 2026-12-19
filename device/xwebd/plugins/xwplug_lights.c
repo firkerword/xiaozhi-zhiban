@@ -9,7 +9,7 @@
  *   GET /state   -> {"backlight":{...},"led":{"enabled":B},"key_backlight":{"enabled":B|null}}
  *   PUT /backlight {"enable":N,"brightness":N} -> 屏幕背光, 持久化
  *   PUT /led      {"enable":N} -> 呼吸灯(unix socket 0x2cec -> mqtt_custom_server), 持久化
- *   PUT /key_backlight {"enable":N} -> 按键背光(sysfs), 不持久化(同原内置行为)
+ *   PUT /key_backlight {"enable":N} -> 按键背光(sysfs, 0=亮 1=灭), 不持久化(同原内置行为)
  *
  * 持久化走插件自有配置 xwplug_lights.conf;
  * 开机恢复: backlight 直接应用; led 由 fork 子进程重试(mqtt_custom_server
@@ -229,7 +229,7 @@ static int handle_key_backlight(const xwplug_req_t *req, char *resp, int resp_si
             snprintf(resp, resp_size, "{\"error\":\"Missing enable field\"}");
             return 400;
         }
-        if (sysfs_write(KEYBL_SYSFS, enable ? "1" : "0") != 0) {
+        if (sysfs_write(KEYBL_SYSFS, enable ? "0" : "1") != 0) {
             snprintf(resp, resp_size, "{\"error\":\"sysfs write fail\"}");
             return 500;
         }
@@ -252,7 +252,7 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
                  "\"key_backlight\":{\"enabled\":%s}}",
                  bl_en, bl_read_cur(),
                  led_en < 0 ? "null" : (led_en ? "true" : "false"),
-                 kb < 0 ? "null" : (kb ? "true" : "false"));
+                 kb < 0 ? "null" : ((kb == 0) ? "true" : "false"));
         return 200;
     }
     if (strcmp(req->path, "/backlight") == 0)

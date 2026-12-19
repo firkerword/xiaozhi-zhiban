@@ -6,6 +6,6 @@
   "description": "屏幕背光、呼吸灯与按键背光控制（内置插件）",
   "plugin_name": "lights",
   "plugin_binary": "builtin/xwplug-lights",
-  "plugin_size": 53312,
-  "plugin_sha256": "621e1637249170709b9d0a78ababdccb40528b9026969f8510f778e0620412cc"
+  "plugin_size": 53456,
+  "plugin_sha256": "112c963adede1444c2b5a068cb74da5a5537ad4114a4fabcee1fd057bfd2126b"
 }

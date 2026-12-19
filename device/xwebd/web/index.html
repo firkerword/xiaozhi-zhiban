@@ -211,26 +211,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 
   <section id="view-plugins" class="view" hidden>
     <div class="card" id="pluginsInstalled"><div class="loading">加载插件列表…</div></div>
-    <div class="card" id="pluginProxyCard">
-      <div class="card-head"><h2>GitHub 代理设置</h2><span class="hint">插件仓库与表情包下载线路</span></div>
-      <div class="form-grid">
-        <label class="field">下载线路
-          <select id="pluginProxyMode">
-            <option value="direct">直连 GitHub</option>
-            <option value="ghproxy">ghproxy.net</option>
-            <option value="ghproxy_com">gh-proxy.com</option>
-            <option value="ghfast">ghfast.top</option>
-          </select>
-        </label>
-      </div>
-      <div class="actions" style="margin-top:10px;align-items:center;flex-wrap:wrap">
-        <button class="btn sm primary" id="btnPluginProxySave" type="button">保存代理设置</button>
-        <span class="hint" id="pluginProxyState">当前：直连 GitHub</span>
-        <input id="localPluginFile" type="file" style="display:none" accept=".zip,.xwplug,.bin,application/zip,application/octet-stream">
-        <button class="btn sm" id="localPluginBtn" type="button" style="margin-left:auto">本地安装插件包</button>
-      </div>
+    <div class="card" id="pluginsRepoCard">
+      <div class="card-head"><h2>插件仓库 · 可安装</h2><div class="actions"><span class="hint" id="repoSourceHint"></span><button class="btn sm" id="repoReload" type="button">刷新插件源</button><input id="localPluginFile" type="file" style="display:none" accept=".zip,.xwplug,.bin,application/zip,application/octet-stream"><button class="btn sm" id="localPluginBtn" type="button">本地安装插件包</button></div></div>
+      <div id="pluginsRepo"><div class="loading">加载插件仓库…</div></div>
     </div>
-    <div class="card" id="pluginsRepo"><div class="loading">加载插件仓库…</div></div>
   </section>
 
   <section id="view-assistant" class="view" hidden>
@@ -291,12 +275,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     return prefix ? (prefix + url) : url;
   }
   function renderPluginProxyUI(){
-    var sel = $('pluginProxyMode'), st = $('pluginProxyState');
+    var sel = $('updateProxyMode');
     if(sel) sel.value = GITHUB_PROXY_PRESETS.hasOwnProperty(proxyCfg.mode) ? proxyCfg.mode : 'direct';
-    if(st){
-      var p = githubProxyPrefix();
-      st.textContent = p ? ('当前：' + p) : '当前：直连 GitHub';
-    }
   }
   async function loadPluginProxyCfg(){
     try{
@@ -308,25 +288,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     }
     renderPluginProxyUI();
   }
-  async function savePluginProxyCfg(){
-    var sel = $('pluginProxyMode'), btn = $('btnPluginProxySave');
-    var mode = sel ? sel.value : 'direct';
+  async function saveUpdateProxyMode(mode){
     if(!GITHUB_PROXY_PRESETS.hasOwnProperty(mode)) mode = 'direct';
-    btnBusy(btn, true, '保存中…');
-    try{
-      await getJson('/api/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ github_proxy_mode:mode, github_proxy_custom:'' }) });
-      proxyCfg.mode = mode; proxyCfg.custom = '';
-      renderPluginProxyUI();
-      state.repo = null;
-      clearUpdateCache();
-      toast('GitHub 代理设置已保存');
-      loadPlugins();
-      setTimeout(function(){ runUpdateCheck({silent:true, auto:true}); }, 800);
-    }catch(e){
-      toast('保存代理设置失败：' + e.message);
-    }finally{
-      btnBusy(btn, false, '保存代理设置');
-    }
+    await getJson('/api/config', { method:'PUT', headers:{'Content-Type':'application/json'}, body:JSON.stringify({ github_proxy_mode:mode, github_proxy_custom:'' }) });
+    proxyCfg.mode = mode; proxyCfg.custom = '';
+    renderPluginProxyUI();
   }
   var state = { tab:'status', filesPath:'/var/upgrade', logSource:'1', repo:null, busy:false, demoTimer:null, demoBusy:false,
                 updateCheck:null, updateChecking:false, updateError:'', updateBusy:false, updateCheckedAt:0, updateConfig:null };
@@ -567,9 +533,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     if(state.demoTimer){ clearInterval(state.demoTimer); state.demoTimer = null; }
     await loadPluginProxyCfg();
     await loadUpdateConfig();
-    var instBox = $('pluginsInstalled'), repoBox = $('pluginsRepo');
+    var instBox = $('pluginsInstalled'), repoBox = $('pluginsRepo'), repoHint = $('repoSourceHint');
     instBox.innerHTML = '<div class="loading">加载已安装插件…</div>';
     repoBox.innerHTML = '<div class="loading">加载插件仓库…</div>';
+    if(repoHint) repoHint.textContent = '';
     var installed = [], eyes = null, svcs = {}, bl = {}, wake = {}, batt = {}, bcfg = {};
     try{
       var rs = await Promise.all([
@@ -899,8 +866,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         if(p.manifest){ try{ manifests[p.id] = await getJson(repoUrl(p.manifest) + bust); }catch(e){} }
       }));
       state.repo = {plugins:plugins, manifests:manifests};
-      var rhtml = '<div class="card-head"><h2>插件仓库 · 可安装</h2><div class="actions"><span class="hint">'+esc(idx.repo || 'firkerword/xiaozhi-zhiban')+' · '+esc(idx.updated || '')+'</span><button class="btn sm" id="repoReload" type="button">刷新插件源</button></div></div>';
-      rhtml += '<div class="plugin-grid">' + plugins.map(function(p){
+      if(repoHint) repoHint.textContent = (idx.repo || 'firkerword/xiaozhi-zhiban') + ' · ' + (idx.updated || '');
+      var rhtml = '<div class="plugin-grid">' + plugins.map(function(p){
         var mf = manifests[p.id] || {};
         var inst = !!installedMap[p.plugin_name || p.id];
         var typeLabel = p.type === 'eyes_style' ? '表情包风格包' : (p.type === 'sticker_pack' ? '表情包资源包' : 'xwplug 插件');
@@ -924,7 +891,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         var btnLabel = p.type === 'sticker_pack' ? (inst ? '重新安装表情包' : '安装表情包') : (inst ? '更新 / 重新安装' : '安装到设备');
         var autoOn = !!(state.updateConfig && state.updateConfig.plugins && state.updateConfig.plugins[p.id]);
         var autoDisabled = !(state.updateConfig && state.updateConfig.auto_all);
-        var autoTitle = autoDisabled ? '总开关关闭时不自动更新（请到 系统 → 整体更新检测 开启总开关）' : '自动检测并更新';
+        var autoTitle = autoDisabled ? '总开关关闭时不自动更新（请到 系统 → 系统更新 开启总开关）' : '自动检测并更新';
         return '<div class="plugin-card"><h3>'+esc(p.name || p.id)+' '+(inst?pill('已安装','ok'):pill('未安装','muted'))+'</h3>' +
           '<div class="tags">'+tags.map(function(t){return '<span class="pill muted">'+esc(t)+'</span>';}).join('')+'</div>' +
           '<div class="pmeta">'+esc(p.description || mf.description || '')+'</div>' + sh +
@@ -932,11 +899,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
           '<label class="hint" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-left:8px" title="'+autoTitle+'"><input class="switch" type="checkbox" data-auto-plugin="'+esc(p.id)+'"'+(autoOn?' checked':'')+(autoDisabled?' disabled':'')+'>自动更新</label></div></div>';
       }).join('') + '</div>';
       repoBox.innerHTML = rhtml;
-      bind('repoReload', function(){ state.repo = null; loadPlugins(); });
       repoBox.querySelectorAll('[data-repo-install]').forEach(function(b){ b.addEventListener('click', function(){ installRepoPlugin(b.getAttribute('data-repo-install'), b); }); });
       repoBox.querySelectorAll('[data-auto-plugin]').forEach(function(sw){ sw.addEventListener('change', function(){ togglePluginAuto(sw.getAttribute('data-auto-plugin'), sw.checked, sw); }); });
     }catch(e){
-      repoBox.innerHTML = '<div class="card-head"><h2>插件仓库 · 可安装</h2></div><div class="banner warn">无法读取插件仓库：' + esc(e.message) + '（请在插件页上方设置 GitHub 代理后点击“刷新插件源”重试）</div>';
+      if(repoHint) repoHint.textContent = '';
+      repoBox.innerHTML = '<div class="banner warn">无法读取插件仓库：' + esc(e.message) + '（请在「系统 → 系统更新」检查 GitHub 线路，或点击“刷新插件源”重试；也可使用右上角“本地安装插件包”）</div>';
     }
   }
   async function saveLocalPluginMeta(id, mf){
@@ -1517,7 +1484,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     await loadUpdateConfig();
     if(!state.updateConfig.auto_all){
       if(el) el.checked = !on;
-      toast('请先在「系统 → 整体更新检测」开启自动检测并更新总开关');
+      toast('请先在「系统 → 系统更新」开启自动检测并更新总开关');
       return;
     }
     state.updateConfig.plugins[id] = !!on;
@@ -1600,10 +1567,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   }
   function renderUpdatePanel(){
     var hint = $('updateHint'), sum = $('updateSummary'), list = $('updateList');
-    var chkBtn = $('btnUpdateCheck'), allBtn = $('btnUpdateAll'), autoEl = $('updateAutoAll');
+    var chkBtn = $('btnUpdateCheck'), allBtn = $('btnUpdateAll'), autoEl = $('updateAutoAll'), proxyEl = $('updateProxyMode');
     if(!hint || !list) return;
     var cfg = state.updateConfig || {auto_all:false, plugins:{}};
     if(autoEl){ autoEl.checked = !!cfg.auto_all; autoEl.disabled = state.updateBusy || state.updateChecking; }
+    if(proxyEl){ proxyEl.value = GITHUB_PROXY_PRESETS.hasOwnProperty(proxyCfg.mode) ? proxyCfg.mode : 'direct'; proxyEl.disabled = state.updateBusy || state.updateChecking; }
     var chk = state.updateCheck;
     var needCount = chk ? (chk.components || []).filter(function(c){ return c.needsUpdate; }).length : 0;
     if(chkBtn){ chkBtn.disabled = state.updateChecking || state.updateBusy; chkBtn.textContent = state.updateChecking ? '检测中…' : '检查更新'; }
@@ -1744,6 +1712,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       var rs = await Promise.all([getJson('/api/version'), getJson('/api/config'), getJson('/api/services')]);
       var ver = rs[0], cfg = rs[1], svcs = rs[2];
       await loadUpdateConfig();
+      await loadPluginProxyCfg();
       function svcRow(label, key, on, checked, canToggle, hint){
         return '<div class="toggle-row"><span>'+esc(label)+' '+(on?pill('开启','ok'):pill('关闭','muted'))+(hint?' <span class="hint">'+esc(hint)+'</span>':'')+'</span>' +
           (canToggle ? '<input class="switch" type="checkbox" data-svc="'+esc(key)+'"'+(checked?' checked':'')+'>' : '') + '</div>';
@@ -1760,23 +1729,34 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             svcRow('面板开机自启动','autostart',!!(svcs.xwebd && svcs.xwebd.autostart),!!(svcs.xwebd && svcs.xwebd.autostart),true,'写入 test.sh') +
             svcRow('语音助手 sair','sair',!!(svcs.sair && svcs.sair.running),false,false,'受保护') +
             svcRow('Telnet 终端','telnet',!!(svcs.telnet && svcs.telnet.running),!!(svcs.telnet && svcs.telnet.running),true,'调试用') +
-            svcRow('呼吸灯','led',!!(svcs.led && svcs.led.enabled),!!(svcs.led && svcs.led.enabled),true) +
-            svcRow('按键背光','key_backlight',!!(svcs.key_backlight && svcs.key_backlight.enabled),!!(svcs.key_backlight && svcs.key_backlight.enabled),true) +
             svcRow('USB 存储卡','usb_lun',!!(svcs.usb_lun && svcs.usb_lun.enabled),!!(svcs.usb_lun && svcs.usb_lun.enabled),true) +
             svcRow('音频预缓存','audio_precache',!!(svcs.audio_precache && svcs.audio_precache.enabled),!!(svcs.audio_precache && svcs.audio_precache.enabled),true) +
             svcRow('启动看门狗','boot_watchdog',!!(svcs.boot_watchdog && svcs.boot_watchdog.deployed),false,false,(svcs.boot_watchdog && svcs.boot_watchdog.running) ? '运行中' : '安全机制·受保护') +
           '</div></div>' +
         '</div>' +
-        '<div class="card" id="sysUpdateCard"><div class="card-head"><h2>整体更新检测</h2><div class="actions"><span class="hint" id="updateHint">尚未检测</span><label class="hint" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:400"><input class="switch" id="updateAutoAll" type="checkbox">自动检测并更新</label><button class="btn sm" id="btnUpdateCheck" type="button">检查更新</button><button class="btn sm primary" id="btnUpdateAll" type="button">更新全部</button></div></div>' +
+        '<div class="card" id="sysUpdateCard"><div class="card-head"><h2>系统更新</h2><div class="actions"><span class="hint" id="updateHint">尚未检测</span><label class="hint" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:400"><input class="switch" id="updateAutoAll" type="checkbox">自动检测并更新</label><select id="updateProxyMode" title="GitHub 下载线路（插件页与系统更新共用）" style="height:30px;max-width:118px;background:#0c1526;border:1px solid var(--line);border-radius:8px;color:var(--text);font-size:12px;padding:0 6px"><option value="direct">直连 GitHub</option><option value="ghproxy">ghproxy.net</option><option value="ghproxy_com">gh-proxy.com</option><option value="ghfast">ghfast.top</option></select><button class="btn sm" id="btnUpdateCheck" type="button">检查更新</button><button class="btn sm primary" id="btnUpdateAll" type="button">更新全部</button></div></div>' +
           '<div class="hint" id="updateSummary" style="margin-bottom:8px"></div>' +
           '<div id="updateList"></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><h2>设备维护</h2><span class="hint">危险操作需确认</span></div>' +
           '<div class="actions"><button class="btn sm" id="sysCleanup" type="button">清理垃圾文件</button><button class="btn sm danger" id="sysReboot" type="button">重启设备</button><button class="btn sm danger" id="sysPoweroff" type="button">关机</button></div>' +
-          '<div class="hint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。插件与表情包安装/自动更新开关请在「插件」页操作；xwebd、sair、xclock 更新请使用上方「整体更新检测」。</div>' +
+          '<div class="hint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。插件与表情包安装/自动更新开关请在「插件」页操作；呼吸灯/按键背光等灯光控制请在插件页「灯控管理」中设置；xwebd、sair、xclock 更新请使用上方「系统更新」。</div>' +
         '</div>';
       bind('btnUpdateCheck', function(){ runUpdateCheck({silent:false}); });
       bind('btnUpdateAll', updateAllComponents);
+      bind('updateProxyMode', async function(){
+        var sel = $('updateProxyMode'); var mode = sel ? sel.value : 'direct';
+        try{
+          await saveUpdateProxyMode(mode);
+          clearUpdateCache();
+          toast('GitHub 线路已保存：' + (githubProxyPrefix() || '直连 GitHub'));
+          runUpdateCheck({silent:true, auto:true});
+          state.repo = null;
+        }catch(e){
+          toast('保存 GitHub 线路失败：' + e.message);
+          renderPluginProxyUI();
+        }
+      });
       bind('updateAutoAll', async function(){
         var el = $('updateAutoAll'); var on = el.checked;
         await loadUpdateConfig();
@@ -1828,7 +1808,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   $('btnShow').onclick = showClock;
   bind('btnShow2', showClock);
   bind('clockRefresh', loadStyles);
-  bind('btnPluginProxySave', savePluginProxyCfg);
+  bind('repoReload', function(){ state.repo = null; loadPlugins(); });
   bind('localPluginBtn', function(){ var fi = $('localPluginFile'); if(fi){ fi.value = ''; fi.click(); } });
   (function(){
     var fi = $('localPluginFile');
