@@ -9,6 +9,7 @@
     python tool.py install [install.py 的参数...]
     python tool.py update --host <设备IP> [--dry-run] [--force]
     python tool.py check --host <设备IP>
+    python tool.py fix-wake --host <设备IP> [--dry-run] [--yes] [--reboot]
     python tool.py help
 
 菜单功能：
@@ -17,6 +18,7 @@
   3. 设备检查：只读检查连接、版本、运行状态、插件、空间等
   4. 帮助：使用说明与常见问题
   5. 设置设备 IP：保存默认设备地址，下次自动使用
+  6. 语音唤醒修复：旧固件 asr_engine_init 失败 / DUI 授权修复（调用 fix_wake.py）
   0. 退出
 """
 
@@ -442,6 +444,41 @@ def interactive_update():
         print("\n[一键工具] 更新未完成（退出码 %s），请查看上方日志。" % rc)
 
 
+def interactive_fix_wake():
+    print("\n[语音唤醒修复] 旧固件 DUI 授权兼容")
+    print("适用：安装后语音唤醒没反应，或日志出现 asr_engine_init失败、")
+    print("      decrypt device profile failed、deviceProfile or productKey is needed。")
+    print("工具会先只读诊断，再询问是否自动修复；支持 USB ADB 或无线连接。\n")
+
+    adb, serial, _adb_ip = try_adb_host()
+    host = None
+    if adb and serial:
+        print("检测到已连接的 USB ADB 设备。")
+        ans = ask_yes_no("使用 USB ADB 直接修复？（选否则输入设备 IP 无线修复）", True)
+        if ans is None:
+            return
+        if not ans:
+            host = resolve_host()
+            if not host:
+                print("已取消：没有可用的设备 IP。")
+                return
+    else:
+        host = resolve_host()
+        if not host:
+            print("已取消：请连接 USB ADB，或输入设备 IP 后重试。")
+            return
+
+    extra = []
+    if host:
+        extra = ["--host", host]
+        save_host(host)
+    rc = run_child("fix_wake.py", extra)
+    if rc == 0:
+        print("\n[一键工具] 语音唤醒修复流程完成。")
+    else:
+        print("\n[一键工具] 语音唤醒修复未完成（退出码 %s），请查看上方提示。" % rc)
+
+
 # ---------------------------------------------------------------------------
 # 帮助 / 主菜单
 # ---------------------------------------------------------------------------
@@ -486,6 +523,12 @@ def print_help():
      保存默认设备地址（只记录 IP），下次检查/更新自动使用。
      也可以用环境变量 XIAOZHI_HOST 指定设备 IP。
 
+  6. 语音唤醒修复（旧固件 DUI 授权）
+     适用于安装后语音唤醒没反应，日志出现 asr_engine_init失败、
+     decrypt device profile failed、deviceProfile or productKey is needed。
+     先只读检查：saveprofile.txt、补丁版 libsair_asr.so、/tmp 授权文件、
+     test.sh 开机复制项、sair 版本和最近日志；确认后自动修复。
+
   0. 退出
      退出工具。
 
@@ -493,6 +536,7 @@ def print_help():
   python tool.py install [install.py 的参数...]
   python tool.py update --host <设备IP> [--dry-run] [--force]
   python tool.py check  --host <设备IP>
+  python tool.py fix-wake --host <设备IP> [--dry-run] [--yes] [--reboot]
   python tool.py help
 
 设备控制台：
@@ -522,6 +566,7 @@ def menu_loop():
         print("  3. 设备检查（连接、版本、运行状态）")
         print("  4. 帮助")
         print("  5. 设置设备 IP")
+        print("  6. 语音唤醒修复（旧固件 asr_engine_init 失败）")
         print("  0. 退出")
         print("------------------------------------------------")
         try:
@@ -556,13 +601,16 @@ def menu_loop():
             else:
                 print("未修改设备 IP。")
             pause_return()
+        elif choice == "6":
+            interactive_fix_wake()
+            pause_return()
         elif choice in ("0", "q", "Q", "exit", "quit"):
             print("已退出，再见。")
             return 0
         elif choice == "":
             continue
         else:
-            print("无效选项：%s，请输入 0-5 的数字。" % choice)
+            print("无效选项：%s，请输入 0-6 的数字。" % choice)
 
 
 def extract_host_arg(argv):
@@ -605,6 +653,22 @@ def cli_main(argv):
                 return 2
             rest = ["--host", host] + rest
         return run_child("upgrade.py", rest)
+    if cmd in ("fix-wake", "fixwake", "repair-wake", "wake"):
+        host = extract_host_arg(rest)
+        if host:
+            save_host(host)
+            for i, a in enumerate(rest):
+                if a == "--host" and i + 1 < len(rest):
+                    rest[i + 1] = host
+                elif a.startswith("--host="):
+                    rest[i] = "--host=" + host
+        else:
+            env_host = clean_host(os.environ.get("XIAOZHI_HOST", ""))
+            saved = load_saved_host()
+            auto_host = env_host or saved
+            if auto_host:
+                rest = ["--host", auto_host] + rest
+        return run_child("fix_wake.py", rest)
     if cmd == "install":
         host = extract_host_arg(rest)
         if host:

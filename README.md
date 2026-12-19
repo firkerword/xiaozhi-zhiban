@@ -29,7 +29,7 @@ Windows：双击 tool.bat（自动检测/安装 Python），或 python tool.py
 Linux/macOS：python3 tool.py
 ```
 
-菜单包含：**安装**（首次安装/完整重装）、**更新**（无线热升级，无需重启）、**设备检查**（连接/版本/运行状态/空间）、**帮助**、**设置设备 IP**、**退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`。
+菜单包含：**安装**（首次安装/完整重装）、**更新**（无线热升级，无需重启）、**设备检查**（连接/版本/运行状态/空间）、**帮助**、**设置设备 IP**、**语音唤醒修复**（旧固件 DUI 授权/补丁一键诊断修复）、**退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`、`python tool.py fix-wake --host <设备IP>`。
 
 原有脚本仍可单独使用：
 
@@ -44,6 +44,18 @@ Linux/macOS：python3 install.py
 一键脚本会自动部署/备份 `xwebd`、`sair`、`xclock`、`wxbridge`、电池提醒文件及菜单插件，并补齐 `/var/upgrade/test.sh` 启动项；安装完成设备重启上线后会自动打开浏览器进入 Web 控制页面（`http://<设备IP>:8080/`，可用 `--no-open` 关闭）。首次使用菜单插件后，请重启并依次点击 **时钟、AI助手、待机、风格** 确认入口。
 
 > 升级前建议备份 `/var/upgrade`。设备内存约 56MB、用户分区约 9.8MB，注意可用空间。
+
+### 语音唤醒修复（旧固件 DUI 授权）
+
+如果设备装好后语音唤醒没反应，日志出现 `asr_engine_init失败`、`decrypt device profile failed` 或 `deviceProfile or productKey is needed`，可用修复工具自动检查并修复：
+
+```text
+Windows：双击 fix_wake.bat，或在 tool.bat 菜单选择 6
+命令行：python tool.py fix-wake --host <设备IP>
+只诊断不修改：python tool.py fix-wake --host <设备IP> --dry-run
+```
+
+工具会检查 `saveprofile.txt`、补丁版 `libsair_asr.so`、`/tmp/saveprofile.txt`、`test.sh` 开机复制行、设备端 `sair` 版本及最近日志；确认后自动上传离线授权文件、生成兼容补丁并补齐启动项，可选重启设备生效。也能在未设置 IP 时直接使用 USB ADB。
 
 ## 升级更新
 
@@ -124,8 +136,10 @@ device/wxbridge/        本地微聊后端
 device/menu_plugin/     launcher 菜单插件
 device/bootlog/         看门狗 / 内存监控 / 事件日志
 plugins/                插件仓库（index.json 与各插件资源）
-tool.py                 统一一键工具（安装/更新/设备检查/帮助菜单）
+tool.py                 统一一键工具（安装/更新/设备检查/语音唤醒修复/帮助菜单）
 tool.bat / tool.sh      Windows / Linux 一键工具入口（Windows 自动检测并按需安装 Python）
+fix_wake.py             语音唤醒修复工具（旧固件 DUI 授权/补丁诊断与修复）
+fix_wake.bat            Windows 双击运行语音唤醒修复
 tool_launcher.ps1       Windows 启动器：检测 Python，缺失时从国内镜像自动安装
 install.py              首次安装/完整安装脚本
 upgrade.py              日常无线一键热升级脚本（无需重启）
