@@ -39,10 +39,10 @@ static const process_info_t k_known[] = {
     {"xwplug-bat-c",     "电池采样子进程",                      0, "插件"},
     {"xwplug-files",     "文件管理插件",                        0, "插件"},
     {"xwplug-procs",     "进程管理插件(自身)",                  0, "插件"},
-    {"xwplug-usb",       "USB模式插件",                         0, "插件"},
     {"xwplug-demo",      "演示插件",                            0, "插件"},
     {"xwplug-lights",    "灯控插件(背光/呼吸头灯/按键背灯)",    0, "插件"},
     {"xwplug-lights-r",  "灯控插件呼吸头灯恢复子进程",          0, "插件"},
+    {"xwplug-usb",       "USB模式插件",                         0, "插件"},
     {"telnetd",          "Telnet终端服务",                      0, "插件"},
     {NULL, NULL, 0, NULL}
 };

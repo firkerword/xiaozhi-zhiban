@@ -1,11 +1,11 @@
 {
   "id": "lights",
   "name": "灯控管理",
-  "version": "1.1.2",
+  "version": "1.1.3",
   "type": "xwplug",
   "description": "屏幕背光、呼吸头灯、按键背灯（总开关）各自独立控制；按键背灯关闭后任何场景不点亮",
   "plugin_name": "lights",
   "plugin_binary": "builtin/xwplug-lights",
-  "plugin_size": 53584,
-  "plugin_sha256": "8dd23bc7164630d64bc201ee4596efd3dc615277a1789b9c533f893ad11fd1af"
+  "plugin_size": 53624,
+  "plugin_sha256": "60a5aa60f5ce3a859b5ceda8c0da37a8c2804eabbd227a88ea8ef3534293d0cb"
 }

@@ -69,6 +69,16 @@ static void bl_apply(int enable, int value)
         sysfs_write(BL_SYSFS_BASE "bl_power", "0");
 }
 
+/* 插件启动恢复亮度时只写 brightness, 不得改写 bl_power:
+ * 息屏状态 bl_power=1, 若误写 0 会点亮屏幕并导致按键背灯被同步点亮。 */
+static void bl_restore_brightness(int value)
+{
+    if (value < 10 || value > BL_MAXVAL) value = BL_DEFVAL;
+    char vb[16];
+    snprintf(vb, sizeof(vb), "%d", value);
+    sysfs_write(BL_SYSFS_BASE "brightness", vb);
+}
+
 /* ---- 呼吸灯 (自 xwebd.c send_led_cmd 迁移, 逻辑同源) ----
  * 消息: {0x2cec, need_resp=1, data_size=4, data=enable} -> mqtt_custom_server */
 
@@ -132,7 +142,7 @@ int plug_init(void)
     int bl_en = xwplug_conf_get(PLUG, "backlight_enable", 0);
     int bl_val = xwplug_conf_get(PLUG, "backlight_value", -1);
     if (bl_en)
-        bl_apply(1, bl_val);
+        bl_restore_brightness(bl_val);
 
     int led_en = xwplug_conf_get(PLUG, "led_enable", -1);
     if (led_en >= 0) {

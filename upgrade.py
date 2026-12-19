@@ -476,7 +476,6 @@ def main():
             (ROOT / "plugins" / "builtin" / "xwplug-files", UPGRADE + "/plugins/xwplug-files"),
             (ROOT / "plugins" / "builtin" / "xwplug-lights", UPGRADE + "/plugins/xwplug-lights"),
             (ROOT / "plugins" / "builtin" / "xwplug-procs", UPGRADE + "/plugins/xwplug-procs"),
-            (ROOT / "plugins" / "builtin" / "xwplug-usb", UPGRADE + "/plugins/xwplug-usb"),
             (ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg", UPGRADE + "/plugins/xwplug-wakecfg"),
             (ROOT / "plugins" / "eyes-karen" / "xwplug-eyes", UPGRADE + "/plugins/xwplug-eyes"),
         ]

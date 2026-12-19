@@ -84,9 +84,6 @@ st, b = http("GET", "/api/backlight")
 d = jparse(b)
 check("A9 GET /api/backlight", st == 200 and d and "brightness" in d, f"{st} {b[:60]}")
 
-st, b = http("GET", "/api/usb/mode")
-check("A10 GET /api/usb/mode", st == 200, f"{st} {b[:60]}")
-
 st, b = http("GET", "/api/plugins")
 d = jparse(b)
 plugs = d.get("plugins", []) if isinstance(d, dict) else []
@@ -133,7 +130,6 @@ check("A21 错误方法 404/405", st in (404, 405), f"{st}")
 for name, path, must in [
     ("B1 battery /status", "/api/plugin/battery/status", ["voltage_uv", "capacity", "charging"]),
     ("B2 procs /list", "/api/plugin/procs/list", ["processes"]),
-    ("B3 usb /mode", "/api/plugin/usb/mode", None),
     # backlight 单插件已由 lights 三灯聚合取代(fa37614), 旧路由卸载后 404 属预期
     ("B4 lights 背光状态", "/api/backlight", ["brightness"]),
     ("B5 demo /ping", "/api/plugin/demo/ping", None),

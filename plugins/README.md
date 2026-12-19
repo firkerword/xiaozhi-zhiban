@@ -40,7 +40,6 @@ plugins/
 - `builtin/xwplug-files`：文件管理（设备文件浏览、下载、上传与清理）
 - `builtin/xwplug-lights`：灯控管理（屏幕背光、呼吸头灯、按键背灯总开关各自独立控制；按键背灯总开关关闭后任何场景不点亮，开启后随息屏自动开关；亮度调整自动开启持久化）
 - `builtin/xwplug-procs`：进程管理（进程清单查看与启停控制）
-- `builtin/xwplug-usb`：USB 模式（USB 工作模式查询与重选、USB 存储卡开关；移植自 moyu929/xiaozhi-zhiban 并新增存储卡控制接口）
 
 ## 安装方式（无 HA 也可用）
 

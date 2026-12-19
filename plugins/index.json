@@ -97,14 +97,14 @@
     {
       "id": "lights",
       "name": "灯控管理",
-      "version": "1.1.2",
+      "version": "1.1.3",
       "type": "xwplug",
       "description": "屏幕背光、呼吸头灯、按键背灯（总开关）各自独立控制；按键背灯关闭后任何场景不点亮",
       "manifest": "builtin/lights.json",
       "file": "builtin/xwplug-lights",
       "plugin_name": "lights",
-      "size": 53584,
-      "sha256": "8dd23bc7164630d64bc201ee4596efd3dc615277a1789b9c533f893ad11fd1af"
+      "size": 53624,
+      "sha256": "60a5aa60f5ce3a859b5ceda8c0da37a8c2804eabbd227a88ea8ef3534293d0cb"
     },
     {
       "id": "procs",
@@ -117,18 +117,6 @@
       "plugin_name": "procs",
       "size": 55108,
       "sha256": "830672b12fc68dc11d0ca523331da4a37352a0ed98a34da2b17654e0376c9ba8"
-    },
-    {
-      "id": "usb",
-      "name": "USB 模式",
-      "version": "1.0.0",
-      "type": "xwplug",
-      "description": "USB 工作模式查询与重选、USB 存储卡开关（内置插件）",
-      "manifest": "builtin/usb.json",
-      "file": "builtin/xwplug-usb",
-      "plugin_name": "usb",
-      "size": 46116,
-      "sha256": "1a31a5a841409fbd6baefc8948627b01dd70e12fca8aaafc887fa80e78a10157"
     }
   ]
 }
