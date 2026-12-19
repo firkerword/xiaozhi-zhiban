@@ -391,6 +391,18 @@ if ! grep -qF '/var/upgrade/memwatch.sh' "$TSH" 2>/dev/null; then
   printf '\n# lightweight memory / launcher monitor\nif [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi\n' >> "$TSH"
 fi
 chmod 755 "$TSH" 2>/dev/null || true
+# 预置与 143 验证版本一致的默认配置（仅缺失时创建，不覆盖用户已有设置）
+[ -f /var/upgrade/xwplug_eyes.conf ] || printf 'style=oled\n' > /var/upgrade/xwplug_eyes.conf
+[ -f /var/upgrade/xwplug_lights.conf ] || printf 'backlight_value=360\nbacklight_enable=1\n' > /var/upgrade/xwplug_lights.conf
+[ -f /var/upgrade/xwplug_battery.conf ] || printf 'full_prompt_enable=1\nfull_notified=0\nlast_low_ts=0\n' > /var/upgrade/xwplug_battery.conf
+if [ ! -f /var/upgrade/xwebd_persist.conf ]; then
+  printf 'usb_lun=0\ntelnet=1\nled=1\nprecache=1\ncustom_ws_url=\ngithub_proxy_mode=direct\ngithub_proxy_custom=\n' > /var/upgrade/xwebd_persist.conf
+fi
+# 首次安装直接预置菜单插件确认标记，让新设备刷完即与 143 一样显示改造后的菜单入口
+if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
+  touch /var/upgrade/menu_plugin2_clock.ok /var/upgrade/menu_plugin2_assistant.ok /var/upgrade/menu_plugin3_show.ok /var/upgrade/menu_plugin3_style.ok
+  rm -f /var/upgrade/menu_plugin2.disabled /var/upgrade/menu_plugin3.disabled /var/upgrade/menu_plugin2.try /var/upgrade/menu_plugin3.try
+fi
 for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/menu_plugin_apply.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
@@ -422,6 +434,17 @@ if [ -f "$TSH" ] && ! grep -qF 'saveprofile.txt /tmp/saveprofile.txt' "$TSH" 2>/
   chmod 755 "$TSH" 2>/dev/null || true
 fi
 [ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt 2>/dev/null || true
+# 缺失的默认配置与菜单确认标记（已有配置不覆盖）
+[ -f /var/upgrade/xwplug_eyes.conf ] || printf 'style=oled\n' > /var/upgrade/xwplug_eyes.conf
+[ -f /var/upgrade/xwplug_lights.conf ] || printf 'backlight_value=360\nbacklight_enable=1\n' > /var/upgrade/xwplug_lights.conf
+[ -f /var/upgrade/xwplug_battery.conf ] || printf 'full_prompt_enable=1\nfull_notified=0\nlast_low_ts=0\n' > /var/upgrade/xwplug_battery.conf
+if [ ! -f /var/upgrade/xwebd_persist.conf ]; then
+  printf 'usb_lun=0\ntelnet=1\nled=1\nprecache=1\ncustom_ws_url=\ngithub_proxy_mode=direct\ngithub_proxy_custom=\n' > /var/upgrade/xwebd_persist.conf
+fi
+if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
+  touch /var/upgrade/menu_plugin2_clock.ok /var/upgrade/menu_plugin2_assistant.ok /var/upgrade/menu_plugin3_show.ok /var/upgrade/menu_plugin3_style.ok
+  rm -f /var/upgrade/menu_plugin2.disabled /var/upgrade/menu_plugin3.disabled /var/upgrade/menu_plugin2.try /var/upgrade/menu_plugin3.try
+fi
 exit 0
 '''
 
