@@ -1550,6 +1550,9 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         }
     }
 
+    int mqtt_enabled = (access(XWEBD_BASE_DIR "/wxbridge.enabled", F_OK) == 0);
+    int mqtt_running = (find_pid_by_name_scan("mqtt_handle.bin") > 0);
+
     char esc_ws_url[512] = "";
     json_escape(g_persist_custom_ws_url, esc_ws_url, sizeof(esc_ws_url));
     char esc_gh_mode[64] = "";
@@ -1564,6 +1567,7 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         "\"xwebd\":{\"running\":%s,\"autostart\":%s},"
         "\"sair\":{\"installed\":%s,\"running\":%s},"
         "\"usb_lun\":{\"enabled\":%s,\"supported\":%s},"
+        "\"mqtt\":{\"enabled\":%s,\"running\":%s},"
         "\"led\":{\"enabled\":%s},"
         "\"audio_precache\":{\"enabled\":%s},"
         "\"custom_ws_url\":\"%s\","
@@ -1575,6 +1579,8 @@ static int handle_get_services(int fd, const char *body, const char *query) {
         sair_installed ? "true" : "false", sair_running ? "true" : "false",
         usb_lun_enabled ? "true" : "false",
         usb_lun_supported ? "true" : "false",
+        mqtt_enabled ? "true" : "false",
+        mqtt_running ? "true" : "false",
         led_enabled ? "true" : "false",
         precache_enabled ? "true" : "false",
         esc_ws_url,
@@ -1737,6 +1743,34 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
         g_persist_telnet = enable;
         save_persist_conf();
         XLOG_I(TAG, "Telnet: %s", enable ? "enabled" : "disabled");
+    } else if (strcmp(service, "mqtt") == 0) {
+        const char *flag = XWEBD_BASE_DIR "/wxbridge.enabled";
+        if (enable) {
+            int ff = open(flag, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (ff < 0) return send_error(fd, 500, "Cannot enable MQTT service");
+            ssize_t wn = write(ff, "1\n", 2);
+            (void)wn;
+            close(ff);
+            for (int i = 0; i < 20; i++) {
+                if (find_pid_by_name_scan("mqtt_handle.bin") > 0) break;
+                usleep(100000);
+            }
+            if (find_pid_by_name_scan("mqtt_handle.bin") <= 0 &&
+                find_pid_by_name_scan("mqtt_handle") <= 0) {
+                system("cd /var/upgrade && ./mqtt_handle </dev/null >/dev/null 2>&1 &");
+                usleep(300000);
+            }
+            XLOG_I(TAG, "MQTT wxbridge: enabled");
+        } else {
+            unlink(flag);
+            for (int i = 0; i < 15; i++) {
+                pid_t mp = find_pid_by_name_scan("mqtt_handle.bin");
+                if (mp <= 0) break;
+                if (i >= 5) kill(mp, SIGTERM);
+                usleep(100000);
+            }
+            XLOG_I(TAG, "MQTT wxbridge: disabled");
+        }
     } else if (strcmp(service, "autostart") == 0) {
         char buf[2048];
         int n = read_file_string(XWEBD_TEST_SH, buf, sizeof(buf));
