@@ -1291,11 +1291,40 @@ static int handle_get_system(int fd, const char *body, const char *query) {
         }
     }
 
+    int temp_c = -1;
+    char load_avg[64] = "";
+    {
+        const char *zones[] = {
+            "/sys/class/thermal/thermal_zone0/temp",
+            "/sys/class/thermal/thermal_zone1/temp",
+            "/sys/devices/virtual/thermal/thermal_zone0/temp",
+            NULL
+        };
+        for (int zi = 0; zones[zi]; zi++) {
+            char tb[32] = "";
+            if (read_file_string(zones[zi], tb, sizeof(tb)) > 0) {
+                int raw = atoi(tb);
+                if (raw > 200) raw = (raw + 500) / 1000;
+                if (raw >= -20 && raw <= 150) { temp_c = raw; break; }
+            }
+        }
+        FILE *lf = fopen("/proc/loadavg", "r");
+        if (lf) {
+            if (fgets(load_avg, sizeof(load_avg), lf)) {
+                char *nl = strchr(load_avg, '\n');
+                if (nl) *nl = '\0';
+            }
+            fclose(lf);
+        }
+    }
+
     char esc_model[128], esc_kernel[128], esc_cpu[256], esc_wifi_ip[64];
+    char esc_load[96] = "";
     json_escape(model, esc_model, sizeof(esc_model));
     json_escape(kernel, esc_kernel, sizeof(esc_kernel));
     json_escape(cpu, esc_cpu, sizeof(esc_cpu));
     json_escape(wifi_ip, esc_wifi_ip, sizeof(esc_wifi_ip));
+    json_escape(load_avg, esc_load, sizeof(esc_load));
 
     len = snprintf(buf, sizeof(buf),
         "{\"model\":\"%s\",\"kernel\":\"%s\",\"cpu\":\"%s\","
@@ -1304,14 +1333,14 @@ static int handle_get_system(int fd, const char *body, const char *query) {
         "\"wifi_connected\":%s,\"wifi_ip\":\"%s\","
         "\"disk_total_kb\":%ld,\"disk_used_kb\":%ld,\"disk_free_kb\":%ld,"
         "\"assistant_installed\":%s,\"assistant_running\":%s,\"assistant_version\":\"%s\","
-        "\"cpu_usage\":%d,\"key_backlight\":%d}",
+        "\"cpu_usage\":%d,\"temp_c\":%d,\"load_avg\":\"%s\",\"key_backlight\":%d}",
         esc_model, esc_kernel, esc_cpu,
         mem_total, mem_free, mem_cached,
         uptime, battery,
         wifi_connected ? "true" : "false", esc_wifi_ip,
         disk_total, disk_used, disk_free,
         assistant_installed ? "true" : "false", assistant_running ? "true" : "false", assistant_version,
-        cpu_usage, key_backlight);
+        cpu_usage, temp_c, esc_load, key_backlight);
 
     return send_response(fd, 200, "application/json", buf, len);
 }
