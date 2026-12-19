@@ -2039,7 +2039,7 @@ static const char XWEBD_INDEX_HTML[] =
 "            '<div class=\"svc-group-title\">可选服务（手动选择）</div>' +\n"
 "            svcRow('面板开机自启动','autostart',autostartOn,autostartOn,true,'写入 test.sh') +\n"
 "            (usbSupported ? svcRow('USB 存储卡','usb_lun',usbOn,usbOn,true,'存储卡模式') : '') +\n"
-"            svcRow('MQTT 本地微聊','mqtt',mqttEnabled || mqttRunning,mqttEnabled,true,mqttEnabled ? (mqttRunning ? '本地微聊 :8095' : '启动中…') : '关闭后释放微聊后台内存') +\n"
+"            svcRow('本地微聊（wxbridge）','mqtt',mqttEnabled || mqttRunning,mqttEnabled,true,mqttEnabled ? (mqttRunning ? '本地微聊 :8095' : '启动中…') : '关闭后释放微聊后台内存') +\n"
 "            svcRow('Telnet 终端','telnet',telnetOn,telnetOn,true,'调试端口 23') +\n"
 "          '</div></div>' +\n"
 "        '</div>' +\n"
