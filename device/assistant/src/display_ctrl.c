@@ -24,7 +24,6 @@
 #define BL_POWER      BL_BASE "bl_power"
 #define BL_BRIGHTNESS BL_BASE "brightness"
 #define KEY_BL_PATH   "/sys/class/input/input2/bl_onoff"
-#define LIGHTS_CONF_PATH "/var/upgrade/xwplug_lights.conf"
 
 #define POLL_INTERVAL_MS 500
 
@@ -139,27 +138,9 @@ static int write_sysfs(const char *path, const char *val)
     return n > 0 ? 0 : -1;
 }
 
-static int key_backlight_master_enabled(void)
-{
-    /* 灯控插件 key_enable=0 表示按键背灯总开关关闭，任何场景不得点亮 */
-    FILE *f = fopen(LIGHTS_CONF_PATH, "r");
-    if (!f) return 1;
-    char line[128];
-    int val = 1;
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "key_enable=", 11) == 0) {
-            val = atoi(line + 11) ? 1 : 0;
-            break;
-        }
-    }
-    fclose(f);
-    return val;
-}
-
 static void key_bl_set(int on)
 {
-    /* bl_onoff 实际极性: 1=亮, 0=灭 */
-    if (on && !key_backlight_master_enabled()) on = 0;
+    /* bl_onoff 实际极性: 1=亮, 0=灭; 息屏/亮屏自动同步按键背灯 */
     write_sysfs(KEY_BL_PATH, on ? "1" : "0");
 }
 

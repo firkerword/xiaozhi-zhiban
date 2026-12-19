@@ -58,7 +58,6 @@
 #define GOODIX_KEY_BACK    30
 #define GOODIX_KEY_WAKE    167  /* ?????(KEY_RECORD) */
 #define KEY_BL_PATH        "/sys/class/input/input2/bl_onoff"
-#define LIGHTS_CONF_PATH   "/var/upgrade/xwplug_lights.conf"
 
 #define CPUFREQ_MAX_PATH   "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
 #define SLEEP_CPU_MAX      240000
@@ -2996,28 +2995,9 @@ static void render_clock_into_fb(void)
 }
 
 /* ---------------- 状态切换 ---------------- */
-static int key_backlight_master_enabled(void)
-{
-    /* 灯控插件配置 key_enable=0 表示按键背灯总开关关闭，任何场景不得点亮；
-     * 插件未安装/无配置时默认允许场景控制。 */
-    FILE *f = fopen(LIGHTS_CONF_PATH, "r");
-    if (!f) return 1;
-    char line[128];
-    int val = 1;
-    while (fgets(line, sizeof(line), f)) {
-        if (strncmp(line, "key_enable=", 11) == 0) {
-            val = atoi(line + 11) ? 1 : 0;
-            break;
-        }
-    }
-    fclose(f);
-    return val;
-}
-
 static void set_key_backlight(int on)
 {
     /* bl_onoff 实际极性: 1=亮, 0=灭 */
-    if (on && !key_backlight_master_enabled()) on = 0;
     write_sysfs_int(KEY_BL_PATH, on ? 1 : 0);
 }
 
@@ -3276,6 +3256,8 @@ static void wake_from_screen_off(const char *reason)
             msleep(20);
         }
         set_backlight_on();
+    } else {
+        set_key_backlight(1);
     }
     grab_inputs(0);
     int dummy;
@@ -5623,6 +5605,7 @@ int main(int argc, char **argv)
         }
     }
 
+    if (read_file_int(BL_POWER, 0) == 0) set_key_backlight(1);
     open_input_devices();
     if (g_in_count == 0) log_msg("warning: no input devices opened");
     web_server_start();
