@@ -207,6 +207,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       </div>
       <div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnClockSave" type="button">保存时间设置</button></div>
     </div>
+    <div class="card" id="clockUpdateCard">
+      <div class="card-head"><h2 id="clockUpdateTitle">时钟内核更新</h2><span class="hint" id="clockUpdateHint">检查更新中…</span></div>
+      <div class="pmeta" id="clockUpdateDesc"></div>
+      <div class="pactions" style="margin-top:12px"><button class="btn sm primary" id="xclockUpdate" type="button" disabled>更新时钟内核</button></div>
+    </div>
   </section>
 
   <section id="view-plugins" class="view" hidden>
@@ -458,6 +463,30 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   }
 
   /* ---------- 时钟 ---------- */
+  async function loadClockUpdate(){
+    var title = $('clockUpdateTitle'), hint = $('clockUpdateHint'), desc = $('clockUpdateDesc');
+    var btn = $('xclockUpdate'), card = $('clockUpdateCard');
+    if(!card || !btn) return;
+    try{ await loadPluginProxyCfg(); }catch(e){}
+    hint.textContent = '检查更新中…';
+    btn.disabled = true;
+    desc.textContent = '';
+    try{
+      var mf = await getJson(repoUrl('xclock/manifest.json') + '?ts=' + Date.now());
+      if(!mf || !mf.files || !mf.files.length) throw new Error('更新清单为空');
+      state.xclock = mf;
+      title.textContent = mf.name || '待机时钟';
+      hint.textContent = 'v' + (mf.version || '--') + ' · 设备组件更新';
+      desc.textContent = mf.description || '';
+      btn.disabled = false;
+      btn.textContent = '更新时钟内核';
+    }catch(e){
+      state.xclock = null;
+      hint.textContent = '获取更新清单失败（请检查网络，或在插件页设置 GitHub 代理）';
+      btn.disabled = true;
+      btn.textContent = '更新时钟内核';
+    }
+  }
   async function loadStyles(){
     try{
       var d = await getJson(CLOCK + '/api/styles');
@@ -477,6 +506,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       fillClockSettings(d);
     }catch(e){ $('styles').innerHTML = '<div class="err" style="grid-column:1/-1">无法读取时钟风格：' + esc(e.message) + '</div>'; }
     loadBrightness();
+    loadClockUpdate();
   }
   function fillClockSettings(d){
     function sv(id,v){ var el=$(id); if(el && v != null) el.value = v; }
@@ -538,6 +568,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     });
   })();
   bind('btnClockSave', saveClockSettings);
+  bind('xclockUpdate', function(){ installRepoXclock($('xclockUpdate')); });
   async function switchStyle(id, name){
     if(state.busy) return; state.busy = true;
     try{
@@ -900,9 +931,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     try{
       var bust = '?ts=' + Date.now();
       var idx = await getJson(repoUrl('index.json') + bust);
-      var xclockMf = null;
-      try{ xclockMf = await getJson(repoUrl('xclock/manifest.json') + bust); }catch(e){}
-      state.xclock = xclockMf;
       var plugins = idx.plugins || [];
       var manifests = {};
       await Promise.all(plugins.map(async function(p){
@@ -937,17 +965,8 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
           '<div class="pmeta">'+esc(p.description || mf.description || '')+'</div>' + sh +
           '<div class="pactions"><button class="btn sm primary" data-repo-install="'+esc(p.id)+'" type="button">'+btnLabel+'</button></div></div>';
       }).join('') + '</div>';
-      var xcHtml = '';
-      if(xclockMf && xclockMf.files && xclockMf.files.length){
-        xcHtml = '<div class="card-head"><h2>'+esc(xclockMf.name || '待机时钟')+'</h2><span class="hint">v'+esc(xclockMf.version || '--')+' · 设备组件更新</span></div>' +
-          '<div class="pmeta">'+esc(xclockMf.description || '')+'</div>' +
-          '<div class="pactions" style="margin-bottom:14px"><button class="btn sm primary" id="xclockUpdate" type="button">更新时钟内核</button></div>';
-      }
-      repoBox.innerHTML = xcHtml + rhtml;
+      repoBox.innerHTML = rhtml;
       bind('repoReload', function(){ state.repo = null; loadPlugins(); });
-      if(xclockMf && xclockMf.files && xclockMf.files.length){
-        bind('xclockUpdate', function(){ installRepoXclock($('xclockUpdate')); });
-      }
       repoBox.querySelectorAll('[data-repo-install]').forEach(function(b){ b.addEventListener('click', function(){ installRepoPlugin(b.getAttribute('data-repo-install'), b); }); });
     }catch(e){
       repoBox.innerHTML = '<div class="card-head"><h2>插件仓库 · 可安装</h2></div><div class="banner warn">无法读取插件仓库：' + esc(e.message) + '（请在插件页上方设置 GitHub 代理后点击“刷新插件源”重试）</div>';
@@ -1024,8 +1043,9 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   async function installRepoXclock(btn){
     if(state.busy || !state.xclock) return;
     var xc = state.xclock;
-    if(!confirm('确定从插件仓库更新「' + (xc.name || '待机时钟') + '」？更新时时钟会短暂重启，设备不会重启。')) return;
+    if(!confirm('确定在线更新「' + (xc.name || '待机时钟') + '」？更新时时钟会短暂重启，设备不会重启。')) return;
     state.busy = true; var oldText = btn ? btn.textContent : '更新时钟内核'; if(btn) btnBusy(btn, true, '下载中…');
+    var okUpdate = false;
     try{
       var files = xc.files || [];
       for(var i=0;i<files.length;i++){
@@ -1038,9 +1058,13 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       if(btn) btn.textContent = '应用更新…';
       await getJson('/api/clock/update', jsonOpts('POST', {}));
       toast('待机时钟已更新并重启');
+      okUpdate = true;
     }catch(e){ toast('时钟更新失败：' + e.message); }
-    state.busy = false; if(btn) btnBusy(btn, false, oldText);
-    loadPlugins();
+    state.busy = false; if(btn) btnBusy(btn, false, oldText || '更新时钟内核');
+    if(okUpdate){
+      loadClockUpdate();
+      setTimeout(function(){ if(state.tab === 'clock'){ loadStyles(); } }, 2500);
+    }
   }
 
   /* ---------- 助手 ---------- */
