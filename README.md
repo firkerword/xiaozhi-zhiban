@@ -58,7 +58,7 @@ python tool.py repair --host <设备IP> --mode reboot        # 固件反复重�
 ```
 
 1. **语音唤醒没反应**：日志出现 `asr_engine_init失败`、`decrypt device profile failed` 或 `deviceProfile or productKey is needed`。工具检查 `saveprofile.txt`、补丁版 `libsair_asr.so`、`/tmp/saveprofile.txt`、`test.sh` 开机复制行、设备端 `sair` 版本及最近日志；确认后自动上传离线授权文件、生成兼容补丁并补齐启动项，可选重启生效。
-2. **固件反复重启 / 开机循环**：工具检查 `boot_watchdog` 恢复记录、短命启动计数、启动脚本和日志；确认后停用自定义 `sair` / `mqtt_handle`，把 `test.sh` 重置为最小安全启动（保留 xwebd/telnetd/USB ADB/memwatch），重启后先恢复稳定，再用一键工具「1. 安装」或「2. 更新」刷回最新版恢复完整功能。不会清空个人数据。
+2. **固件反复重启 / 开机循环**：工具检查 `boot_watchdog` 恢复记录、短命启动计数、启动脚本和日志；确认后停用自定义 `sair` / `mqtt_handle`，把 `test.sh` 重置为最小安全启动（保留 xwebd/telnetd/USB ADB/memwatch），重启后先恢复稳定，再用一键工具「1. 安装」或「2. 更新」刷回最新版恢复完整功能。不会清空个人数据。考虑到重启循环时连接不稳定，修复模式会在断线后自动等待设备重新上线并重试（默认 `--wait 90` 秒，可调大），且直接通过 Telnet/USB ADB 发送 shell 指令、不依赖 xwebd HTTP 上传；优先使用 USB ADB 通常更容易在开机窗口内连上。
 
 两种模式都支持 USB ADB（未设置 IP 时自动尝试）或无线连接；`--yes` 跳过确认，`--reboot` 修复后自动重启。
 

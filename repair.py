@@ -19,14 +19,21 @@
   python repair.py --mode wake --host <设备IP> --dry-run   # 只诊断，不修改设备
   python repair.py --mode wake --host <设备IP> --yes       # 不询问，直接修复
   python repair.py --mode reboot --host <设备IP> --yes --reboot
+  python repair.py --mode reboot --host <设备IP> --wait 120   # 重启循环时等待重新上线秒数
   python tool.py repair --host <设备IP>
   python tool.py fix-wake --host <设备IP>    # 旧命令，等价于 --mode wake
+
+固件反复重启模式说明：
+  - 断线后自动等待设备重新上线（默认最多 90 秒，可调 --wait）并重试
+  - 安全模式恢复直接通过 Telnet/ADB 发送 shell 指令，不依赖 xwebd 上传
+  - test.sh 采用临时文件原子替换，失败/重启后可重复执行（幂等）
 """
 
 import argparse
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -171,6 +178,147 @@ def connect_transport(args):
         raise RuntimeError("已取消：没有设备连接方式")
     tr = NetworkTransport(host, args.telnet_port, args.http_port)
     return tr, host, False, None
+
+
+def resolve_connection_target(args):
+    """只解析连接方式，不立即要求连接成功；返回 (host, via_adb, adb_info)。"""
+    if args.host:
+        host = clean_host(args.host)
+        if not host:
+            raise RuntimeError("设备 IP 格式无效")
+        return host, False, None
+    adb = find_adb(args.adb)
+    if adb:
+        serial = adb_first_device(adb)
+        if serial:
+            ip = adb_wlan_ip(adb, serial) or ""
+            return ip, True, (adb, serial)
+        # 设备可能正好在重启；有 adb 且无常驻 IP 时等待它重新枚举
+        wait = max(5, int(getattr(args, "wait", 90) or 90))
+        if sys.stdin.isatty():
+            print("检测到 adb，但当前没有在线 USB 设备（设备可能正在重启），等待上线，最多 %d 秒..." % wait)
+            deadline = time.time() + wait
+            while time.time() < deadline:
+                time.sleep(0.7)
+                serial = adb_first_device(adb)
+                if serial:
+                    ip = adb_wlan_ip(adb, serial) or ""
+                    print("USB ADB 设备已上线。")
+                    return ip, True, (adb, serial)
+    if not sys.stdin.isatty():
+        raise RuntimeError("未检测到 USB ADB 设备，且未指定 --host <设备IP>")
+    print("未检测到已连接的 USB ADB 设备。")
+    try:
+        raw = input("请输入设备 IP（例如 192.168.1.100，直接回车退出）: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        raw = ""
+    host = clean_host(raw)
+    if not host:
+        raise RuntimeError("已取消：没有设备连接方式")
+    return host, False, None
+
+
+class ResilientTransport:
+    """设备反复重启时自动等待上线/断线重连/重试的传输包装。"""
+
+    def __init__(self, args, host, via_adb, adb_info, wait_seconds=90):
+        self.args = args
+        self.host = host
+        self.via_adb = via_adb
+        self.adb_info = adb_info
+        self.wait_seconds = max(5, int(wait_seconds or 90))
+        self.tr = None
+
+    def _open_once(self):
+        if self.via_adb:
+            adb = self.adb_info[0] if self.adb_info else find_adb(self.args.adb)
+            if not adb:
+                return None
+            try:
+                serial = adb_first_device(adb)
+            except Exception:
+                serial = None
+            if not serial:
+                return None
+            try:
+                return AdbTransport(adb, serial)
+            except Exception:
+                return None
+        if not self.host:
+            return None
+        try:
+            return NetworkTransport(self.host, self.args.telnet_port, self.args.http_port)
+        except Exception:
+            return None
+
+    def ensure(self, wait=None):
+        if self.tr is not None:
+            return self.tr
+        wait = self.wait_seconds if wait is None else wait
+        deadline = time.time() + max(0, wait)
+        announced = False
+        while True:
+            t = self._open_once()
+            if t is not None:
+                self.tr = t
+                if announced:
+                    log("设备已重新上线，继续执行...")
+                return t
+            if time.time() >= deadline:
+                return None
+            if not announced:
+                log("设备暂时未上线（可能正在重启），等待重新连接，最多 %d 秒..." % int(wait))
+                announced = True
+            time.sleep(0.7)
+
+    def close(self):
+        if self.tr is not None:
+            try:
+                self.tr.close()
+            except Exception:
+                pass
+            self.tr = None
+
+    def run(self, cmd, timeout=25, strict=True, retries=4):
+        last = None
+        for attempt in range(max(1, retries)):
+            t = self.ensure()
+            if t is None:
+                raise RuntimeError("等待设备重新上线超时")
+            try:
+                # NetworkTransport/AdbTransport 新增 strict=True：无响应/连接中断时抛异常
+                return t.run(cmd, timeout=timeout, strict=True)
+            except Exception as e:
+                last = e
+                log("连接中断，等待设备重新上线后重试（%d/%d）..." % (attempt + 1, max(1, retries)))
+                self.close()
+                time.sleep(0.5)
+        raise RuntimeError("设备连接反复中断: %s" % last)
+
+    def md5(self, remote, retries=4):
+        cmd = "md5sum %s 2>/dev/null" % shlex.quote(remote)
+        rc, out = self.run(cmd, timeout=10, retries=retries)
+        if rc != 0:
+            return None
+        m = re.search(r"\b([0-9a-fA-F]{32})\b", out or "")
+        return m.group(1).lower() if m else None
+
+    def upload(self, local, remote, mode=755, retries=5):
+        last = None
+        for attempt in range(max(1, retries)):
+            t = self.ensure()
+            if t is None:
+                raise RuntimeError("等待设备重新上线超时")
+            try:
+                t.upload(local, remote, mode)
+                return
+            except Exception as e:
+                last = e
+                log("上传被重启打断，等待重新上线后重试（%d/%d）..." % (attempt + 1, max(1, retries)))
+                self.close()
+                time.sleep(0.5)
+        raise RuntimeError("上传反复中断: %s" % last)
 
 
 def get_log_evidence(tr):
@@ -700,91 +848,75 @@ def print_reboot_diagnosis(info):
         print("诊断结果：未发现明显循环重启记录；如设备确实在重启间隙连接，仍可执行安全模式恢复。")
 
 
-def apply_safe_mode(tr, args):
-    # 先同步最新 boot_watchdog（未来继续提供自动回退保护）
-    bootwd = ROOT / "device" / "xwebd" / "scripts" / "boot_watchdog.sh"
-    if bootwd.exists():
-        log("同步最新 boot_watchdog.sh ...")
-        try:
-            tr.upload(bootwd, UPGRADE + "/boot_watchdog.sh", 755)
-            if tr.md5(UPGRADE + "/boot_watchdog.sh") != md5_file(bootwd):
-                log("boot_watchdog.sh 上传校验失败。")
-                return False
-        except Exception as e:
-            log("上传 boot_watchdog.sh 失败：%s" % e)
-            return False
+def sh_single_quote(s):
+    return "'" + s.replace("'", "'\"'\"'") + "'"
 
-    script = r'''#!/bin/sh
-TS=/var/upgrade/test.sh
-[ -f "$TS" ] && cp -f "$TS" /var/upgrade/test.sh.before_safe 2>/dev/null
-rm -f /var/upgrade/sair /var/upgrade/sair_backup /var/upgrade/sair_old /var/upgrade/sair_new /var/upgrade/xwebd_old /var/upgrade/xwebd_new /var/upgrade/sair_boot.log
-rm -rf /dev/shm/sair* 2>/dev/null
-[ -f /var/upgrade/mqtt_handle ] && mv -f /var/upgrade/mqtt_handle /var/upgrade/mqtt_handle.disabled 2>/dev/null
-[ -f /var/upgrade/mqtt_handle.bin ] && mv -f /var/upgrade/mqtt_handle.bin /var/upgrade/mqtt_handle.bin.disabled 2>/dev/null
-SAFE_TSH=/var/upgrade/test.sh.safe_tmp
-cat > "$SAFE_TSH" <<'EOF_SAFE'
-#!/bin/sh
-# Safe fallback mode generated by abnormal repair
-if [ -x /bin/busybox ]; then busybox telnetd -p 23 -l /bin/sh; fi
-[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt
-if [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi
-if [ -x /usr/bin/usb.sh ]; then /usr/bin/usb.sh ADD_FUNCTIONS adb; fi
-if [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi
-if [ -x /var/upgrade/boot_watchdog.sh ]; then /var/upgrade/boot_watchdog.sh; fi
-EOF_SAFE
-chmod 755 "$SAFE_TSH" 2>/dev/null
-mv -f "$SAFE_TSH" "$TS"
-chmod 755 "$TS" 2>/dev/null
-echo 0 > /var/upgrade/.boot_crash_count
-rm -f /var/upgrade/.boot_alive_marker /var/upgrade/.boot_happened /var/upgrade/.watchdog_triggered
-echo "MANUAL_REPAIR: safe mode applied by abnormal repair tool" >> /var/upgrade/.boot_recovery_log
-echo SAFE_MODE_OK
-'''
-    tmp = None
+
+def apply_safe_mode(tr, args):
+    """直接通过当前 shell 连接写最小安全启动脚本，不依赖 HTTP/xwebd 上传。
+
+    操作全部幂等；连接因设备重启中断时由 ResilientTransport 等待重新上线并重试。
+    """
+    safe_lines = [
+        "#!/bin/sh",
+        "# Safe fallback mode generated by abnormal repair",
+        "if [ -x /bin/busybox ]; then busybox telnetd -p 23 -l /bin/sh; fi",
+        "[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt",
+        "if [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi",
+        "if [ -x /usr/bin/usb.sh ]; then /usr/bin/usb.sh ADD_FUNCTIONS adb; fi",
+        "if [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi",
+        "if [ -x /var/upgrade/boot_watchdog.sh ]; then /var/upgrade/boot_watchdog.sh; fi",
+    ]
+    printf_cmd = "printf '%s\\n' " + " ".join(sh_single_quote(x) for x in safe_lines) \
+                 + " > /var/upgrade/test.sh.safe_tmp"
+    script_cmd = "\n".join([
+        "[ -f /var/upgrade/test.sh ] && cp -f /var/upgrade/test.sh /var/upgrade/test.sh.before_safe 2>/dev/null",
+        "rm -f /var/upgrade/sair /var/upgrade/sair_backup /var/upgrade/sair_old /var/upgrade/sair_new /var/upgrade/xwebd_old /var/upgrade/xwebd_new /var/upgrade/sair_boot.log 2>/dev/null",
+        "rm -rf /dev/shm/sair* 2>/dev/null",
+        "[ -f /var/upgrade/mqtt_handle ] && mv -f /var/upgrade/mqtt_handle /var/upgrade/mqtt_handle.disabled 2>/dev/null",
+        "[ -f /var/upgrade/mqtt_handle.bin ] && mv -f /var/upgrade/mqtt_handle.bin /var/upgrade/mqtt_handle.bin.disabled 2>/dev/null",
+        printf_cmd,
+        "chmod 755 /var/upgrade/test.sh.safe_tmp 2>/dev/null",
+        "mv -f /var/upgrade/test.sh.safe_tmp /var/upgrade/test.sh",
+        "chmod 755 /var/upgrade/test.sh 2>/dev/null",
+        "echo 0 > /var/upgrade/.boot_crash_count",
+        "rm -f /var/upgrade/.boot_alive_marker /var/upgrade/.boot_happened /var/upgrade/.watchdog_triggered",
+        "echo 'MANUAL_REPAIR: safe mode applied by abnormal repair tool' >> /var/upgrade/.boot_recovery_log",
+        "echo SAFE_MODE_OK",
+    ])
+    log("写入最小安全启动脚本并停用自定义 sair / mqtt_handle（断线会自动重试）...")
     try:
-        fd, tmp = tempfile.mkstemp(prefix=".repair_safe_", suffix=".sh", dir=tempfile.gettempdir())
-        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
-            f.write(script)
-        log("写入最小安全启动脚本并停用自定义 sair / mqtt_handle ...")
-        tr.upload(Path(tmp), UPGRADE + "/.repair_safe.sh", 755)
-        rc, out = tr.run(
-            "sh /var/upgrade/.repair_safe.sh; _rc=$?; rm -f /var/upgrade/.repair_safe.sh; [ $_rc -eq 0 ]",
-            timeout=30)
-        if rc != 0 or "SAFE_MODE_OK" not in (out or ""):
-            log("安全模式脚本执行失败（rc=%s）。" % rc)
-            return False
+        tr.run(script_cmd, timeout=30, retries=5)
     except Exception as e:
-        log("执行安全模式脚本失败：%s" % e)
+        log("执行安全模式指令失败：%s" % e)
         return False
-    finally:
-        if tmp:
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
 
     ok = True
-    if tr.run("grep -q 'Safe fallback mode' /var/upgrade/test.sh 2>/dev/null")[0] == 0:
-        log("[通过] test.sh 已重置为最小安全启动")
-    else:
-        log("[失败] test.sh 未写入安全模式")
-        ok = False
-    if tr.run("test -f /var/upgrade/sair")[0] != 0:
-        log("[通过] 已停用自定义 sair（重启后使用原厂语音）")
-    else:
-        log("[失败] 自定义 sair 仍存在")
-        ok = False
-    if tr.run("test -f /var/upgrade/mqtt_handle")[0] != 0:
-        log("[通过] 已停用自定义 mqtt_handle")
-    else:
-        log("[失败] 自定义 mqtt_handle 仍存在")
-        ok = False
-    cc = read_int_file(tr, "/var/upgrade/.boot_crash_count")
-    if cc == 0:
-        log("[通过] 启动异常计数已清零")
-    else:
-        log("[失败] 启动异常计数未清零（当前 %s）" % cc)
-        ok = False
+    try:
+        if tr.run("grep -q 'Safe fallback mode' /var/upgrade/test.sh 2>/dev/null")[0] == 0:
+            log("[通过] test.sh 已重置为最小安全启动")
+        else:
+            log("[失败] test.sh 未写入安全模式")
+            ok = False
+        if tr.run("test -f /var/upgrade/sair")[0] != 0:
+            log("[通过] 已停用自定义 sair（重启后使用原厂语音）")
+        else:
+            log("[失败] 自定义 sair 仍存在")
+            ok = False
+        if tr.run("test -f /var/upgrade/mqtt_handle")[0] != 0:
+            log("[通过] 已停用自定义 mqtt_handle")
+        else:
+            log("[失败] 自定义 mqtt_handle 仍存在")
+            ok = False
+        cc = read_int_file(tr, "/var/upgrade/.boot_crash_count")
+        if cc == 0:
+            log("[通过] 启动异常计数已清零")
+        else:
+            log("[失败] 启动异常计数未清零（当前 %s）" % cc)
+            ok = False
+    except Exception as e:
+        log("验证安全模式状态失败：%s（设备再次重启后会自动进入安全模式，可重新运行本工具确认）" % e)
+        return False
     return ok
 
 
@@ -886,15 +1018,24 @@ def run_wake_mode(args):
 
 def run_reboot_mode(args):
     try:
-        tr, host, via_adb, adb_info = connect_transport(args)
+        host, via_adb, adb_info = resolve_connection_target(args)
     except Exception as e:
-        log("连接设备失败：%s" % e)
-        log("如果设备正在反复重启：请用 USB 数据线连接电脑后重试，并尽量在设备开机窗口内运行本工具。")
+        log("连接参数解析失败：%s" % e)
         return 1
 
+    tr = ResilientTransport(args, host, via_adb, adb_info, wait_seconds=args.wait)
     try:
+        if tr.ensure(args.wait) is None:
+            log("等待设备上线超时（%d 秒）。" % args.wait)
+            log("请优先使用 USB 数据线连接设备（ADB 通常比无线更早可用），确认设备已开机后再重试；也可加大 --wait。")
+            return 1
         log("连接成功：%s" % ("USB ADB" if via_adb else ("%s" % host)))
-        info = diagnose_reboot(tr, host, args.http_port, via_adb)
+        try:
+            info = diagnose_reboot(tr, host, args.http_port, via_adb)
+        except Exception as e:
+            log("诊断过程中连接中断：%s" % e)
+            log("请用 USB 数据线连接设备后重试；工具会自动等待设备重新上线，可适当加大 --wait。")
+            return 1
         print_reboot_diagnosis(info)
 
         if args.dry_run:
@@ -903,7 +1044,7 @@ def run_reboot_mode(args):
 
         if not args.yes:
             ans = ask_yes_no(
-                "是否执行安全模式恢复？（将停用自定义 sair / mqtt_handle，重置 test.sh 为最小安全启动，保留 xwebd/telnet/ADB，不会清空个人数据）",
+                "是否执行安全模式恢复？（将停用自定义 sair / mqtt_handle，重置 test.sh 为最小安全启动，保留 xwebd/telnet/ADB，不会清空个人数据；断线自动等待重连重试）",
                 True)
             if ans is None:
                 return 0
@@ -914,22 +1055,23 @@ def run_reboot_mode(args):
         ok = apply_safe_mode(tr, args)
         if not ok:
             log("安全模式恢复未完全成功，请根据上方标注检查。")
+            log("如果设备仍在反复重启：请用 USB 连接后重新运行；工具会等待设备重新上线再继续重试。")
             return 1
         log("安全模式恢复已完成；需要重启设备后生效。")
 
         if args.reboot or (not args.yes and ask_yes_no("是否立即重启设备？", True)):
             try:
+                tr.run("(sleep 1; reboot) >/dev/null 2>&1 & echo REBOOTING", timeout=4, retries=2)
+                log("已发送重启命令，设备约 30-60 秒后重新上线。")
+            except Exception as e:
+                log("发送重启命令失败（%s），请手动重启设备。" % e)
+            try:
                 tr.close()
             except Exception:
                 pass
-            reboot_device(host, adb_info, args)
         else:
             log("请手动重启设备。")
-            log("重启后设备处于安全模式：原厂语音/桌面可用，xwebd/telnet/ADB/memwatch 保留。")
-            log("确认稳定后，用一键工具「1. 安装」或「2. 更新」重新刷入最新版即可恢复完整功能。")
-            return 0
-
-        log("设备重启后处于安全模式：原厂语音/桌面可用，xwebd/telnet/ADB/memwatch 保留。")
+        log("重启后设备处于安全模式：原厂语音/桌面可用，xwebd/telnet/ADB/memwatch 保留。")
         log("确认稳定后，用一键工具「1. 安装」或「2. 更新」重新刷入最新版即可恢复完整功能。")
         return 0
     finally:
@@ -950,6 +1092,7 @@ def main(argv=None):
     ap.add_argument("--dry-run", action="store_true", help="只诊断并显示结果，不修改设备")
     ap.add_argument("--yes", action="store_true", help="不询问确认，直接执行修复（默认不自动重启）")
     ap.add_argument("--reboot", action="store_true", help="修复完成后自动重启设备")
+    ap.add_argument("--wait", type=int, default=90, help="设备重启时等待重新上线的最长秒数（默认 90）")
     ap.add_argument("--no-update", action="store_true", help="检测到 sair 过旧时不自动调用无线更新")
     args = ap.parse_args(argv)
 

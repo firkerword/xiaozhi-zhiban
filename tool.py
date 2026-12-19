@@ -9,7 +9,7 @@
     python tool.py install [install.py 的参数...]
     python tool.py update --host <设备IP> [--dry-run] [--force]
     python tool.py check --host <设备IP>
-    python tool.py repair --host <设备IP> [--mode wake|reboot] [--dry-run] [--yes] [--reboot]
+    python tool.py repair --host <设备IP> [--mode wake|reboot] [--dry-run] [--yes] [--reboot] [--wait 90]
     python tool.py fix-wake --host <设备IP> [--dry-run] [--yes] [--reboot]
     python tool.py help
 
@@ -553,6 +553,7 @@ def print_help():
        - 固件反复重启 / 开机循环：检查 boot_watchdog 恢复记录、短命启动计数、
          启动脚本和日志；确认后停用自定义 sair / mqtt_handle，重置最小安全
          启动脚本（保留 xwebd/telnet/ADB/memwatch），恢复后再安装/更新最新版。
+         修复过程断线会自动等待设备重新上线并重试（--wait 可调等待秒数）。
 
   0. 退出
      退出工具。
@@ -561,7 +562,7 @@ def print_help():
   python tool.py install [install.py 的参数...]
   python tool.py update --host <设备IP> [--dry-run] [--force]
   python tool.py check  --host <设备IP>
-  python tool.py repair --host <设备IP> [--mode wake|reboot] [--dry-run] [--yes] [--reboot]
+  python tool.py repair --host <设备IP> [--mode wake|reboot] [--dry-run] [--yes] [--reboot] [--wait 90]
   python tool.py fix-wake --host <设备IP> [--dry-run] [--yes] [--reboot]
   python tool.py help
 

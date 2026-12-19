@@ -171,18 +171,22 @@ class AdbTransport:
             cmd += ["-s", self.serial]
         return cmd
 
-    def run(self, cmd, timeout=30):
+    def run(self, cmd, timeout=30, strict=False):
         marker = "__INST_%d__" % (int(time.time() * 1000) % 1000000)
         remote = "%s; echo %s:$?" % (cmd, marker)
         try:
             r = subprocess.run(self._base() + ["shell", remote],
                                capture_output=True, timeout=timeout)
         except subprocess.TimeoutExpired:
+            if strict:
+                raise ConnectionError("ADB shell 超时（设备可能正在重启）")
             return 124, "timeout"
         out = (r.stdout + r.stderr).decode("utf-8", "replace")
         m = re.search(re.escape(marker) + r":(\d+)", out)
         if m:
             return int(m.group(1)), out[:m.start()]
+        if strict:
+            raise ConnectionError("ADB 连接中断（设备可能正在重启）")
         return r.returncode, out
 
     def upload(self, local, remote, mode=755):
@@ -252,7 +256,7 @@ class NetworkTransport:
             except Exception:
                 return False
 
-    def run(self, cmd, timeout=25):
+    def run(self, cmd, timeout=25, strict=False):
         if not self.sock:
             self.connect()
         marker = "__INST_M%d__" % (int(time.time() * 1000) % 1000000)
@@ -260,6 +264,8 @@ class NetworkTransport:
         try:
             self.sock.sendall(payload)
         except OSError as e:
+            if strict:
+                raise ConnectionError("Telnet 发送失败（设备可能正在重启）: %s" % e)
             raise RuntimeError("Telnet 发送失败: %s" % e)
         buf = b""
         end = time.time() + timeout
@@ -281,8 +287,11 @@ class NetworkTransport:
         out = buf.decode("utf-8", "replace")
         if not m:
             m = pat.search(out)
-        rc = int(m.group(1)) if m else 1
-        return rc, (out[:m.start()] if m else out)
+        if not m:
+            if strict:
+                raise ConnectionError("Telnet 连接中断（设备可能正在重启）")
+            return 1, out
+        return int(m.group(1)), out[:m.start()]
 
     def upload(self, local, remote, mode=755):
         if not remote.startswith(UPGRADE + "/"):
