@@ -9,6 +9,7 @@
     python tool.py install [install.py 的参数...]
     python tool.py update --host <设备IP> [--dry-run] [--force]
     python tool.py check --host <设备IP>
+    python tool.py repair --host <设备IP> [--mode wake|reboot] [--dry-run] [--yes] [--reboot]
     python tool.py fix-wake --host <设备IP> [--dry-run] [--yes] [--reboot]
     python tool.py help
 
@@ -18,7 +19,7 @@
   3. 设备检查：只读检查连接、版本、运行状态、插件、空间等
   4. 帮助：使用说明与常见问题
   5. 设置设备 IP：保存默认设备地址，下次自动使用
-  6. 语音唤醒修复：旧固件 asr_engine_init 失败 / DUI 授权修复（调用 fix_wake.py）
+  6. 异常修复：语音唤醒没反应 / 固件反复重启（调用 repair.py）
   0. 退出
 """
 
@@ -444,17 +445,37 @@ def interactive_update():
         print("\n[一键工具] 更新未完成（退出码 %s），请查看上方日志。" % rc)
 
 
-def interactive_fix_wake():
-    print("\n[语音唤醒修复] 旧固件 DUI 授权兼容")
-    print("适用：安装后语音唤醒没反应，或日志出现 asr_engine_init失败、")
-    print("      decrypt device profile failed、deviceProfile or productKey is needed。")
-    print("工具会先只读诊断，再询问是否自动修复；支持 USB ADB 或无线连接。\n")
+def interactive_repair():
+    print("\n================ 异常修复 ================")
+    print("  1. 语音唤醒没反应 / asr_engine_init失败（旧固件 DUI 授权）")
+    print("  2. 固件反复重启 / 开机循环（进入安全模式恢复）")
+    print("  0. 返回")
+    try:
+        sel = input("请选择 [1]: ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+    if sel in ("0", "q", "Q"):
+        return
+    if sel in ("", "1"):
+        mode = "wake"
+        print("\n[语音唤醒修复] 旧固件 asr_engine_init失败 / DUI 授权兼容")
+        print("先只读诊断 saveprofile.txt、补丁 libsair_asr.so、/tmp 授权文件、test.sh 和 sair 版本，")
+        print("确认后自动修复；支持 USB ADB 或无线连接。\n")
+    elif sel == "2":
+        mode = "reboot"
+        print("\n[固件反复重启修复] 开机循环 / 自动回退安全模式")
+        print("先只读检查 boot_watchdog 恢复记录、短命启动计数、启动脚本和日志；")
+        print("确认后停用自定义 sair / mqtt_handle，重置最小安全启动脚本并保留 xwebd/ADB。\n")
+    else:
+        print("无效选项，已返回。")
+        return
 
     adb, serial, _adb_ip = try_adb_host()
     host = None
     if adb and serial:
         print("检测到已连接的 USB ADB 设备。")
-        ans = ask_yes_no("使用 USB ADB 直接修复？（选否则输入设备 IP 无线修复）", True)
+        ans = ask_yes_no("使用 USB ADB 直接连接？（选否则输入设备 IP 无线连接）", True)
         if ans is None:
             return
         if not ans:
@@ -468,15 +489,15 @@ def interactive_fix_wake():
             print("已取消：请连接 USB ADB，或输入设备 IP 后重试。")
             return
 
-    extra = []
+    extra = ["--mode", mode]
     if host:
-        extra = ["--host", host]
+        extra += ["--host", host]
         save_host(host)
-    rc = run_child("fix_wake.py", extra)
+    rc = run_child("repair.py", extra)
     if rc == 0:
-        print("\n[一键工具] 语音唤醒修复流程完成。")
+        print("\n[一键工具] 异常修复流程完成。")
     else:
-        print("\n[一键工具] 语音唤醒修复未完成（退出码 %s），请查看上方提示。" % rc)
+        print("\n[一键工具] 异常修复未完成（退出码 %s），请查看上方提示。" % rc)
 
 
 # ---------------------------------------------------------------------------
@@ -523,11 +544,15 @@ def print_help():
      保存默认设备地址（只记录 IP），下次检查/更新自动使用。
      也可以用环境变量 XIAOZHI_HOST 指定设备 IP。
 
-  6. 语音唤醒修复（旧固件 DUI 授权）
-     适用于安装后语音唤醒没反应，日志出现 asr_engine_init失败、
-     decrypt device profile failed、deviceProfile or productKey is needed。
-     先只读检查：saveprofile.txt、补丁版 libsair_asr.so、/tmp 授权文件、
-     test.sh 开机复制项、sair 版本和最近日志；确认后自动修复。
+  6. 异常修复
+     包含两类常见异常：
+       - 语音唤醒没反应（旧固件 DUI 授权）：适用 asr_engine_init失败、
+         decrypt device profile failed、deviceProfile or productKey is needed；
+         自动检查 saveprofile.txt、补丁版 libsair_asr.so、/tmp 授权文件、
+         test.sh 开机复制项、sair 版本和最近日志，确认后自动修复。
+       - 固件反复重启 / 开机循环：检查 boot_watchdog 恢复记录、短命启动计数、
+         启动脚本和日志；确认后停用自定义 sair / mqtt_handle，重置最小安全
+         启动脚本（保留 xwebd/telnet/ADB/memwatch），恢复后再安装/更新最新版。
 
   0. 退出
      退出工具。
@@ -536,6 +561,7 @@ def print_help():
   python tool.py install [install.py 的参数...]
   python tool.py update --host <设备IP> [--dry-run] [--force]
   python tool.py check  --host <设备IP>
+  python tool.py repair --host <设备IP> [--mode wake|reboot] [--dry-run] [--yes] [--reboot]
   python tool.py fix-wake --host <设备IP> [--dry-run] [--yes] [--reboot]
   python tool.py help
 
@@ -566,7 +592,7 @@ def menu_loop():
         print("  3. 设备检查（连接、版本、运行状态）")
         print("  4. 帮助")
         print("  5. 设置设备 IP")
-        print("  6. 语音唤醒修复（旧固件 asr_engine_init 失败）")
+        print("  6. 异常修复")
         print("  0. 退出")
         print("------------------------------------------------")
         try:
@@ -602,7 +628,7 @@ def menu_loop():
                 print("未修改设备 IP。")
             pause_return()
         elif choice == "6":
-            interactive_fix_wake()
+            interactive_repair()
             pause_return()
         elif choice in ("0", "q", "Q", "exit", "quit"):
             print("已退出，再见。")
@@ -653,6 +679,22 @@ def cli_main(argv):
                 return 2
             rest = ["--host", host] + rest
         return run_child("upgrade.py", rest)
+    if cmd in ("repair", "abnormal"):
+        host = extract_host_arg(rest)
+        if host:
+            save_host(host)
+            for i, a in enumerate(rest):
+                if a == "--host" and i + 1 < len(rest):
+                    rest[i + 1] = host
+                elif a.startswith("--host="):
+                    rest[i] = "--host=" + host
+        else:
+            env_host = clean_host(os.environ.get("XIAOZHI_HOST", ""))
+            saved = load_saved_host()
+            auto_host = env_host or saved
+            if auto_host:
+                rest = ["--host", auto_host] + rest
+        return run_child("repair.py", rest)
     if cmd in ("fix-wake", "fixwake", "repair-wake", "wake"):
         host = extract_host_arg(rest)
         if host:
@@ -668,7 +710,9 @@ def cli_main(argv):
             auto_host = env_host or saved
             if auto_host:
                 rest = ["--host", auto_host] + rest
-        return run_child("fix_wake.py", rest)
+        if "--mode" not in rest and not any(a.startswith("--mode=") for a in rest):
+            rest = ["--mode", "wake"] + rest
+        return run_child("repair.py", rest)
     if cmd == "install":
         host = extract_host_arg(rest)
         if host:

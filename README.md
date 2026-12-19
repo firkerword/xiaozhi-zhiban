@@ -29,7 +29,7 @@ Windows：双击 tool.bat（自动检测/安装 Python），或 python tool.py
 Linux/macOS：python3 tool.py
 ```
 
-菜单包含：**安装**（首次安装/完整重装）、**更新**（无线热升级，无需重启）、**设备检查**（连接/版本/运行状态/空间）、**帮助**、**设置设备 IP**、**语音唤醒修复**（旧固件 DUI 授权/补丁一键诊断修复）、**退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`、`python tool.py fix-wake --host <设备IP>`。
+菜单包含：**安装**（首次安装/完整重装）、**更新**（无线热升级，无需重启）、**设备检查**（连接/版本/运行状态/空间）、**帮助**、**设置设备 IP**、**异常修复**（语音唤醒没反应 / 固件反复重启一键诊断修复）、**退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`、`python tool.py repair --host <设备IP>`。
 
 原有脚本仍可单独使用：
 
@@ -45,17 +45,22 @@ Linux/macOS：python3 install.py
 
 > 升级前建议备份 `/var/upgrade`。设备内存约 56MB、用户分区约 9.8MB，注意可用空间。
 
-### 语音唤醒修复（旧固件 DUI 授权）
+### 异常修复（语音唤醒 / 固件反复重启）
 
-如果设备装好后语音唤醒没反应，日志出现 `asr_engine_init失败`、`decrypt device profile failed` 或 `deviceProfile or productKey is needed`，可用修复工具自动检查并修复：
+`tool.bat` 菜单选择 **6. 异常修复**，或双击 `repair.bat`，也可命令行执行：
 
 ```text
-Windows：双击 fix_wake.bat，或在 tool.bat 菜单选择 6
-命令行：python tool.py fix-wake --host <设备IP>
-只诊断不修改：python tool.py fix-wake --host <设备IP> --dry-run
+python tool.py repair --host <设备IP>                     # 交互选择修复类型
+python tool.py repair --host <设备IP> --mode wake          # 语音唤醒异常
+python tool.py repair --host <设备IP> --mode reboot        # 固件反复重启/开机循环
+只诊断不修改：在以上命令后加 --dry-run
+旧命令兼容：python tool.py fix-wake --host <设备IP>        # 等价于 --mode wake
 ```
 
-工具会检查 `saveprofile.txt`、补丁版 `libsair_asr.so`、`/tmp/saveprofile.txt`、`test.sh` 开机复制行、设备端 `sair` 版本及最近日志；确认后自动上传离线授权文件、生成兼容补丁并补齐启动项，可选重启设备生效。也能在未设置 IP 时直接使用 USB ADB。
+1. **语音唤醒没反应**：日志出现 `asr_engine_init失败`、`decrypt device profile failed` 或 `deviceProfile or productKey is needed`。工具检查 `saveprofile.txt`、补丁版 `libsair_asr.so`、`/tmp/saveprofile.txt`、`test.sh` 开机复制行、设备端 `sair` 版本及最近日志；确认后自动上传离线授权文件、生成兼容补丁并补齐启动项，可选重启生效。
+2. **固件反复重启 / 开机循环**：工具检查 `boot_watchdog` 恢复记录、短命启动计数、启动脚本和日志；确认后停用自定义 `sair` / `mqtt_handle`，把 `test.sh` 重置为最小安全启动（保留 xwebd/telnetd/USB ADB/memwatch），重启后先恢复稳定，再用一键工具「1. 安装」或「2. 更新」刷回最新版恢复完整功能。不会清空个人数据。
+
+两种模式都支持 USB ADB（未设置 IP 时自动尝试）或无线连接；`--yes` 跳过确认，`--reboot` 修复后自动重启。
 
 ## 升级更新
 
@@ -136,10 +141,11 @@ device/wxbridge/        本地微聊后端
 device/menu_plugin/     launcher 菜单插件
 device/bootlog/         看门狗 / 内存监控 / 事件日志
 plugins/                插件仓库（index.json 与各插件资源）
-tool.py                 统一一键工具（安装/更新/设备检查/语音唤醒修复/帮助菜单）
+tool.py                 统一一键工具（安装/更新/设备检查/异常修复/帮助菜单）
 tool.bat / tool.sh      Windows / Linux 一键工具入口（Windows 自动检测并按需安装 Python）
-fix_wake.py             语音唤醒修复工具（旧固件 DUI 授权/补丁诊断与修复）
-fix_wake.bat            Windows 双击运行语音唤醒修复
+repair.py               异常修复工具（语音唤醒 DUI 授权 / 固件反复重启安全模式）
+repair.bat              Windows 双击运行异常修复
+fix_wake.py / fix_wake.bat  旧版语音唤醒修复入口（兼容保留，等价于 --mode wake）
 tool_launcher.ps1       Windows 启动器：检测 Python，缺失时从国内镜像自动安装
 install.py              首次安装/完整安装脚本
 upgrade.py              日常无线一键热升级脚本（无需重启）
