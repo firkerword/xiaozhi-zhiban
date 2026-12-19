@@ -207,11 +207,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       </div>
       <div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnClockSave" type="button">保存时间设置</button></div>
     </div>
-    <div class="card" id="clockUpdateCard">
-      <div class="card-head"><h2 id="clockUpdateTitle">时钟内核更新</h2><span class="hint" id="clockUpdateHint">检查更新中…</span></div>
-      <div class="pmeta" id="clockUpdateDesc"></div>
-      <div class="pactions" style="margin-top:12px"><button class="btn sm primary" id="xclockUpdate" type="button" disabled>更新时钟内核</button></div>
-    </div>
   </section>
 
   <section id="view-plugins" class="view" hidden>
@@ -337,7 +332,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       clearUpdateCache();
       toast('GitHub 代理设置已保存');
       loadPlugins();
-      setTimeout(function(){ runUpdateCheck({silent:true}); }, 800);
+      setTimeout(function(){ runUpdateCheck({silent:true, auto:true}); }, 800);
     }catch(e){
       toast('保存代理设置失败：' + e.message);
     }finally{
@@ -345,7 +340,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     }
   }
   var state = { tab:'status', filesPath:'/var/upgrade', logSource:'1', repo:null, busy:false, demoTimer:null, demoBusy:false,
-                updateCheck:null, updateChecking:false, updateError:'', updateBusy:false, updateCheckedAt:0 };
+                updateCheck:null, updateChecking:false, updateError:'', updateBusy:false, updateCheckedAt:0, updateConfig:null };
   var PLUGIN_META = {
     battery:['电池守护','电池采样记录、电压/电流估算与低电关机守护'],
     demo:['框架演示','插件框架演示与崩溃隔离测试'],
@@ -466,30 +461,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   }
 
   /* ---------- 时钟 ---------- */
-  async function loadClockUpdate(){
-    var title = $('clockUpdateTitle'), hint = $('clockUpdateHint'), desc = $('clockUpdateDesc');
-    var btn = $('xclockUpdate'), card = $('clockUpdateCard');
-    if(!card || !btn) return;
-    try{ await loadPluginProxyCfg(); }catch(e){}
-    hint.textContent = '检查更新中…';
-    btn.disabled = true;
-    desc.textContent = '';
-    try{
-      var mf = await getJson(repoUrl('xclock/manifest.json') + '?ts=' + Date.now());
-      if(!mf || !mf.files || !mf.files.length) throw new Error('更新清单为空');
-      state.xclock = mf;
-      title.textContent = mf.name || '待机时钟';
-      hint.textContent = 'v' + (mf.version || '--') + ' · 设备组件更新';
-      desc.textContent = mf.description || '';
-      btn.disabled = false;
-      btn.textContent = '更新时钟内核';
-    }catch(e){
-      state.xclock = null;
-      hint.textContent = '获取更新清单失败（请检查网络，或在插件页设置 GitHub 代理）';
-      btn.disabled = true;
-      btn.textContent = '更新时钟内核';
-    }
-  }
   async function loadStyles(){
     try{
       var d = await getJson(CLOCK + '/api/styles');
@@ -509,7 +480,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       fillClockSettings(d);
     }catch(e){ $('styles').innerHTML = '<div class="err" style="grid-column:1/-1">无法读取时钟风格：' + esc(e.message) + '</div>'; }
     loadBrightness();
-    loadClockUpdate();
   }
   function fillClockSettings(d){
     function sv(id,v){ var el=$(id); if(el && v != null) el.value = v; }
@@ -571,7 +541,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     });
   })();
   bind('btnClockSave', saveClockSettings);
-  bind('xclockUpdate', function(){ installRepoXclock($('xclockUpdate')); });
   async function switchStyle(id, name){
     if(state.busy) return; state.busy = true;
     try{
@@ -608,6 +577,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   async function loadPlugins(){
     if(state.demoTimer){ clearInterval(state.demoTimer); state.demoTimer = null; }
     await loadPluginProxyCfg();
+    await loadUpdateConfig();
     var instBox = $('pluginsInstalled'), repoBox = $('pluginsRepo');
     instBox.innerHTML = '<div class="loading">加载已安装插件…</div>';
     repoBox.innerHTML = '<div class="loading">加载插件仓库…</div>';
@@ -963,14 +933,19 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             }).join('') + '</div></details>';
         });
         var btnLabel = p.type === 'sticker_pack' ? (inst ? '重新安装表情包' : '安装表情包') : (inst ? '更新 / 重新安装' : '安装到设备');
+        var autoOn = !!(state.updateConfig && state.updateConfig.plugins && state.updateConfig.plugins[p.id]);
+        var autoDisabled = !(state.updateConfig && state.updateConfig.auto_all);
+        var autoTitle = autoDisabled ? '总开关关闭时不自动更新（请到 系统 → 整体更新检测 开启总开关）' : '自动检测并更新';
         return '<div class="plugin-card"><h3>'+esc(p.name || p.id)+' '+(inst?pill('已安装','ok'):pill('未安装','muted'))+'</h3>' +
           '<div class="tags">'+tags.map(function(t){return '<span class="pill muted">'+esc(t)+'</span>';}).join('')+'</div>' +
           '<div class="pmeta">'+esc(p.description || mf.description || '')+'</div>' + sh +
-          '<div class="pactions"><button class="btn sm primary" data-repo-install="'+esc(p.id)+'" type="button">'+btnLabel+'</button></div></div>';
+          '<div class="pactions"><button class="btn sm primary" data-repo-install="'+esc(p.id)+'" type="button">'+btnLabel+'</button>' +
+          '<label class="hint" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-left:8px" title="'+autoTitle+'"><input class="switch" type="checkbox" data-auto-plugin="'+esc(p.id)+'"'+(autoOn?' checked':'')+(autoDisabled?' disabled':'')+'>自动更新</label></div></div>';
       }).join('') + '</div>';
       repoBox.innerHTML = rhtml;
       bind('repoReload', function(){ state.repo = null; loadPlugins(); });
       repoBox.querySelectorAll('[data-repo-install]').forEach(function(b){ b.addEventListener('click', function(){ installRepoPlugin(b.getAttribute('data-repo-install'), b); }); });
+      repoBox.querySelectorAll('[data-auto-plugin]').forEach(function(sw){ sw.addEventListener('change', function(){ togglePluginAuto(sw.getAttribute('data-auto-plugin'), sw.checked, sw); }); });
     }catch(e){
       repoBox.innerHTML = '<div class="card-head"><h2>插件仓库 · 可安装</h2></div><div class="banner warn">无法读取插件仓库：' + esc(e.message) + '（请在插件页上方设置 GitHub 代理后点击“刷新插件源”重试）</div>';
     }
@@ -1073,24 +1048,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     await getJson('/api/clock/update', jsonOpts('POST', {}));
     try{ await uploadRaw('plugins/xclock.json', JSON.stringify(mf, null, 2), 'application/json'); }catch(e){}
   }
-  async function installRepoXclock(btn){
-    if(state.busy || !state.xclock) return;
-    var xc = state.xclock;
-    if(!confirm('确定在线更新「' + (xc.name || '待机时钟') + '」？更新时时钟会短暂重启，设备不会重启。')) return;
-    state.busy = true; var oldText = btn ? btn.textContent : '更新时钟内核'; if(btn) btnBusy(btn, true, '下载中…');
-    var okUpdate = false;
-    try{
-      await doXclockUpdate(xc, function(i,t){ if(btn) btn.textContent = '下载时钟 ' + i + '/' + t; });
-      if(btn) btn.textContent = '应用更新…';
-      toast('待机时钟已更新并重启');
-      okUpdate = true;
-    }catch(e){ toast('时钟更新失败：' + e.message); }
-    state.busy = false; if(btn) btnBusy(btn, false, oldText || '更新时钟内核');
-    if(okUpdate){
-      loadClockUpdate();
-      setTimeout(function(){ if(state.tab === 'clock'){ loadStyles(); } }, 2500);
-    }
-  }
+
 
   /* ---------- 助手 ---------- */
   async function loadAssistant(){
@@ -1336,7 +1294,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   }
 
   /* ---------- 系统更新检测 ---------- */
-  var UPDATE_CACHE_KEY = 'xiaozhi_update_cache_v1';
+  var UPDATE_CACHE_KEY = 'xiaozhi_update_cache_v2';
   function clearUpdateCache(){
     state.updateCheck = null; state.updateCheckedAt = 0; state.updateError = '';
     try{ localStorage.removeItem(UPDATE_CACHE_KEY); }catch(e){}
@@ -1375,14 +1333,49 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     if(!r.ok) throw new Error('HTTP ' + r.status);
     return (await r.text()).trim();
   }
+  async function loadUpdateConfig(){
+    try{
+      var c = await getJson('/api/updates/config');
+      state.updateConfig = {auto_all: !!c.auto_all, plugins: c.plugins || {}};
+    }catch(e){
+      if(!state.updateConfig) state.updateConfig = {auto_all:false, plugins:{}};
+    }
+    return state.updateConfig;
+  }
+  async function saveUpdateConfig(){
+    var cfg = state.updateConfig || {auto_all:false, plugins:{}};
+    var body = {auto_all: !!cfg.auto_all};
+    Object.keys(cfg.plugins || {}).forEach(function(id){ body['plugin_' + id] = !!cfg.plugins[id]; });
+    var r = await getJson('/api/updates/config', jsonOpts('PUT', body));
+    state.updateConfig = {auto_all: !!r.auto_all, plugins: r.plugins || {}};
+    return state.updateConfig;
+  }
+  async function togglePluginAuto(id, on, el){
+    await loadUpdateConfig();
+    if(!state.updateConfig.auto_all){
+      if(el) el.checked = !on;
+      toast('请先在「系统 → 整体更新检测」开启自动检测并更新总开关');
+      return;
+    }
+    state.updateConfig.plugins[id] = !!on;
+    try{
+      await saveUpdateConfig();
+      toast((on ? '已开启' : '已关闭') + '自动更新：' + id);
+    }catch(e){
+      state.updateConfig.plugins[id] = !on;
+      if(el) el.checked = !on;
+      toast('保存自动更新开关失败：' + e.message);
+    }
+  }
   async function runUpdateCheck(opts){
     opts = opts || {};
-    if(state.updateChecking) return state.updateCheck;
+    if(state.updateChecking || state.updateBusy) return state.updateCheck;
     state.updateChecking = true;
     state.updateError = '';
     renderUpdatePanel();
     try{
       await loadPluginProxyCfg();
+      await loadUpdateConfig();
       var bust = '?ts=' + Date.now();
       var rs = await Promise.all([
         getJson('/api/updates/local'),
@@ -1397,7 +1390,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       var curX = (local.xwebd && local.xwebd.version) || '';
       var curS = asst.version || (local.sair && local.sair.version) || '';
       var xloc = local.xclock || {};
-      var comps = [
+      var core = [
         {id:'xwebd', name:'xwebd 设备控制台', kind:'xwebd', type:'xwebd', installed:true,
          current:curX, latest:latestXwebd, needsUpdate: !!(latestXwebd && verCmp(latestXwebd, curX) > 0)},
         {id:'sair', name:'sair 语音助手', kind:'sair', type:'sair', installed:true,
@@ -1409,7 +1402,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
       ];
       var localMap = {};
       (local.plugins || []).forEach(function(x){ localMap[x.id] = x; });
-      (idx.plugins || []).forEach(function(p){
+      var plugins = (idx.plugins || []).map(function(p){
         var lm = localMap[p.id] || {};
         var inst = !!lm.installed;
         var cur = lm.version || '';
@@ -1419,22 +1412,23 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
           if(!cur) need = true;
           else if(verCmp(latest, cur) > 0) need = true;
         }
-        comps.push({id:p.id, name:p.name || p.id, kind:'plugin', type:p.type || 'xwplug', installed:inst,
+        return {id:p.id, name:p.name || p.id, kind:'plugin', type:p.type || 'xwplug', installed:inst,
           current:cur, latest:latest, needsUpdate:need, manifestPath:p.manifest,
-          file:p.file, plugin_name:p.plugin_name, plugin_binary:p.plugin_binary, style_id:p.style_id});
+          file:p.file, plugin_name:p.plugin_name, plugin_binary:p.plugin_binary, style_id:p.style_id};
       });
-      var updateCount = comps.filter(function(c){ return c.needsUpdate; }).length;
-      state.updateCheck = {components:comps, updates:updateCount, proxy:githubProxyPrefix()};
+      var coreUpdates = core.filter(function(c){ return c.needsUpdate; }).length;
+      state.updateCheck = {components:core, plugins:plugins, updates:coreUpdates, proxy:githubProxyPrefix()};
       state.updateCheckedAt = Date.now();
       state.updateError = '';
       saveUpdateCache();
-      if(!opts.silent) toast(updateCount ? ('检测完成：发现 ' + updateCount + ' 项可更新') : '检测完成：全部已是最新');
-      renderUpdatePanel();
+      if(!opts.silent) toast(coreUpdates ? ('检测完成：发现 ' + coreUpdates + ' 项系统更新') : '检测完成：系统组件已是最新');
+      if(opts.auto && state.updateConfig && state.updateConfig.auto_all){
+        setTimeout(function(){ performAutoUpdates(); }, 800);
+      }
       return state.updateCheck;
     }catch(e){
       state.updateError = e.message || String(e);
       if(!opts.silent) toast('检测更新失败：' + state.updateError);
-      renderUpdatePanel();
       return null;
     }finally{
       state.updateChecking = false;
@@ -1443,37 +1437,32 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   }
   function renderUpdatePanel(){
     var hint = $('updateHint'), sum = $('updateSummary'), list = $('updateList');
-    var chkBtn = $('btnUpdateCheck'), allBtn = $('btnUpdateAll');
+    var chkBtn = $('btnUpdateCheck'), allBtn = $('btnUpdateAll'), autoEl = $('updateAutoAll');
     if(!hint || !list) return;
+    var cfg = state.updateConfig || {auto_all:false, plugins:{}};
+    if(autoEl){ autoEl.checked = !!cfg.auto_all; autoEl.disabled = state.updateBusy || state.updateChecking; }
     var chk = state.updateCheck;
     var needCount = chk ? (chk.components || []).filter(function(c){ return c.needsUpdate; }).length : 0;
     if(chkBtn){ chkBtn.disabled = state.updateChecking || state.updateBusy; chkBtn.textContent = state.updateChecking ? '检测中…' : '检查更新'; }
     if(allBtn){ allBtn.disabled = state.updateChecking || state.updateBusy || !needCount; allBtn.textContent = state.updateBusy ? '更新中…' : (needCount ? '更新全部 (' + needCount + ')' : '更新全部'); }
     if(!chk){
       hint.textContent = state.updateChecking ? '正在检测…' : (state.updateError ? '检测失败' : '尚未检测');
-      sum.textContent = state.updateError ? ('检测失败：' + state.updateError + '（请在插件页设置 GitHub 代理后重试）') : '检测 xwebd、sair、xclock 与核心插件版本；与插件页共用 GitHub 代理设置。';
+      sum.textContent = state.updateError ? ('检测失败：' + state.updateError + '（请在插件页设置 GitHub 代理后重试）') : '检测 xwebd、sair、xclock 版本；GitHub 代理与插件页共用。';
       list.innerHTML = state.updateChecking ? '<div class="loading">正在检查更新…</div>' : '';
       return;
     }
     var comps = chk.components || [];
     hint.textContent = '上次检测：' + (state.updateCheckedAt ? new Date(state.updateCheckedAt).toLocaleString() : '--') + ' · ' + (chk.proxy ? ('代理 ' + chk.proxy) : '直连 GitHub');
-    sum.innerHTML = '共 ' + comps.length + ' 个核心组件 · ' + (needCount ? '<b style="color:var(--warn)">发现 ' + needCount + ' 项可更新</b>' : '<b style="color:var(--ok)">全部已是最新</b>') + (state.updateChecking ? ' · <span class="hint">后台检测中…</span>' : '') + (state.updateError ? ' · <span class="bad">最近检测失败：' + esc(state.updateError) + '</span>' : '');
+    sum.innerHTML = '系统组件 ' + comps.length + ' 个 · ' + (needCount ? '<b style="color:var(--warn)">发现 ' + needCount + ' 项可更新</b>' : '<b style="color:var(--ok)">全部已是最新</b>') + (state.updateChecking ? ' · <span class="hint">后台检测中…</span>' : '') + (state.updateError ? ' · <span class="bad">最近检测失败：' + esc(state.updateError) + '</span>' : '') + ' · <span class="hint">插件自动更新请在「插件」页单独开启；总开关关闭时全部不自动更新</span>';
     var html = '<div style="display:grid;gap:8px">';
     comps.forEach(function(c){
       var cur = c.current || (c.installed ? '未知' : '未安装');
       var latest = c.latest || '--';
       var status = !c.installed ? '<span class="pill muted">未安装</span>' : (c.needsUpdate ? '<span class="pill warn">可更新</span>' : '<span class="pill ok">已是最新</span>');
-      var canInstall = !c.installed && c.kind === 'plugin';
-      var actions = '<button class="btn sm" data-upd-check="' + esc(c.id) + '" type="button"' + ((state.updateChecking || state.updateBusy) ? ' disabled' : '') + '>检测</button>';
-      if(c.needsUpdate || canInstall){
-        actions += '<button class="btn sm primary" data-upd-go="' + esc(c.id) + '" type="button"' + (state.updateBusy ? ' disabled' : '') + '>' + (canInstall ? '安装' : '更新') + '</button>';
-      }
-      html += '<div class="toggle-row" style="align-items:center;gap:8px"><span style="flex:1;min-width:0"><b>' + esc(c.name) + '</b> <span class="hint">当前 ' + esc(cur) + ' → 最新 ' + esc(latest) + '</span></span>' + status + '<span style="display:inline-flex;gap:6px;flex-shrink:0">' + actions + '</span></div>';
+      html += '<div class="toggle-row" style="align-items:center;gap:8px"><span style="flex:1;min-width:0"><b>' + esc(c.name) + '</b> <span class="hint">当前 ' + esc(cur) + ' → 最新 ' + esc(latest) + '</span></span>' + status + '</div>';
     });
     html += '</div>';
     list.innerHTML = html;
-    list.querySelectorAll('[data-upd-check]').forEach(function(b){ b.addEventListener('click', function(){ runUpdateCheck({silent:false}); }); });
-    list.querySelectorAll('[data-upd-go]').forEach(function(b){ b.addEventListener('click', function(){ updateOneComponent(b.getAttribute('data-upd-go'), b); }); });
   }
   async function updateXwebdComponent(){
     var resp = await fetch(repoRootUrl('device/xwebd/prebuilt/xwebd') + '?ts=' + Date.now(), {cache:'no-store'});
@@ -1515,29 +1504,39 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     await installPluginFromRepo(p, mf, function(msg){ if(btn && msg) btn.textContent = msg; });
     await saveLocalPluginMeta(c.id, mf);
   }
-  async function updateOneComponent(id, btn){
-    if(state.updateBusy || state.updateChecking) return;
+  async function performAutoUpdates(){
+    if(state.updateBusy || state.busy || state.updateChecking) return;
     var chk = state.updateCheck; if(!chk) return;
-    var c = (chk.components || []).filter(function(x){ return x.id === id; })[0]; if(!c) return;
-    var label = c.installed ? '更新' : '安装';
-    var extra = c.type === 'xwebd' ? '更新 xwebd 后设备会自动重启。' : (c.type === 'sair' ? '语音助手会短暂热更新。' : '');
-    if(!confirm('确定' + label + '「' + c.name + '」？' + extra)) return;
+    var cfg = state.updateConfig;
+    if(!cfg || !cfg.auto_all) return;
+    var list = [];
+    (chk.plugins || []).forEach(function(c){
+      if(c.needsUpdate && c.installed && cfg.plugins && cfg.plugins[c.id]) list.push(c);
+    });
+    (chk.components || []).forEach(function(c){ if(c.needsUpdate && c.type !== 'xwebd') list.push(c); });
+    (chk.components || []).forEach(function(c){ if(c.needsUpdate && c.type === 'xwebd') list.push(c); });
+    if(!list.length) return;
     state.updateBusy = true; renderUpdatePanel();
-    try{
-      await loadPluginProxyCfg();
-      if(c.type === 'xwebd') await updateXwebdComponent();
-      else if(c.type === 'sair') await updateSairComponent(c);
-      else if(c.type === 'xclock') await updateXclockComponent(c);
-      else await updatePluginComponent(c, btn);
-      state.updateBusy = false;
-      if(c.type !== 'xwebd'){
-        toast(label + '完成：' + c.name);
-        await runUpdateCheck({silent:true});
-      }
-    }catch(e){
-      state.updateBusy = false;
-      toast(label + '失败：' + e.message);
-      renderUpdatePanel();
+    var done = [], errs = [];
+    for(var i=0;i<list.length;i++){
+      var c = list[i];
+      try{
+        await loadPluginProxyCfg();
+        if(c.type === 'xwebd'){
+          toast('自动更新：' + c.name + '，设备将重启');
+          await updateXwebdComponent();
+          return;
+        }else if(c.type === 'sair') await updateSairComponent(c);
+        else if(c.type === 'xclock') await updateXclockComponent(c);
+        else await updatePluginComponent(c, null);
+        done.push(c.name);
+      }catch(e){ errs.push(c.name + '：' + e.message); }
+    }
+    state.updateBusy = false;
+    await runUpdateCheck({silent:true});
+    renderUpdatePanel();
+    if(done.length || errs.length){
+      toast('自动更新' + (errs.length ? '部分失败：' + errs.join('；') : '完成：' + done.join('、')));
     }
   }
   async function updateAllComponents(){
@@ -1546,11 +1545,11 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     if(!chk){ await runUpdateCheck({silent:false}); chk = state.updateCheck; }
     if(!chk) return;
     var list = (chk.components || []).filter(function(c){ return c.needsUpdate; });
-    if(!list.length){ toast('全部已是最新'); return; }
+    if(!list.length){ toast('系统组件已是最新'); return; }
     list.sort(function(a,b){ return (a.type === 'xwebd' ? 1 : 0) - (b.type === 'xwebd' ? 1 : 0); });
     var names = list.map(function(c){ return c.name; }).join('、');
     var hasXwebd = list.some(function(c){ return c.type === 'xwebd'; });
-    if(!confirm('确定更新以下 ' + list.length + ' 个组件？\n' + names + (hasXwebd ? '\n\nxwebd 更新完成后设备会自动重启。' : ''))) return;
+    if(!confirm('确定更新以下系统组件？\n' + names + (hasXwebd ? '\n\nxwebd 更新完成后设备会自动重启。' : ''))) return;
     state.updateBusy = true; renderUpdatePanel();
     var okCount = 0, errs = [];
     for(var i=0;i<list.length;i++){
@@ -1561,7 +1560,6 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
         if(c.type === 'xwebd'){ await updateXwebdComponent(); okCount++; break; }
         else if(c.type === 'sair') await updateSairComponent(c);
         else if(c.type === 'xclock') await updateXclockComponent(c);
-        else await updatePluginComponent(c, null);
         okCount++;
       }catch(e){ errs.push(c.name + '：' + e.message); }
     }
@@ -1582,6 +1580,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
     try{
       var rs = await Promise.all([getJson('/api/version'), getJson('/api/config'), getJson('/api/services')]);
       var ver = rs[0], cfg = rs[1], svcs = rs[2];
+      await loadUpdateConfig();
       function svcRow(label, key, on, checked, canToggle, hint){
         return '<div class="toggle-row"><span>'+esc(label)+' '+(on?pill('开启','ok'):pill('关闭','muted'))+(hint?' <span class="hint">'+esc(hint)+'</span>':'')+'</span>' +
           (canToggle ? '<input class="switch" type="checkbox" data-svc="'+esc(key)+'"'+(checked?' checked':'')+'>' : '') + '</div>';
@@ -1605,16 +1604,31 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
             svcRow('启动看门狗','boot_watchdog',!!(svcs.boot_watchdog && svcs.boot_watchdog.deployed),false,false,(svcs.boot_watchdog && svcs.boot_watchdog.running) ? '运行中' : '安全机制·受保护') +
           '</div></div>' +
         '</div>' +
-        '<div class="card" id="sysUpdateCard"><div class="card-head"><h2>整体更新检测</h2><div class="actions"><span class="hint" id="updateHint">尚未检测</span><button class="btn sm" id="btnUpdateCheck" type="button">检查更新</button><button class="btn sm primary" id="btnUpdateAll" type="button">更新全部</button></div></div>' +
+        '<div class="card" id="sysUpdateCard"><div class="card-head"><h2>整体更新检测</h2><div class="actions"><span class="hint" id="updateHint">尚未检测</span><label class="hint" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:400"><input class="switch" id="updateAutoAll" type="checkbox">自动检测并更新</label><button class="btn sm" id="btnUpdateCheck" type="button">检查更新</button><button class="btn sm primary" id="btnUpdateAll" type="button">更新全部</button></div></div>' +
           '<div class="hint" id="updateSummary" style="margin-bottom:8px"></div>' +
           '<div id="updateList"></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><h2>设备维护</h2><span class="hint">危险操作需确认</span></div>' +
           '<div class="actions"><button class="btn sm" id="sysCleanup" type="button">清理垃圾文件</button><button class="btn sm danger" id="sysReboot" type="button">重启设备</button><button class="btn sm danger" id="sysPoweroff" type="button">关机</button></div>' +
-          '<div class="hint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。插件与表情包安装请在「插件」页操作；核心组件和插件更新可直接使用上方「整体更新检测」。</div>' +
+          '<div class="hint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。插件与表情包安装/自动更新开关请在「插件」页操作；xwebd、sair、xclock 更新请使用上方「整体更新检测」。</div>' +
         '</div>';
       bind('btnUpdateCheck', function(){ runUpdateCheck({silent:false}); });
       bind('btnUpdateAll', updateAllComponents);
+      bind('updateAutoAll', async function(){
+        var el = $('updateAutoAll'); var on = el.checked;
+        await loadUpdateConfig();
+        state.updateConfig.auto_all = !!on;
+        try{
+          await saveUpdateConfig();
+          toast(on ? '已开启自动检测并更新（插件还需在插件页单独开启）' : '已关闭自动检测并更新（总开关关闭时全部不自动更新）');
+          renderUpdatePanel();
+          if(on) runUpdateCheck({silent:true, auto:true});
+        }catch(e){
+          el.checked = !on;
+          state.updateConfig.auto_all = !on;
+          toast('保存自动更新总开关失败：' + e.message);
+        }
+      });
       renderUpdatePanel();
       if(!state.updateCheck && !state.updateChecking){ runUpdateCheck({silent:true}); }
       bind('sysSave', async function(){
@@ -1653,9 +1667,10 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
   bind('clockRefresh', loadStyles);
   bind('btnPluginProxySave', savePluginProxyCfg);
   loadUpdateCache();
+  loadUpdateConfig();
   setTab('status');
-  setTimeout(function(){ runUpdateCheck({silent:true}); }, 3000);
-  setInterval(function(){ runUpdateCheck({silent:true}); }, 6 * 60 * 60 * 1000);
+  setTimeout(function(){ runUpdateCheck({silent:true, auto:true}); }, 3000);
+  setInterval(function(){ runUpdateCheck({silent:true, auto:true}); }, 6 * 60 * 60 * 1000);
   setInterval(function(){ if(!document.hidden && state.tab === 'status' && !state.busy){ loadStatus(); loadDiag(); } }, 5000);
 })();
 </script>

@@ -663,6 +663,86 @@ static int handle_get_updates_local(int fd, const char *body, const char *query)
     return send_json(fd, 200, buf);
 }
 
+static const char *g_update_plugin_ids[] = {
+    "wakecfg", "eyes-karen", "eyes-oled", "battery", "demo", "files", "lights", "procs"
+};
+#define UPDATE_PLUGIN_COUNT ((int)(sizeof(g_update_plugin_ids) / sizeof(g_update_plugin_ids[0])))
+
+static void updates_conf_load(int *auto_all, int *vals) {
+    *auto_all = 0;
+    for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++) vals[i] = 0;
+    FILE *f = fopen(XWEBD_BASE_DIR "/updates.conf", "r");
+    if (!f) return;
+    char line[160];
+    while (fgets(line, sizeof(line), f)) {
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = '\0';
+        char *eq = strchr(line, '=');
+        if (!eq) continue;
+        *eq = '\0';
+        int v = (atoi(eq + 1) != 0) ? 1 : 0;
+        if (strcmp(line, "auto_all") == 0) {
+            *auto_all = v;
+        } else {
+            for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++) {
+                if (strcmp(line, g_update_plugin_ids[i]) == 0) { vals[i] = v; break; }
+            }
+        }
+    }
+    fclose(f);
+}
+
+static int updates_conf_save(int auto_all, const int *vals) {
+    char tmp[] = XWEBD_BASE_DIR "/.updates.conf.tmp";
+    FILE *f = fopen(tmp, "w");
+    if (!f) return -1;
+    fprintf(f, "auto_all=%d\n", auto_all ? 1 : 0);
+    for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++)
+        fprintf(f, "%s=%d\n", g_update_plugin_ids[i], vals[i] ? 1 : 0);
+    fclose(f);
+    rename(tmp, XWEBD_BASE_DIR "/updates.conf");
+    chmod(XWEBD_BASE_DIR "/updates.conf", 0644);
+    return 0;
+}
+
+static int send_updates_config_json(int fd, int auto_all, const int *vals) {
+    char buf[1024];
+    int pos = 0;
+    APPEND_PRINTF(buf, pos, sizeof(buf), "{\"ok\":true,\"auto_all\":%s,\"plugins\":{",
+                  auto_all ? "true" : "false");
+    for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++) {
+        APPEND_PRINTF(buf, pos, sizeof(buf), "%s\"%s\":%s",
+                      i ? "," : "", g_update_plugin_ids[i], vals[i] ? "true" : "false");
+    }
+    APPEND_PRINTF(buf, pos, sizeof(buf), "}}");
+    return send_json(fd, 200, buf);
+}
+
+static int handle_get_updates_config(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    int auto_all = 0, vals[UPDATE_PLUGIN_COUNT];
+    updates_conf_load(&auto_all, vals);
+    return send_updates_config_json(fd, auto_all, vals);
+}
+
+static int handle_put_updates_config(int fd, const char *body, const char *query) {
+    (void)query;
+    if (!body || !*body) return send_error(fd, 400, "Empty request body");
+    int auto_all = 0, vals[UPDATE_PLUGIN_COUNT];
+    updates_conf_load(&auto_all, vals);
+    int b = parse_json_bool(body, "auto_all");
+    if (b >= 0) auto_all = b;
+    for (int i = 0; i < UPDATE_PLUGIN_COUNT; i++) {
+        char key[64];
+        snprintf(key, sizeof(key), "plugin_%s", g_update_plugin_ids[i]);
+        int v = parse_json_bool(body, key);
+        if (v >= 0) vals[i] = v;
+    }
+    if (updates_conf_save(auto_all, vals) != 0)
+        return send_error(fd, 500, "save updates config failed");
+    return send_updates_config_json(fd, auto_all, vals);
+}
+
 static int handle_get_config(int fd, const char *body, const char *query) {
     char esc_mode[64] = "";
     char esc_custom[512] = "";
@@ -2356,6 +2436,8 @@ static const route_t g_routes[] = {
     {"GET",    "/api/ping",                handle_get_ping},
     {"GET",    "/api/version",             handle_get_version},
     {"GET",    "/api/updates/local",       handle_get_updates_local},
+    {"GET",    "/api/updates/config",      handle_get_updates_config},
+    {"PUT",    "/api/updates/config",      handle_put_updates_config},
     {"GET",    "/api/config",              handle_get_config},
     {"PUT",    "/api/config",              handle_put_config},
     {"GET",    "/api/system",              handle_get_system},
