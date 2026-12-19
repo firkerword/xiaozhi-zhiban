@@ -386,6 +386,19 @@ def main():
                             log("wxbridge 已升级并重启")
                         changed_any = True
 
+        # ---------------- 8c) 兼容旧安装：补齐 wxbridge 启用标记与 memwatch 内存守护 ----------------
+        p_memwatch = ROOT / "device" / "bootlog" / "memwatch.sh"
+        if p_memwatch.exists():
+            upload_if_changed(p_memwatch, UPGRADE + "/memwatch.sh", 755)
+        if not args.dry_run:
+            tr.run(
+                "touch /var/upgrade/wxbridge.enabled && "
+                "if [ -x /var/upgrade/memwatch.sh ]; then "
+                "grep -qF /var/upgrade/memwatch.sh /var/upgrade/test.sh 2>/dev/null || "
+                "echo 'if [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi' >> /var/upgrade/test.sh; "
+                "chmod 755 /var/upgrade/test.sh 2>/dev/null; "
+                "( /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & ) ; fi")
+
         # 9) 恢复休眠模式开关
         if restore_sleep and not args.dry_run:
             r = http_json(host, args.clock_port, "POST", "/api/config", {"sleep_mode": restore_sleep})
