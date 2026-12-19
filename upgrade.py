@@ -30,7 +30,8 @@ import urllib.request
 from pathlib import Path
 
 from install import (NetworkTransport, md5_file, ROOT, UPGRADE,
-                     auto_open_control_page, ASR_PATCH_SCRIPT, SAVEPROFILE_CANDIDATES)
+                     auto_open_control_page, ASR_PATCH_SCRIPT, SAVEPROFILE_CANDIDATES,
+                     POST_SCRIPT)
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -357,15 +358,61 @@ def main():
         for local_p, remote_p, mode in extras:
             upload_if_changed(local_p, remote_p, mode)
 
+        # ---------------- 8a) 启动脚本 / 菜单插件 / 事件日志 / DUI 辅助脚本 ----------------
+        infra = [
+            (ROOT / "device" / "xwebd" / "scripts" / "boot_watchdog.sh", UPGRADE + "/boot_watchdog.sh", 755),
+            (ROOT / "device" / "xwebd" / "scripts" / "watchdog_guard.sh", UPGRADE + "/watchdog_guard.sh", 755),
+            (ROOT / "device" / "bootlog" / "prebuilt" / "eventlogd", UPGRADE + "/eventlogd", 755),
+            (ROOT / "device" / "bootlog" / "eventlogd_init.sh", UPGRADE + "/eventlogd_init.sh", 755),
+            (ROOT / "device" / "bootlog" / "memwatch.sh", UPGRADE + "/memwatch.sh", 755),
+            (ROOT / "device" / "xclock" / "xclock_supervisor.sh", UPGRADE + "/clock/xclock_supervisor.sh", 755),
+            (ROOT / "device" / "menu_plugin" / "menu_plugin_apply.sh", UPGRADE + "/menu_plugin_apply.sh", 755),
+            (ROOT / "device" / "assistant" / "dui_auth_patch.sh", UPGRADE + "/dui_auth_patch.sh", 755),
+        ]
+        menu_pre = ROOT / "device" / "menu_plugin" / "prebuilt"
+        if menu_pre.is_dir():
+            for p in sorted(menu_pre.glob("*.so")):
+                infra.append((p, UPGRADE + "/menu_plugin/" + p.name, 755))
+            for nm in ("launcher_zh_CN.str", "launcher_zh_CN.stage3.str"):
+                p = menu_pre / nm
+                if p.exists():
+                    infra.append((p, UPGRADE + "/menu_plugin/" + nm, 644))
+        builtin_dir = ROOT / "plugins" / "builtin"
+        if builtin_dir.is_dir():
+            for p in sorted(builtin_dir.glob("*.json")):
+                infra.append((p, UPGRADE + "/plugins/" + p.name, 644))
+        for local_p, remote_p, mode in infra:
+            upload_if_changed(local_p, remote_p, mode)
+
+        # xclock.conf 缺失时写入默认配置（已有配置不覆盖）
+        if tr.md5(UPGRADE + "/clock/xclock.conf") is None:
+            upload_if_changed(ROOT / "device" / "xclock" / "xclock.conf",
+                              UPGRADE + "/clock/xclock.conf", 644)
+
         # ---------------- 8b) wxbridge（本地微聊后端，supervisor 布局时热更新） ----------------
         p_wx_bin = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle"
+        p_wx_sup = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle_supervisor"
         p_wx_html = ROOT / "device" / "wxbridge" / "index.html"
-        if p_wx_bin.exists() or p_wx_html.exists():
+        if p_wx_bin.exists() or p_wx_sup.exists() or p_wx_html.exists():
+            if p_wx_html.exists():
+                upload_if_changed(p_wx_html, UPGRADE + "/wxbridge/index.html", 644)
             rc_chk, out_chk = tr.run(
                 "test -f /var/upgrade/mqtt_handle.bin && test -f /var/upgrade/mqtt_handle && echo ok")
-            if rc_chk == 0 and "ok" in out_chk:
-                if p_wx_html.exists():
-                    upload_if_changed(p_wx_html, UPGRADE + "/wxbridge/index.html", 644)
+            has_sup = (rc_chk == 0 and "ok" in out_chk)
+            if not has_sup:
+                # 旧安装可能还是单文件布局：补齐 supervisor + bin，重启后由 manager 拉起
+                if p_wx_sup.exists():
+                    upload_if_changed(p_wx_sup, UPGRADE + "/mqtt_handle", 755)
+                if p_wx_bin.exists():
+                    upload_if_changed(p_wx_bin, UPGRADE + "/mqtt_handle.bin", 755)
+                if args.dry_run:
+                    log("将部署 wxbridge supervisor 布局（mqtt_handle + mqtt_handle.bin）")
+                else:
+                    tr.run("touch /var/upgrade/wxbridge.enabled")
+                    log("wxbridge 已部署 supervisor 布局（重启后生效；旧进程可继续运行到下次重启）")
+            else:
+                if p_wx_sup.exists():
+                    upload_if_changed(p_wx_sup, UPGRADE + "/mqtt_handle", 755)
                 if p_wx_bin.exists():
                     wmd5 = md5_file(p_wx_bin)
                     need_wx = args.force or (tr.md5(UPGRADE + "/mqtt_handle.bin") != wmd5)
@@ -510,17 +557,36 @@ def main():
                     changed_any = True
 
         # ---------------- 8c) 兼容旧安装：补齐 wxbridge 启用标记与 memwatch 内存守护 ----------------
-        p_memwatch = ROOT / "device" / "bootlog" / "memwatch.sh"
-        if p_memwatch.exists():
-            upload_if_changed(p_memwatch, UPGRADE + "/memwatch.sh", 755)
         if not args.dry_run:
             tr.run(
                 "touch /var/upgrade/wxbridge.enabled && "
                 "if [ -x /var/upgrade/memwatch.sh ]; then "
-                "grep -qF /var/upgrade/memwatch.sh /var/upgrade/test.sh 2>/dev/null || "
-                "echo 'if [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi' >> /var/upgrade/test.sh; "
-                "chmod 755 /var/upgrade/test.sh 2>/dev/null; "
                 "( /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & ) ; fi")
+
+        # ---------------- 8d) 启动项 / 默认配置 / 菜单确认标记（与首次安装保持一致）----------------
+        tmp_post = ROOT / ".upgrade_post.sh"
+        try:
+            tmp_post.write_text(POST_SCRIPT, encoding="utf-8", newline="\n")
+            if args.dry_run:
+                log("将同步 /var/upgrade/test.sh 启动项、默认配置与菜单确认标记")
+            else:
+                http_upload(host, args.http_port, tmp_post, ".upgrade_post.sh")
+                tr.run("chmod 755 /var/upgrade/.upgrade_post.sh")
+                rc, out = tr.run(
+                    "sh /var/upgrade/.upgrade_post.sh; _rc=$?; "
+                    "rm -f /var/upgrade/.upgrade_post.sh; [ $_rc -eq 0 ]")
+                if rc != 0:
+                    raise RuntimeError("同步启动项/默认配置失败: %s" % out[-200:])
+                tr.run(
+                    "if [ -x /var/upgrade/eventlogd_init.sh ]; then /var/upgrade/eventlogd_init.sh; fi; "
+                    "if [ -x /var/upgrade/menu_plugin_apply.sh ]; then /var/upgrade/menu_plugin_apply.sh; fi; "
+                    "true")
+                log("启动项、默认配置与菜单确认标记已同步")
+        finally:
+            try:
+                tmp_post.unlink()
+            except OSError:
+                pass
 
         # 9) 恢复休眠模式开关
         if restore_sleep and not args.dry_run:

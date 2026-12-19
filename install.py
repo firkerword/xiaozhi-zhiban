@@ -403,7 +403,7 @@ if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
   touch /var/upgrade/menu_plugin2_clock.ok /var/upgrade/menu_plugin2_assistant.ok /var/upgrade/menu_plugin3_show.ok /var/upgrade/menu_plugin3_style.ok
   rm -f /var/upgrade/menu_plugin2.disabled /var/upgrade/menu_plugin3.disabled /var/upgrade/menu_plugin2.try /var/upgrade/menu_plugin3.try
 fi
-for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/menu_plugin_apply.sh; do
+for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
 echo "test_sh_ok"
@@ -788,6 +788,9 @@ def main():
             tmp_asr.unlink()
         except OSError:
             pass
+    dui_helper = ROOT / "device" / "assistant" / "dui_auth_patch.sh"
+    if dui_helper.exists():
+        upload_file(transport, dui_helper, UPGRADE + "/dui_auth_patch.sh", 755, args.dry_run)
     mp3 = ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3"
     if mp3.exists():
         upload_file(transport, mp3, UPGRADE + "/use_limit_exhausted.mp3", 644, args.dry_run)
