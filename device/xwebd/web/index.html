@@ -1850,7 +1850,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     if(!hint || !list) return;
     var cfg = state.updateConfig || {auto_all:false, plugins:{}};
     if(autoEl){ autoEl.checked = !!cfg.auto_all; autoEl.disabled = state.updateBusy || state.updateChecking; }
-    if(proxyEl){ proxyEl.value = GITHUB_PROXY_PRESETS.hasOwnProperty(proxyCfg.mode) ? proxyCfg.mode : 'direct'; proxyEl.disabled = state.updateBusy || state.updateChecking; }
+    if(proxyEl){ proxyEl.value = GITHUB_PROXY_PRESETS.hasOwnProperty(proxyCfg.mode) ? proxyCfg.mode : 'direct'; proxyEl.disabled = state.updateBusy; }
     var netBtn = $('btnNetTest'), netVal = $('netTestVal');
     if(netBtn){ netBtn.disabled = state.netTesting || state.updateBusy; netBtn.textContent = state.netTesting ? '检测中…' : '网络检测'; }
     if(netVal){ netVal.textContent = state.netTesting ? '检测中…' : (state.netResult ? ('ping ' + state.netResult) : ''); }
@@ -2064,20 +2064,23 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         }catch(e){ state.netResult = '检测失败'; toast('网络检测失败：' + e.message); }
         finally{ state.netTesting = false; renderUpdatePanel(); }
       });
-      bind('updateProxyMode', async function(){
-        var sel = $('updateProxyMode'); var mode = sel ? sel.value : 'direct';
-        try{
-          await saveUpdateProxyMode(mode);
-          clearUpdateCache();
-          state.netResult = '';
-          toast('GitHub 线路已保存：' + (githubProxyPrefix() || '直连 GitHub'));
-          runUpdateCheck({silent:true, auto:true});
-          state.repo = null;
-        }catch(e){
-          toast('保存 GitHub 线路失败：' + e.message);
-          renderPluginProxyUI();
-        }
-      });
+      (function(){
+        var sel = $('updateProxyMode'); if(!sel) return;
+        sel.addEventListener('change', async function(){
+          var mode = sel ? sel.value : 'direct';
+          try{
+            await saveUpdateProxyMode(mode);
+            clearUpdateCache();
+            state.netResult = '';
+            toast('GitHub 线路已保存：' + (githubProxyPrefix() || '直连 GitHub'));
+            runUpdateCheck({silent:true, auto:true});
+            state.repo = null;
+          }catch(e){
+            toast('保存 GitHub 线路失败：' + e.message);
+            renderPluginProxyUI();
+          }
+        });
+      })();
       bind('updateAutoAll', async function(){
         var el = $('updateAutoAll'); var on = el.checked;
         await loadUpdateConfig();
