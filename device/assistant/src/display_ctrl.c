@@ -33,10 +33,56 @@
 #define FB_H          800
 #define FB_PAGE_BYTES (FB_W * FB_H * 2)
 
-/* 平台库：退出/重置/禁止原厂系统屏保（launcher 屏保态会停止刷新画面/字幕） */
-extern int systime_exit_screensaver(void);
-extern int systime_reset_screensaver_timer(void);
-extern int systime_forbid_screensaver(int forbid);
+/* 平台库：退出/重置/禁止原厂系统屏保（launcher 屏保态会停止刷新画面/字幕）
+ * 不同批次原厂固件的 libsystime_api.so 可能缺少 systime_forbid_screensaver 等符号，
+ * 这里改为运行时动态解析，缺失时直接跳过，避免整个 sair 因未解析符号崩溃。 */
+#include <dlfcn.h>
+typedef int (*systime_exit_fn_t)(void);
+typedef int (*systime_forbid_fn_t)(int);
+typedef int (*systime_reset_fn_t)(void);
+static systime_exit_fn_t g_systime_exit_fn = NULL;
+static systime_forbid_fn_t g_systime_forbid_fn = NULL;
+static systime_reset_fn_t g_systime_reset_fn = NULL;
+static int g_systime_resolve_done = 0;
+
+static void systime_resolve(void)
+{
+    if (g_systime_resolve_done)
+        return;
+    g_systime_resolve_done = 1;
+    g_systime_exit_fn = (systime_exit_fn_t)dlsym(RTLD_DEFAULT, "systime_exit_screensaver");
+    g_systime_forbid_fn = (systime_forbid_fn_t)dlsym(RTLD_DEFAULT, "systime_forbid_screensaver");
+    g_systime_reset_fn = (systime_reset_fn_t)dlsym(RTLD_DEFAULT, "systime_reset_screensaver_timer");
+    if (!g_systime_exit_fn || !g_systime_forbid_fn || !g_systime_reset_fn) {
+        void *h = dlopen("libsystime_api.so", RTLD_NOW | RTLD_GLOBAL);
+        if (!h) h = dlopen("/usr/lib/libsystime_api.so", RTLD_NOW | RTLD_GLOBAL);
+        if (!h) h = dlopen("libsystime.so", RTLD_NOW | RTLD_GLOBAL);
+        if (h) {
+            if (!g_systime_exit_fn) g_systime_exit_fn = (systime_exit_fn_t)dlsym(h, "systime_exit_screensaver");
+            if (!g_systime_forbid_fn) g_systime_forbid_fn = (systime_forbid_fn_t)dlsym(h, "systime_forbid_screensaver");
+            if (!g_systime_reset_fn) g_systime_reset_fn = (systime_reset_fn_t)dlsym(h, "systime_reset_screensaver_timer");
+        }
+    }
+    if (!g_systime_forbid_fn) {
+        PLOG_W("DISP", "系统库缺少 systime_forbid_screensaver，跳过屏保控制");
+    }
+}
+static int sys_screensaver_exit(void)
+{
+    systime_resolve();
+    return g_systime_exit_fn ? g_systime_exit_fn() : 0;
+}
+static int sys_screensaver_forbid(int forbid)
+{
+    systime_resolve();
+    return g_systime_forbid_fn ? g_systime_forbid_fn(forbid) : 0;
+}
+static void sys_screensaver_reset(void)
+{
+    systime_resolve();
+    if (g_systime_reset_fn)
+        g_systime_reset_fn();
+}
 
 typedef struct {
     pthread_t thread;
@@ -348,7 +394,7 @@ void display_ctrl_start(void)
     }
 
     /* 清理热更新前可能残留的系统屏保禁止标志 */
-    systime_forbid_screensaver(0);
+    sys_screensaver_forbid(0);
 
     g_dc.running = 1;
     pthread_attr_t attr;
@@ -406,10 +452,10 @@ void display_ctrl_wake_display(const char *reason)
     } else {
         write_sysfs(KEY_BL_PATH, "1");
     }
-    int sr = systime_exit_screensaver();
+    int sr = sys_screensaver_exit();
     if (sr != 0)
         PLOG_D("DISP", "exit_screensaver(%s) ret=%d", why, sr);
-    systime_forbid_screensaver(1);
+    sys_screensaver_forbid(1);
 }
 
 void display_ctrl_keep_awake(void)
@@ -418,12 +464,12 @@ void display_ctrl_keep_awake(void)
         return;
     if (read_bl_power() == 1)
     {
-        int sr = systime_exit_screensaver();
+        int sr = sys_screensaver_exit();
         PLOG_I("DISP", "会话中检测到外部息屏, 退出屏保 ret=%d", sr);
         screen_force_on_external("session-keep");
     }
-    systime_forbid_screensaver(1);
-    systime_reset_screensaver_timer();
+    sys_screensaver_forbid(1);
+    sys_screensaver_reset();
 }
 
 void display_ctrl_set_session(int active)
@@ -432,11 +478,11 @@ void display_ctrl_set_session(int active)
     if (active)
     {
         g_dc.last_activity_ms = now_ms();
-        systime_forbid_screensaver(1);
+        sys_screensaver_forbid(1);
     }
     else
     {
-        systime_forbid_screensaver(0);
+        sys_screensaver_forbid(0);
         if (g_dc.screen_off && !g_dc.manual_off)
             screen_on_restore("session-end");
     }
