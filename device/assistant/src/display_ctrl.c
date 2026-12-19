@@ -45,6 +45,18 @@ static systime_forbid_fn_t g_systime_forbid_fn = NULL;
 static systime_reset_fn_t g_systime_reset_fn = NULL;
 static int g_systime_resolve_done = 0;
 
+/* 尽早以全局方式加载平台系统时间/屏保库：部分旧固件不会全局加载 libsystime_api.so，
+ * 而 libsair_asr.so 等库在 asr_engine_init 阶段也会用到其中的符号。 */
+__attribute__((constructor))
+static void systime_preload(void)
+{
+    void *h = dlopen("libsystime_api.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) h = dlopen("/usr/lib/libsystime_api.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) h = dlopen("libsystime_api.so", RTLD_LAZY | RTLD_GLOBAL);
+    if (!h) h = dlopen("/usr/lib/libsystime_api.so", RTLD_LAZY | RTLD_GLOBAL);
+    (void)h;
+}
+
 static void systime_resolve(void)
 {
     if (g_systime_resolve_done)
