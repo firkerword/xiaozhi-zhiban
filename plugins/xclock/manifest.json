@@ -1,0 +1,69 @@
+{
+  "id": "xclock",
+  "name": "????",
+  "version": "2026.12.19",
+  "type": "xclock",
+  "description": "????????????????????????? xclock.conf ?????????????",
+  "files": [
+    {
+      "path": "device/xclock/xclock_supervisor.sh",
+      "remote": "clock/xclock_supervisor.sh.new",
+      "mode": 755
+    },
+    {
+      "path": "device/xclock/web/index.html",
+      "remote": "clock/web/index.html",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/aurora.png",
+      "remote": "clock/previews/aurora.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/eink.png",
+      "remote": "clock/previews/eink.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/flip.png",
+      "remote": "clock/previews/flip.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/forest.png",
+      "remote": "clock/previews/forest.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/gradient.png",
+      "remote": "clock/previews/gradient.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/led.png",
+      "remote": "clock/previews/led.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/neon.png",
+      "remote": "clock/previews/neon.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/pixel.png",
+      "remote": "clock/previews/pixel.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/smart.png",
+      "remote": "clock/previews/smart.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/prebuilt/xclock",
+      "remote": "clock/xclock.new",
+      "mode": 755
+    }
+  ]
+}

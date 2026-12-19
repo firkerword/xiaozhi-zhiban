@@ -2240,6 +2240,43 @@ static int handle_post_self_update(int fd, const char *body, const char *query) 
     return 0;
 }
 
+static int handle_post_clock_update(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    const char *newp = XWEBD_BASE_DIR "/clock/xclock.new";
+    const char *dst  = XWEBD_BASE_DIR "/clock/xclock";
+    const char *bak  = XWEBD_BASE_DIR "/clock/xclock.bak";
+    struct stat st;
+    if (stat(newp, &st) != 0 || st.st_size < 200000)
+        return send_error(fd, 404, "clock/xclock.new not found or invalid");
+    int vfd = open(newp, O_RDONLY);
+    unsigned char magic[4] = {0};
+    if (vfd >= 0) {
+        ssize_t rn = read(vfd, magic, sizeof(magic));
+        close(vfd);
+        if (rn != (ssize_t)sizeof(magic)) return send_error(fd, 400, "clock/xclock.new read failed");
+    }
+    if (magic[0] != 0x7f || magic[1] != 'E' || magic[2] != 'L' || magic[3] != 'F')
+        return send_error(fd, 400, "clock/xclock.new is not an ELF binary");
+    chmod(newp, 0755);
+    unlink(bak);
+    if (rename(dst, bak) != 0 && errno != ENOENT)
+        return send_error(fd, 500, "backup old xclock failed");
+    if (rename(newp, dst) != 0) {
+        if (access(bak, F_OK) == 0) rename(bak, dst);
+        return send_error(fd, 500, "replace xclock failed");
+    }
+    chmod(dst, 0755);
+    const char *sup_new = XWEBD_BASE_DIR "/clock/xclock_supervisor.sh.new";
+    const char *sup_dst = XWEBD_BASE_DIR "/clock/xclock_supervisor.sh";
+    if (access(sup_new, F_OK) == 0) {
+        chmod(sup_new, 0755);
+        rename(sup_new, sup_dst);
+    }
+    XLOG_I(TAG, "xclock 更新: 二进制已替换, 通知 xclock 重启");
+    system("kill -TERM $(pidof xclock) 2>/dev/null");
+    return send_json(fd, 200, "{\"ok\":true,\"method\":\"xclock_update\"}");
+}
+
 static int handle_get_index(int fd, const char *body, const char *query) {
     (void)body; (void)query;
     return send_response(fd, 200, "text/html; charset=utf-8", XWEBD_INDEX_HTML, (int)(sizeof(XWEBD_INDEX_HTML) - 1));
@@ -2276,6 +2313,7 @@ static const route_t g_routes[] = {
     {"POST",   "/api/assistant/uninstall",   handle_post_assistant_uninstall},
     {"POST",   "/api/assistant/logs/clear",  handle_post_assistant_logs_clear},
     {"POST",   "/api/self-update",           handle_post_self_update},
+    {"POST",   "/api/clock/update",          handle_post_clock_update},
     /* 插件管理(B0 框架, 见 plugin_gateway.c) */
     {"GET",    "/api/plugins",              xwplug_handle_list},
     {"POST",   "/api/plugins/restart",      xwplug_handle_restart},
