@@ -395,7 +395,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     battery:['电池守护','电池采样记录、电压/电流估算与低电关机守护'],
     demo:['框架演示','插件框架演示与崩溃隔离测试'],
     files:['文件管理','设备文件浏览、下载、上传与清理'],
-    lights:['灯控管理','屏幕亮度、呼吸头灯、按键背灯各自独立控制（按键背灯随息屏自动开关）'],
+    lights:['灯控管理','屏幕亮度、呼吸头灯、按键背灯各自独立控制（按键背灯总开关关闭后任何场景不点亮）'],
     procs:['进程管理','设备进程清单查看与启停控制'],
     usb:['USB 模式','USB 工作模式查询与重选、USB 存储卡开关'],
     wakecfg:['唤醒词设置','远程读取/修改主唤醒词、自定义唤醒词与阈值'],
@@ -711,7 +711,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
             '<div class="set-row"><span>屏幕亮度</span><input id="plgBlSlider" type="range" min="1" max="100" step="1" value="'+blPct+'"><output id="plgBlOut">'+blPct+'%</output></div>' +
             '<div class="set-row"><span>持久生效</span><input id="plgBlPersist" class="switch" type="checkbox"'+(persistOn?' checked':'')+'></div>' +
             '<div class="set-row"><span>呼吸头灯</span><input id="plgLed" class="switch" type="checkbox"'+(ledOn?' checked':'')+'></div>' +
-            '<div class="set-row"><span>按键背灯</span><input id="plgKeyBl" class="switch" type="checkbox"'+(keyOn?' checked':'')+'></div>' +
+            '<div class="set-row" title="最高级总开关：关闭后任何场景（唤醒/时钟/亮屏）都不会点亮按键背灯；开启后由息屏/唤醒自动控制"><span>按键背灯（总开关）</span><input id="plgKeyBl" class="switch" type="checkbox"'+(keyOn?' checked':'')+'></div>' +
             '</div>';
         }
         if(p.name === 'usb'){
@@ -970,7 +970,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     });
     onCheck('plgKeyBl', async function(){
       var el=$('plgKeyBl'), on=el.checked;
-      try{ await getJson('/api/services/toggle', jsonOpts('POST', {service:'key_backlight', action:on?'enable':'disable'})); toast((on?'已开启':'已关闭')+'按键背灯'); }
+      try{ await getJson('/api/services/toggle', jsonOpts('POST', {service:'key_backlight', action:on?'enable':'disable'})); toast((on?'已开启':'已关闭')+'按键背灯总开关'); }
       catch(e){ el.checked = !on; toast('设置失败：' + e.message); }
     });
     onCheck('plgUsbLun', async function(){
@@ -2080,7 +2080,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         '</div>' +
         '<div class="card"><div class="card-head"><h2>设备维护</h2><span class="hint">危险操作需确认</span></div>' +
           '<div class="actions"><button class="btn sm primary" id="sysRepair" type="button">系统修复</button><button class="btn sm" id="sysCleanup" type="button">清理垃圾文件</button><button class="btn sm danger" id="sysReboot" type="button">重启设备</button><button class="btn sm danger" id="sysPoweroff" type="button">关机</button></div>' +
-          '<div class="hint" id="sysRepairHint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。系统修复会检查授权文件、DUI 兼容补丁、启动项与运行权限，不清除个人数据。插件与表情包安装/自动更新开关请在「插件」页操作；呼吸头灯/按键背灯等灯光控制请在插件页「灯控管理」中设置；按键背灯随息屏自动关闭、退出息屏/唤醒自动点亮；xwebd、sair、xclock 更新请使用上方「系统更新」。</div>' +
+          '<div class="hint" id="sysRepairHint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。系统修复会检查授权文件、DUI 兼容补丁、启动项与运行权限，不清除个人数据。插件与表情包安装/自动更新开关请在「插件」页操作；呼吸头灯/按键背灯（总开关）等灯光控制请在插件页「灯控管理」中设置；按键背灯总开关关闭后任何场景都不会点亮，开启后随息屏/唤醒自动同步；xwebd、sair、xclock 更新请使用上方「系统更新」。</div>' +
         '</div>';
       bind('btnUpdateCheck', function(){ runUpdateCheck({silent:false}); });
       bind('btnUpdateAll', updateAllComponents);
