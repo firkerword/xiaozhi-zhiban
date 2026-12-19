@@ -1878,7 +1878,13 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     var buf = await resp.arrayBuffer();
     if(buf.byteLength < 100000) throw new Error('xwebd 文件大小异常');
     await uploadRaw('xwebd_new', buf);
-    try{ await getJson('/api/self-update', jsonOpts('POST', {})); }catch(e){}
+    try{
+      var r = await getJson('/api/self-update', jsonOpts('POST', {}));
+      if(r && r.ok === false) throw new Error(r.error || '自更新失败');
+    }catch(e){
+      /* 自更新成功后设备立即重启，fetch 可能因连接中断报网络错误；其余错误需要提示 */
+      if(!/请求失败|Failed to fetch|NetworkError|Load failed/i.test(String(e && e.message || e))) throw e;
+    }
     toast('xwebd 已替换，设备即将重启，请稍候刷新页面');
   }
   async function updateSairComponent(c){
@@ -2092,7 +2098,10 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         }
       });
       renderUpdatePanel();
-      if(!state.updateCheck && !state.updateChecking){ runUpdateCheck({silent:true}); }
+      var checkAge = Date.now() - (state.updateCheckedAt || 0);
+      if(!state.updateChecking && !state.updateBusy && (!state.updateCheck || checkAge > 10 * 60 * 1000)){
+        runUpdateCheck({silent:true});
+      }
       bind('sysSave', async function(){
         var btn = $('sysSave'); btnBusy(btn, true, '保存中…');
         try{ await getJson('/api/config', jsonOpts('PUT', {upload_max_mb:Number($('sysUploadMax').value)||10})); toast('上传限制已保存'); loadSystem(); }
