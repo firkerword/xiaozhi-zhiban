@@ -19,6 +19,7 @@
 
 import argparse
 import hashlib
+import json
 import os
 import re
 import shlex
@@ -487,21 +488,25 @@ def log_adb_help():
     log("若设备固件未默认开启 ADB，可在设备 shell 执行 /usr/bin/usb.sh ADD_FUNCTIONS adb（或 mass_adb），或写入 /var/upgrade/test.sh 后重启，再确认 adbd 与 /sys/class/android_usb/android0/functions 包含 adb。")
 
 
-def upload_file(tr, local, remote, mode=755, dry=False):
+def upload_file(tr, local, remote, mode=755, dry=False, quiet=False):
     if not local.exists():
-        log("跳过（文件不存在）: %s" % local.relative_to(ROOT))
+        if not quiet:
+            log("跳过（文件不存在）: %s" % local.relative_to(ROOT))
         return False
     lmd5 = md5_file(local)
     if not dry:
         rmd5 = tr.md5(remote)
         if rmd5 == lmd5:
-            log("已是最新，跳过: %s" % remote)
+            if not quiet:
+                log("已是最新，跳过: %s" % remote)
             return True
     if dry:
-        log("将上传: %s -> %s (mode %s)" % (local.relative_to(ROOT), remote, mode))
+        if not quiet:
+            log("将上传: %s -> %s (mode %s)" % (local.relative_to(ROOT), remote, mode))
         return True
     tr.upload(local, remote, mode)
-    log("已上传: %s -> %s" % (local.relative_to(ROOT), remote))
+    if not quiet:
+        log("已上传: %s -> %s" % (local.relative_to(ROOT), remote))
     return True
 
 
@@ -597,6 +602,7 @@ def main():
         UPGRADE + "/clock/previews",
         UPGRADE + "/menu_plugin",
         UPGRADE + "/plugins",
+        UPGRADE + "/eyes",
         UPGRADE + "/wxbridge",
     ]
     for d in dirs:
@@ -648,6 +654,56 @@ def main():
     wk_plugin = ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg"
     if wk_plugin.exists():
         upload_file(transport, wk_plugin, UPGRADE + "/plugins/xwplug-wakecfg", 755, args.dry_run)
+    # 1d. eyes plugin + all built-in eye style packs (karen / oled)
+    eyes_bin = ROOT / "plugins" / "eyes-karen" / "xwplug-eyes"
+    if not eyes_bin.exists():
+        eyes_bin = ROOT / "plugins" / "eyes-oled" / "xwplug-eyes"
+    if eyes_bin.exists():
+        upload_file(transport, eyes_bin, UPGRADE + "/plugins/xwplug-eyes", 755, args.dry_run)
+    for eye_dir in ("eyes-karen", "eyes-oled"):
+        pdir = ROOT / "plugins" / eye_dir
+        mf_path = pdir / "manifest.json"
+        if not mf_path.exists():
+            continue
+        try:
+            mf = json.loads(mf_path.read_text(encoding="utf-8"))
+        except Exception as e:
+            log("读取表情包清单失败 %s: %s" % (mf_path, e))
+            continue
+        styles = mf.get("styles") or []
+        if not styles and mf.get("files"):
+            styles = [{"id": mf.get("style_id") or eye_dir, "files": mf.get("files", [])}]
+        for st in styles:
+            sid = st.get("id") or mf.get("style_id")
+            files = st.get("files") or []
+            if not sid or not files:
+                continue
+            targets = []
+            for f in files:
+                rel_src = f.get("path", "")
+                target = f.get("target") or os.path.basename(rel_src)
+                src = pdir / rel_src
+                if not src.exists():
+                    log("跳过缺失表情包文件: %s" % src)
+                    continue
+                upload_file(transport, src, UPGRADE + "/eyes/" + sid + "/" + target,
+                            644, args.dry_run, quiet=True)
+                targets.append(target)
+            list_text = "\n".join(targets) + ("\n" if targets else "")
+            tmp_list = None
+            try:
+                fd, tmp_list = tempfile.mkstemp(prefix=".eyes_", suffix=".list", dir=str(ROOT))
+                with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as lf:
+                    lf.write(list_text)
+                upload_file(transport, Path(tmp_list), UPGRADE + "/eyes/" + sid + "/files.list",
+                            644, args.dry_run, quiet=True)
+            finally:
+                if tmp_list:
+                    try:
+                        os.unlink(tmp_list)
+                    except OSError:
+                        pass
+            log("%s表情包: %s (%d 个文件)" % ("将内置" if args.dry_run else "已内置", sid, len(targets)))
 
     # 2. sair + resource
     upload_file(transport, ROOT / "device" / "assistant" / "prebuilt" / "sair",

@@ -386,6 +386,24 @@ def main():
                             log("wxbridge 已升级并重启")
                         changed_any = True
 
+        # ---------------- 8b2) 内置插件二进制：只更新设备上已安装的插件 ----------------
+        # 用户主动卸载的插件不自动装回，需要时可在控制台「插件」页或重新运行 install.py 安装。
+        plugin_bins = [
+            (ROOT / "plugins" / "builtin" / "xwplug-battery", UPGRADE + "/plugins/xwplug-battery"),
+            (ROOT / "plugins" / "builtin" / "xwplug-demo", UPGRADE + "/plugins/xwplug-demo"),
+            (ROOT / "plugins" / "builtin" / "xwplug-files", UPGRADE + "/plugins/xwplug-files"),
+            (ROOT / "plugins" / "builtin" / "xwplug-lights", UPGRADE + "/plugins/xwplug-lights"),
+            (ROOT / "plugins" / "builtin" / "xwplug-procs", UPGRADE + "/plugins/xwplug-procs"),
+            (ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg", UPGRADE + "/plugins/xwplug-wakecfg"),
+            (ROOT / "plugins" / "eyes-karen" / "xwplug-eyes", UPGRADE + "/plugins/xwplug-eyes"),
+        ]
+        for local_p, remote_p in plugin_bins:
+            if not local_p.exists():
+                continue
+            rc_e, out_e = tr.run("test -f %s && echo ok" % shlex.quote(remote_p))
+            if rc_e == 0 and "ok" in out_e:
+                upload_if_changed(local_p, remote_p, 755)
+
         # ---------------- 8c) 兼容旧安装：补齐 wxbridge 启用标记与 memwatch 内存守护 ----------------
         p_memwatch = ROOT / "device" / "bootlog" / "memwatch.sh"
         if p_memwatch.exists():
