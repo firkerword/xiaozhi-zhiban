@@ -331,10 +331,13 @@ int xwplug_forward(int client_fd, const char *method, const char *plugin_path,
     {
         static char rbuf[XWEBD_RESP_BUF_SIZE];
         int total = 0;
+        int timed_out = 0;
+        time_t deadline = time(NULL) + 5;
         while (total < (int)sizeof(rbuf) - 1) {
+            if (time(NULL) >= deadline) { timed_out = 1; break; }
             struct pollfd pfd = {fd, POLLIN, 0};
-            int pret = poll(&pfd, 1, 1000);
-            if (pret <= 0) continue; /* RCVTIMEO 兜底 */
+            int pret = poll(&pfd, 1, 500);
+            if (pret <= 0) continue;
             int n = read(fd, rbuf + total, sizeof(rbuf) - 1 - total);
             if (n <= 0) break;
             total += n;
@@ -346,6 +349,10 @@ int xwplug_forward(int client_fd, const char *method, const char *plugin_path,
         }
         close(fd);
 
+        if (timed_out) {
+            XLOG_W(TAG, "插件 %s 响应超时", name);
+            return send_json(client_fd, 504, "{\"error\":\"plugin timeout\"}"), 1;
+        }
         int code, body_off, body_len2;
         if (total == 0 || parse_plug_response(rbuf, total, &code, &body_off, &body_len2) != 0) {
             XLOG_W(TAG, "插件 %s 响应不可解析(%dB)", name, total);
@@ -389,9 +396,10 @@ int xwplug_request(const char *name, const char *method, const char *sub,
 
     char rbuf[1024];
     int total = 0;
-    while (total < (int)sizeof(rbuf) - 1) {
+    time_t deadline = time(NULL) + 3;
+    while (total < (int)sizeof(rbuf) - 1 && time(NULL) < deadline) {
         struct pollfd pfd = {fd, POLLIN, 0};
-        if (poll(&pfd, 1, 1000) <= 0) continue;
+        if (poll(&pfd, 1, 300) <= 0) continue;
         int n = read(fd, rbuf + total, sizeof(rbuf) - 1 - total);
         if (n <= 0) break;
         total += n;
