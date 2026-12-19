@@ -143,7 +143,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 .live-tag.tts{background:rgba(52,211,153,.16);color:var(--ok)}
 .live-text{flex:1;min-width:0;word-break:break-word;color:var(--txt)}
 .live-text.empty{color:var(--mute)}
-.eyes-card{border-color:rgba(90,214,255,.32);background:var(--eyes-card-bg);margin-bottom:12px}
+.eyes-card{margin-bottom:12px}
 .eyes-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
 .eyes-pack-row{display:flex;gap:8px;flex-wrap:wrap}
 .eyes-pack-item{flex:1 1 170px;min-width:0;display:flex;align-items:center;justify-content:space-between;gap:8px;background:var(--eyes-pack-bg);border:1px solid var(--line2);border-radius:10px;padding:7px 9px}
@@ -399,7 +399,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     procs:['进程管理','设备进程清单查看与启停控制'],
     usb:['USB 模式','USB 工作模式查询与重选、USB 存储卡开关'],
     wakecfg:['唤醒词设置','远程读取/修改主唤醒词、自定义唤醒词与阈值'],
-    eyes:['凯伦像素眼表情包','凯伦像素眼 SWF 风格包管理，支持在原厂动画/凯伦像素眼之间切换']
+    eyes:['表情包管理','眼睛表情包风格切换（原厂动画 / 凯伦像素眼 / OLED 灵动大眼）']
   };
   function $(id){ return document.getElementById(id); }
   function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
@@ -449,18 +449,14 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       var rs = await Promise.all([
         getJson('/api/system'), getJson('/api/version'),
         getJson('/api/plugin/battery/status').catch(function(){ return null; }),
-        getJson(CLOCK + '/api/status').catch(function(){ return null; }),
-        getJson('/api/plugins').catch(function(){ return null; })
+        getJson(CLOCK + '/api/status').catch(function(){ return null; })
       ]);
-      var sys = rs[0], ver = rs[1], bt = rs[2] || {}, clk = rs[3] || {}, plg = rs[4] || {};
+      var sys = rs[0], ver = rs[1], bt = rs[2] || {}, clk = rs[3] || {};
       $('dot').classList.add('on');
       $('sub').textContent = '设备在线 · ' + (sys.wifi_ip || HOST) + ' · xwebd v' + (ver.version || '--');
       var battPct = bt.capacity != null ? bt.capacity : sys.battery_cap;
       var clockStateMap = {normal:'正常桌面',clock:'时钟',screen_off:'息屏',settings:'设置',message:'消息',chat:'微聊'};
       var clkTxt = clk && clk.ok ? ((clockStateMap[clk.state] || clk.state || '--') + (clk.style_name ? ' · ' + clk.style_name : '')) : '未连接';
-      var plist = (plg && plg.plugins) || [];
-      var pon = plist.filter(function(x){ return x.online; }).length;
-      var plgTxt = plist.length ? (pon + ' / ' + plist.length + ' 在线') : '--';
       var memTotal = Number(sys.mem_total_kb || 0), memFree = Number(sys.mem_free_kb || 0), memCached = Number(sys.mem_cached_kb || 0);
       var diskTotal = Number(sys.disk_total_kb || 0), diskUsed = Number(sys.disk_used_kb || Math.max(0, diskTotal - Number(sys.disk_free_kb || 0)));
       var memUsed = Math.max(0, memTotal - memFree - memCached);
@@ -470,9 +466,8 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         ['设备型号', sys.model || '--'], ['设备地址', sys.wifi_ip || HOST],
         ['CPU', sys.cpu || '--'], ['CPU 占用', sys.cpu_usage != null ? sys.cpu_usage + '%' : '--'],
         ['运行时间', fmtUp(sys.uptime_s)], ['电量', battPct != null ? battPct + '%' : '--'],
-        ['WiFi', sys.wifi_connected ? pill('已连接','ok') : pill('未连接','bad')],
         ['待机时钟', clkTxt], ['语音助手', sys.assistant_running ? ('运行中 ' + (sys.assistant_version || 'Idle')) : (sys.assistant_installed ? '未运行' : '未安装')],
-        ['插件', plgTxt], ['内核', (sys.kernel || '--').split(' ').slice(0,3).join(' ')],
+        ['内核', (sys.kernel || '--').split(' ').slice(0,3).join(' ')],
         ['内存占用', fmtMB(memUsed) + ' / ' + fmtMB(memTotal) + ' · ' + memUsePct + '%', memUsePct],
         ['存储占用', fmtMB(diskUsed) + ' / ' + fmtMB(diskTotal) + ' · ' + diskUsePct + '%', diskUsePct]
       ];
@@ -669,7 +664,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     var eyesPlugin = installedMap['eyes'] || null;
     var html = '<div class="card-head"><h2>已安装插件</h2><span class="hint">xwebd 插件网关 · 共 ' + installed.length + ' 个</span></div>';
     if(eyesPlugin){
-      var emeta = PLUGIN_META.eyes || ['凯伦像素眼表情包',''];
+      var emeta = PLUGIN_META.eyes || ['表情包管理',''];
       var curStyle = (eyes && eyes.style) || '';
       var styleList = eyes && Array.isArray(eyes.styles) ? eyes.styles : [];
       var packs = [
