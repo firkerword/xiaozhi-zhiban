@@ -35,6 +35,12 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 UPGRADE = "/var/upgrade"
+# 可选：DUI 授权 device profile（旧固件需要，属于授权文件，不提交到公开仓库）
+SAVEPROFILE_CANDIDATES = [
+    ROOT / "saveprofile.txt",
+    ROOT / "device" / "assistant" / "resources" / "saveprofile.txt",
+    ROOT / "device" / "assistant" / "saveprofile.txt",
+]
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -736,7 +742,13 @@ def main():
     # 2. sair + resource
     upload_file(transport, ROOT / "device" / "assistant" / "prebuilt" / "sair",
                 UPGRADE + "/sair", 755, args.dry_run)
-    # 2a. DUI libsair_asr compatibility patch (old firmware auth check workaround)
+    # 2a. optional DUI device profile (needed by old firmware auth path)
+    saveprofile_path = next((p for p in SAVEPROFILE_CANDIDATES if p.exists()), None)
+    if saveprofile_path is not None:
+        upload_file(transport, saveprofile_path, UPGRADE + "/saveprofile.txt", 644, args.dry_run)
+    else:
+        log("未发现本地 saveprofile.txt（可选；旧固件 DUI 授权需要，放到安装包根目录即可自动上传）")
+    # 2b. DUI libsair_asr compatibility patch (old firmware auth check workaround)
     tmp_asr = ROOT / ".install_asr_patch.sh"
     try:
         tmp_asr.write_text(ASR_PATCH_SCRIPT, encoding="utf-8", newline="\n")

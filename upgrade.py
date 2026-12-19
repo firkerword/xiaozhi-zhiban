@@ -29,7 +29,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-from install import NetworkTransport, md5_file, ROOT, UPGRADE, auto_open_control_page, ASR_PATCH_SCRIPT
+from install import (NetworkTransport, md5_file, ROOT, UPGRADE,
+                     auto_open_control_page, ASR_PATCH_SCRIPT, SAVEPROFILE_CANDIDATES)
 
 try:
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -392,6 +393,9 @@ def main():
                         changed_any = True
 
         # ---------------- 8a2) DUI libsair_asr 兼容补丁 + saveprofile 开机复制 ----------------
+        saveprofile_path = next((p for p in SAVEPROFILE_CANDIDATES if p.exists()), None)
+        if saveprofile_path is not None:
+            upload_if_changed(saveprofile_path, UPGRADE + "/saveprofile.txt", 644)
         if args.dry_run:
             log("将应用 DUI libsair_asr.so 兼容补丁并检查 test.sh profile 复制")
         else:
