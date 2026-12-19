@@ -380,8 +380,11 @@ if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
     printf '\n/var/upgrade/menu_plugin_apply.sh\n' >> "$TSH"
   fi
 fi
+if ! grep -qF '/var/upgrade/memwatch.sh' "$TSH" 2>/dev/null; then
+  printf '\n# lightweight memory / launcher monitor\nif [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi\n' >> "$TSH"
+fi
 chmod 755 "$TSH" 2>/dev/null || true
-for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/menu_plugin_apply.sh; do
+for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/menu_plugin_apply.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
 echo "test_sh_ok"
@@ -593,6 +596,8 @@ def main():
         UPGRADE + "/clock/web",
         UPGRADE + "/clock/previews",
         UPGRADE + "/menu_plugin",
+        UPGRADE + "/plugins",
+        UPGRADE + "/wxbridge",
     ]
     for d in dirs:
         if not args.dry_run:
@@ -626,11 +631,23 @@ def main():
         p = ROOT / "device" / "xwebd" / "scripts" / script
         if p.exists():
             upload_file(transport, p, UPGRADE + "/" + script, 755, args.dry_run)
-    # 1b. persistent critical-event logger
+    # 1b. persistent critical-event logger + memory monitor (protect smart_player/launcher)
     upload_file(transport, ROOT / "device" / "bootlog" / "prebuilt" / "eventlogd",
                 UPGRADE + "/eventlogd", 755, args.dry_run)
     upload_file(transport, ROOT / "device" / "bootlog" / "eventlogd_init.sh",
                 UPGRADE + "/eventlogd_init.sh", 755, args.dry_run)
+    upload_file(transport, ROOT / "device" / "bootlog" / "memwatch.sh",
+                UPGRADE + "/memwatch.sh", 755, args.dry_run)
+    # 1c. built-in xwebd plugins + wakecfg plugin (fresh install must include them)
+    builtin_dir = ROOT / "plugins" / "builtin"
+    if builtin_dir.is_dir():
+        for p in sorted(builtin_dir.glob("xwplug-*")):
+            upload_file(transport, p, UPGRADE + "/plugins/" + p.name, 755, args.dry_run)
+        for p in sorted(builtin_dir.glob("*.json")):
+            upload_file(transport, p, UPGRADE + "/plugins/" + p.name, 644, args.dry_run)
+    wk_plugin = ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg"
+    if wk_plugin.exists():
+        upload_file(transport, wk_plugin, UPGRADE + "/plugins/xwplug-wakecfg", 755, args.dry_run)
 
     # 2. sair + resource
     upload_file(transport, ROOT / "device" / "assistant" / "prebuilt" / "sair",
@@ -671,6 +688,9 @@ def main():
         wxi = ROOT / "device" / "wxbridge" / "index.html"
         if wxi.exists():
             upload_file(transport, wxi, UPGRADE + "/wxbridge/index.html", 644, args.dry_run)
+        if not args.dry_run:
+            transport.run("touch /var/upgrade/wxbridge.enabled")
+            log("已启用本地微聊 wxbridge")
     conf_remote = UPGRADE + "/clock/xclock.conf"
     conf_local = ROOT / "device" / "xclock" / "xclock.conf"
     if args.dry_run:
