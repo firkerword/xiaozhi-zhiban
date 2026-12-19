@@ -20,8 +20,10 @@
 import argparse
 import hashlib
 import json
+import os
 import shlex
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -207,7 +209,7 @@ def main():
             log("可用空间不足 1600KB，请先清理 /var/upgrade/sair_backup 或旧文件")
             return 1
 
-        def upload_if_changed(local_path, remote, mode=755, label=None):
+        def upload_if_changed(local_path, remote, mode=755, label=None, quiet=False):
             nonlocal changed_any
             local_path = Path(local_path)
             if not local_path.exists():
@@ -216,10 +218,12 @@ def main():
             lmd5 = md5_file(local_path)
             rmd5 = tr.md5(remote)
             if not args.force and rmd5 == lmd5:
-                log("跳过未变化: %s" % name)
+                if not quiet:
+                    log("跳过未变化: %s" % name)
                 return False
             if args.dry_run:
-                log("将更新: %s -> %s" % (name, remote))
+                if not quiet:
+                    log("将更新: %s -> %s" % (name, remote))
                 changed_any = True
                 return True
             parent = remote.rsplit("/", 1)[0]
@@ -230,7 +234,8 @@ def main():
             got = tr.md5(remote)
             if got != lmd5:
                 raise RuntimeError("上传校验失败 %s: %s != %s" % (remote, got, lmd5))
-            log("已更新: %s" % name)
+            if not quiet:
+                log("已更新: %s" % name)
             changed_any = True
             return True
 
@@ -397,12 +402,90 @@ def main():
             (ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg", UPGRADE + "/plugins/xwplug-wakecfg"),
             (ROOT / "plugins" / "eyes-karen" / "xwplug-eyes", UPGRADE + "/plugins/xwplug-eyes"),
         ]
+        updated_plugins = []
         for local_p, remote_p in plugin_bins:
             if not local_p.exists():
                 continue
             rc_e, out_e = tr.run("test -f %s && echo ok" % shlex.quote(remote_p))
             if rc_e == 0 and "ok" in out_e:
-                upload_if_changed(local_p, remote_p, 755)
+                if upload_if_changed(local_p, remote_p, 755):
+                    pname = os.path.basename(remote_p)[len("xwplug-"):]
+                    updated_plugins.append(pname)
+        if not args.dry_run:
+            for pname in updated_plugins:
+                try:
+                    rpl = http_json(host, args.http_port, "POST", "/api/plugins/restart",
+                                    {"name": pname}, timeout=8)
+                    if rpl.get("ok"):
+                        log("插件已重启: %s" % pname)
+                    else:
+                        log("插件重启未确认: %s (%s)" % (pname, rpl.get("error") or rpl))
+                except Exception as e:
+                    log("插件重启失败: %s (%s)" % (pname, e))
+
+        # eyes 插件已安装时，补齐/同步内置表情包风格文件；未安装 eyes 插件则跳过
+        rc_eyes, out_eyes = tr.run("test -f /var/upgrade/plugins/xwplug-eyes && echo ok")
+        if rc_eyes == 0 and "ok" in out_eyes:
+            for eye_dir in ("eyes-karen", "eyes-oled"):
+                pdir = ROOT / "plugins" / eye_dir
+                mf_path = pdir / "manifest.json"
+                if not mf_path.exists():
+                    continue
+                try:
+                    mf = json.loads(mf_path.read_text(encoding="utf-8"))
+                except Exception as e:
+                    log("读取表情包清单失败 %s: %s" % (mf_path, e))
+                    continue
+                styles = mf.get("styles") or []
+                if not styles and mf.get("files"):
+                    styles = [{"id": mf.get("style_id") or eye_dir, "files": mf.get("files", [])}]
+                for st in styles:
+                    sid = st.get("id") or mf.get("style_id")
+                    files = st.get("files") or []
+                    if not sid or not files:
+                        continue
+                    style_hash = hashlib.sha256(
+                        json.dumps(files, sort_keys=True, ensure_ascii=False).encode("utf-8")
+                    ).hexdigest()
+                    marker_remote = UPGRADE + "/eyes/" + sid + "/.manifest_sha"
+                    rc_m, out_m = tr.run("cat %s 2>/dev/null" % shlex.quote(marker_remote))
+                    if rc_m == 0 and style_hash in out_m and not args.force:
+                        log("跳过未变化: eyes 风格 %s" % sid)
+                        continue
+                    if args.dry_run:
+                        log("将同步眼睛风格包: %s (%d 个文件)" % (sid, len(files)))
+                        changed_any = True
+                        continue
+                    targets = []
+                    for f in files:
+                        rel_src = f.get("path", "")
+                        target = f.get("target") or os.path.basename(rel_src)
+                        src = pdir / rel_src
+                        if not src.exists():
+                            log("跳过缺失表情包文件: %s" % src)
+                            continue
+                        upload_if_changed(src, UPGRADE + "/eyes/" + sid + "/" + target,
+                                          644, quiet=True)
+                        targets.append(target)
+                    list_text = "\n".join(targets) + ("\n" if targets else "")
+                    tmp_list = None
+                    try:
+                        fd, tmp_list = tempfile.mkstemp(prefix=".eyes_", suffix=".list", dir=str(ROOT))
+                        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as lf:
+                            lf.write(list_text)
+                        upload_if_changed(Path(tmp_list), UPGRADE + "/eyes/" + sid + "/files.list",
+                                          644, quiet=True)
+                    finally:
+                        if tmp_list:
+                            try:
+                                os.unlink(tmp_list)
+                            except OSError:
+                                pass
+                    tr.run("mkdir -p %s && echo %s > %s" % (
+                        shlex.quote(UPGRADE + "/eyes/" + sid),
+                        shlex.quote(style_hash), shlex.quote(marker_remote)))
+                    log("眼睛风格包已同步: %s (%d 个文件)" % (sid, len(targets)))
+                    changed_any = True
 
         # ---------------- 8c) 兼容旧安装：补齐 wxbridge 启用标记与 memwatch 内存守护 ----------------
         p_memwatch = ROOT / "device" / "bootlog" / "memwatch.sh"

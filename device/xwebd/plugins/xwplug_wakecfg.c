@@ -217,10 +217,16 @@ static int validate_thresholds(const char *thresh, int expected)
     while (tok) {
         trim_spaces(tok);
         if (!tok[0]) return -1;
-        char *end = NULL;
-        errno = 0;
-        double v = strtod(tok, &end);
-        if (errno != 0 || end == tok || *end != '\0') return -1;
+        double v = 0.0;
+        int any_digit = 0;
+        const char *p = tok;
+        while (*p >= '0' && *p <= '9') { v = v * 10.0 + (double)(*p - '0'); p++; any_digit = 1; }
+        if (*p == '.') {
+            p++;
+            double scale = 0.1;
+            while (*p >= '0' && *p <= '9') { v += (double)(*p - '0') * scale; scale *= 0.1; p++; any_digit = 1; }
+        }
+        if (!any_digit || *p != '\0') return -1;
         if (v < 0.0 || v > 1.0) return -1;
         count++;
         if (count > expected) return -1;

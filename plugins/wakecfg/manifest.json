@@ -1,22 +1,38 @@
 {
   "id": "wakecfg",
   "name": "唤醒词设置",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "xwplug",
   "description": "远程读取/修改主唤醒词、自定义唤醒词和识别阈值；设备网页 :8090 已内置设置入口。",
   "plugin_name": "wakecfg",
   "file": "wakecfg/xwplug-wakecfg",
-  "size": 14952,
-  "sha256": "212bab95f3236d24334dbf00810c6a4e292ebbff4c4dfe63a3d0c0b6ff31f121",
+  "size": 11416,
+  "sha256": "6dd4fa85313634c67df1912fc1cfb9007646a4324ea52988f4f4d68d088a3f5b",
   "source": "device/xwebd/plugins/xwplug_wakecfg.c",
   "api": "/api/plugin/wakecfg/config",
   "requires": {
     "device_bin": "/var/upgrade/wakecfg"
   },
   "config_schema": {
-    "main_word": {"type": "string", "label": "主唤醒词拼音", "default": "zhi ban zhi ban"},
-    "main_thresh": {"type": "string", "label": "主唤醒词阈值", "default": "0.28"},
-    "custom_words": {"type": "string", "label": "自定义唤醒词（逗号分隔）", "default": "xiao zhi xiao zhi,ni hao xiao zhi"},
-    "custom_thresh": {"type": "string", "label": "自定义阈值（逗号分隔）", "default": "0.34,0.36"}
+    "main_word": {
+      "type": "string",
+      "label": "主唤醒词拼音",
+      "default": "zhi ban zhi ban"
+    },
+    "main_thresh": {
+      "type": "string",
+      "label": "主唤醒词阈值",
+      "default": "0.28"
+    },
+    "custom_words": {
+      "type": "string",
+      "label": "自定义唤醒词（逗号分隔）",
+      "default": "xiao zhi xiao zhi,ni hao xiao zhi"
+    },
+    "custom_thresh": {
+      "type": "string",
+      "label": "自定义阈值（逗号分隔）",
+      "default": "0.34,0.36"
+    }
   }
 }
