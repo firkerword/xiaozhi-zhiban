@@ -1763,10 +1763,13 @@ static int handle_post_service_toggle(int fd, const char *body, const char *quer
             XLOG_I(TAG, "MQTT wxbridge: enabled");
         } else {
             unlink(flag);
-            for (int i = 0; i < 15; i++) {
+            /* supervisor 发 SIGTERM，但 wxbridge 主线程可能在 get_msg 阻塞不退出，
+             * 超时后由 xwebd 直接 SIGKILL 兜底，supervisor 随 waitpid 回收且不再拉起 */
+            for (int i = 0; i < 20; i++) {
                 pid_t mp = find_pid_by_name_scan("mqtt_handle.bin");
                 if (mp <= 0) break;
-                if (i >= 5) kill(mp, SIGTERM);
+                if (i >= 4) kill(mp, SIGTERM);
+                if (i >= 10) kill(mp, SIGKILL);
                 usleep(100000);
             }
             XLOG_I(TAG, "MQTT wxbridge: disabled");
