@@ -314,45 +314,50 @@ static int handle_post_config(const xwplug_req_t *req, char *resp, int resp_size
 
     if (validate_main_word(new_mw) != 0) {
         snprintf(resp, resp_size,
-                 "{\"ok\":false,\"error\":\"main_word must be lowercase pinyin (a-z and spaces), length 1-63\"}");
+                 "{\"ok\":false,\"error\":\"主唤醒词只能是小写拼音字母和空格（如 zhi ban zhi ban），长度 1-63\"}");
         return 400;
     }
     if (validate_thresholds(new_mt, 1) != 0) {
         snprintf(resp, resp_size,
-                 "{\"ok\":false,\"error\":\"main_thresh must be a number 0-1\"}");
+                 "{\"ok\":false,\"error\":\"主阈值必须是 0 到 1 之间的数字（如 0.28）\"}");
         return 400;
     }
     int custom_count = validate_custom_words(new_cw, 8);
     if (custom_count < 0) {
         snprintf(resp, resp_size,
-                 "{\"ok\":false,\"error\":\"custom_words must be comma-separated lowercase pinyin\"}");
+                 "{\"ok\":false,\"error\":\"自定义唤醒词只能是用英文逗号分隔的小写拼音（最多 8 个，如 xiao zhi xiao zhi）\"}");
         return 400;
     }
     if (validate_thresholds(new_ct, custom_count) != 0) {
         snprintf(resp, resp_size,
-                 "{\"ok\":false,\"error\":\"custom_thresh count must match custom_words and be 0-1\"}");
+                 "{\"ok\":false,\"error\":\"自定义阈值数量必须与自定义唤醒词一致，且每个值在 0 到 1 之间\"}");
         return 400;
     }
 
     int changed = 0;
     int rc;
+    int main_changed = ((has_mw && strcmp(new_mw, cur_mw) != 0) ||
+                        (has_mt && strcmp(new_mt, cur_mt) != 0));
+    int custom_changed = ((has_cw && strcmp(new_cw, cur_cw) != 0) ||
+                          (has_ct && strcmp(new_ct, cur_ct) != 0));
 
-    if (has_mw || has_mt) {
+    /* 只有实际变化时才写配置，避免重复保存造成不必要的闪存写入 */
+    if (main_changed) {
         char *argv[] = {(char *)WAKECFG_BIN, (char *)"set", new_mw, new_mt, NULL};
         rc = run_wakecfg(argv, NULL, 0);
         if (rc != 0) {
             snprintf(resp, resp_size,
-                     "{\"ok\":false,\"error\":\"wakecfg set failed (rc=%d)\"}", rc);
+                     "{\"ok\":false,\"error\":\"写入主唤醒词失败 (rc=%d)\"}", rc);
             return 500;
         }
         changed = 1;
     }
-    if (has_cw || has_ct) {
+    if (custom_changed) {
         char *argv[] = {(char *)WAKECFG_BIN, (char *)"setcustom", new_cw, new_ct, NULL};
         rc = run_wakecfg(argv, NULL, 0);
         if (rc != 0) {
             snprintf(resp, resp_size,
-                     "{\"ok\":false,\"error\":\"wakecfg setcustom failed (rc=%d)\"}", rc);
+                     "{\"ok\":false,\"error\":\"写入自定义唤醒词失败 (rc=%d)\"}", rc);
             return 500;
         }
         changed = 1;

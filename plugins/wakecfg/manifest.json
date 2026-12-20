@@ -1,13 +1,13 @@
 {
   "id": "wakecfg",
   "name": "唤醒词设置",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "type": "xwplug",
   "description": "远程读取/修改主唤醒词、自定义唤醒词和识别阈值；设备网页 :8090 已内置设置入口。",
   "plugin_name": "wakecfg",
   "file": "wakecfg/xwplug-wakecfg",
-  "size": 11416,
-  "sha256": "6dd4fa85313634c67df1912fc1cfb9007646a4324ea52988f4f4d68d088a3f5b",
+  "size": 11320,
+  "sha256": "2500bfae48e4b2dfb73122a63db82e23a0b45dffc39a59e2c1be7c99b66b8eab",
   "source": "device/xwebd/plugins/xwplug_wakecfg.c",
   "api": "/api/plugin/wakecfg/config",
   "requires": {
