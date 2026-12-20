@@ -171,6 +171,10 @@ static void lock_close(int fd)
     if (fd >= 0) { flock(fd, LOCK_UN); close(fd); }
 }
 
+static int parse_hm(const char *s, char out[8]);
+static int parse_date_ymd(const char *s, int *y, int *mo, int *d);
+static long make_epoch(int y, int mo, int d, const char *hm);
+
 static int load_items(alarm_item_t *arr, int max)
 {
     FILE *f = fopen(ITEMS_PATH, "r");
@@ -203,6 +207,15 @@ static int load_items(alarm_item_t *arr, int max)
         it.enabled = atoi(fields[7]);
         it.last_fire = atol(fields[8]);
         it.created = atol(fields[9]);
+        /* 迁移旧版本按 localtime 计算的一次性闹钟/提醒 epoch 到设备墙上时间(UTC 语义) */
+        if ((strcmp(it.kind, "alarm") == 0 || strcmp(it.kind, "reminder") == 0) &&
+            it.epoch > 0 && strlen(it.date) >= 10) {
+            int y = 0, mo = 0, dd = 0;
+            if (parse_date_ymd(it.date, &y, &mo, &dd) == 0 && it.time[0]) {
+                char hm[8];
+                if (parse_hm(it.time, hm) == 0) it.epoch = make_epoch(y, mo, dd, hm);
+            }
+        }
         arr[n++] = it;
     }
     fclose(f);
@@ -302,21 +315,23 @@ static int parse_date_md(const char *s, int *mo, int *d)
     return 0;
 }
 
+/* 设备系统时间按本地墙上时间存储（xclock 使用 gmtime_r + UTC_OFFSET=0），
+ * 因此闹钟插件统一用 gmtime_r/UTC 计算，避免 gmtime_r 再叠加 +8 导致时间错位。 */
+static long days_from_civil(int y, int m, int d)
+{
+    y -= m <= 2;
+    int era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (unsigned)((153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1);
+    unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return (long)era * 146097L + (long)doe - 719468L;
+}
+
 static long make_epoch(int y, int mo, int d, const char *hm)
 {
-    struct tm tmv;
-    memset(&tmv, 0, sizeof(tmv));
     int h = 0, mi = 0;
     sscanf(hm, "%d:%d", &h, &mi);
-    tmv.tm_year = y - 1900;
-    tmv.tm_mon = mo - 1;
-    tmv.tm_mday = d;
-    tmv.tm_hour = h;
-    tmv.tm_min = mi;
-    tmv.tm_sec = 0;
-    tmv.tm_isdst = -1;
-    time_t t = mktime(&tmv);
-    return (long)t;
+    return days_from_civil(y, mo, d) * 86400L + (long)h * 3600L + (long)mi * 60L;
 }
 
 static void json_esc(const char *src, char *dst, int size)
@@ -472,7 +487,7 @@ static int apply_fields(alarm_item_t *it, const char *body, int blen, int is_new
             int y = 0, mo = 0, d = 0;
             time_t nowt = time(NULL);
             struct tm tmv;
-            localtime_r(&nowt, &tmv);
+            gmtime_r(&nowt, &tmv);
             if (datebuf[0]) {
                 if (parse_date_ymd(datebuf, &y, &mo, &d) != 0) { snprintf(err, errsz, "date must be YYYY-MM-DD"); return -1; }
             } else {
@@ -485,7 +500,7 @@ static int apply_fields(alarm_item_t *it, const char *body, int blen, int is_new
                 /* no date and time already passed: roll to tomorrow */
                 ep += 86400L;
                 time_t t2 = (time_t)ep;
-                localtime_r(&t2, &tmv);
+                gmtime_r(&t2, &tmv);
                 snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
             }
             it->epoch = ep;
@@ -515,7 +530,7 @@ static int apply_fields(alarm_item_t *it, const char *body, int blen, int is_new
                     do { ep += 86400L; } while (ep <= nowt + 2);
                     time_t t2 = (time_t)ep;
                     struct tm tmv2;
-                    localtime_r(&t2, &tmv2);
+                    gmtime_r(&t2, &tmv2);
                     snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d",
                              tmv2.tm_year + 1900, tmv2.tm_mon + 1, tmv2.tm_mday);
                 }
@@ -612,7 +627,7 @@ static void alarm_child(void)
         long now = (long)time(NULL);
         time_t tt = (time_t)now;
         struct tm tmv;
-        localtime_r(&tt, &tmv);
+        gmtime_r(&tt, &tmv);
         char hm_now[8];
         snprintf(hm_now, sizeof(hm_now), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
 
@@ -727,7 +742,7 @@ static void alarm_child(void)
                     if (it->epoch > 0) {
                         time_t ft = (time_t)it->epoch;
                         struct tm ftm;
-                        localtime_r(&ft, &ftm);
+                        gmtime_r(&ft, &ftm);
                         snprintf(desc, sizeof(desc), "%02d-%02d %02d:%02d %s", ftm.tm_mon + 1, ftm.tm_mday, ftm.tm_hour, ftm.tm_min, it->title);
                     } else {
                         const char *d = "每天";
@@ -919,7 +934,7 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
                     items[idx].epoch = ep;
                     struct tm tmv2;
                     time_t t2 = (time_t)ep;
-                    localtime_r(&t2, &tmv2);
+                    gmtime_r(&t2, &tmv2);
                     snprintf(items[idx].date, sizeof(items[idx].date), "%04d-%02d-%02d",
                              tmv2.tm_year + 1900, tmv2.tm_mon + 1, tmv2.tm_mday);
                 }
