@@ -206,51 +206,29 @@ static int play_wav(const char *path, const char *stopflag)
     return 0;
 }
 
-/* ??? libmusic_player_api ?? MP3?16kHz ??? 32kbps ????? */
-typedef void *(*mp_open_fn)(void);
-typedef int (*mp_handle_fn)(void *);
-typedef int (*mp_set_file_fn)(void *, const char *);
-typedef int (*mp_time_fn)(void *);
-
-static int play_mp3(const char *path, const char *stopflag)
+/* MP3 ?? sair ?? music_player ?????batt_prompt ?????? applib???? mp_open ??? */
+static int write_sair_cmd(const char *cmd, const char *path)
 {
+    char tmp[] = "/tmp/sair_cmd.json.tmp";
+    char body[512];
+    int n;
+    if (path)
+        n = snprintf(body, sizeof(body), "{\"cmd\":\"%s\",\"path\":\"%s\"}", cmd, path);
+    else
+        n = snprintf(body, sizeof(body), "{\"cmd\":\"%s\"}", cmd);
+    if (n <= 0 || n >= (int)sizeof(body)) return -1;
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    if (write(fd, body, (size_t)n) != n) { close(fd); unlink(tmp); return -1; }
+    close(fd);
+    return rename(tmp, "/tmp/sair_cmd.json");
+}
+
+static int play_mp3(const char *path, const char *keepflag)
+{
+    (void)keepflag;
     if (!path || access(path, R_OK) != 0) return -1;
-    if (preload_native_libs() != 0) return -1;
-    void *h = dlopen("libmusic_player_api.so", RTLD_NOW | RTLD_GLOBAL);
-    if (!h) { fprintf(stderr, "batt_prompt: dlopen music_player api failed: %s\n", dlerror()); return -1; }
-    mp_open_fn f_open = (mp_open_fn)dlsym(h, "mp_open");
-    mp_set_file_fn f_set = (mp_set_file_fn)dlsym(h, "mp_set_file");
-    mp_handle_fn f_play = (mp_handle_fn)dlsym(h, "mp_play");
-    mp_handle_fn f_stop = (mp_handle_fn)dlsym(h, "mp_stop");
-    mp_handle_fn f_close = (mp_handle_fn)dlsym(h, "mp_close");
-    mp_time_fn f_cur = (mp_time_fn)dlsym(h, "mp_get_cur_time");
-    if (!f_open || !f_set || !f_play || !f_stop || !f_close) {
-        fprintf(stderr, "batt_prompt: music_player api symbols missing\n");
-        dlclose(h);
-        return -1;
-    }
-    void *mp = f_open();
-    if (!mp) { fprintf(stderr, "batt_prompt: mp_open failed\n"); dlclose(h); return -1; }
-    char url[512];
-    snprintf(url, sizeof(url), "file://%s", path);
-    if (f_set(mp, url) < 0 || f_play(mp) < 0) {
-        fprintf(stderr, "batt_prompt: mp_set_file/mp_play failed: %s\n", path);
-        f_close(mp); dlclose(h); return -1;
-    }
-    int prev_cur = -1, stagnant = 0;
-    for (int i = 0; i < 160; i++) { /* ??? 40s */
-        usleep(250 * 1000);
-        if (stopflag && stopflag[0] && access(stopflag, F_OK) != 0) break;
-        if (!f_cur) continue;
-        int cur = f_cur(mp);
-        stagnant = (cur == prev_cur) ? stagnant + 1 : 0;
-        prev_cur = cur;
-        if (stagnant >= 6 && (cur > 0 || i >= 12)) break;
-    }
-    f_stop(mp);
-    f_close(mp);
-    dlclose(h);
-    return 0;
+    return write_sair_cmd("play_mp3", path);
 }
 
 static int play_tts(int id)

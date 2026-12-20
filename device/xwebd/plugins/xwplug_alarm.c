@@ -622,6 +622,16 @@ static int local_post_9090(const char *path, const char *json_body)
     return 0;
 }
 
+static void stop_alarm_audio(void)
+{
+    const char *cmd = "{\"cmd\":\"stop_media\"}";
+    int fd = open("/tmp/sair_cmd.json.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    (void)!write(fd, cmd, strlen(cmd));
+    close(fd);
+    rename("/tmp/sair_cmd.json.tmp", "/tmp/sair_cmd.json");
+}
+
 static pid_t play_audio_async(const char *path, int is_mp3)
 {
     if (!path || !path[0]) return -1;
@@ -839,6 +849,7 @@ static void alarm_child(void)
         if (ringing && access(DISMISS_FLAG, F_OK) == 0) {
             unlink(DISMISS_FLAG);
             unlink("/tmp/alarm_ringing");
+            stop_alarm_audio();
             ringing = 0;
             local_post_9090("/api/alarm/hide", "{}");
             ring_title[0] = '\0';

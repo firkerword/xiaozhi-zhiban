@@ -613,6 +613,23 @@ void api_server_check_commands(void)
         extern void use_limit_play_prompt(void);
         use_limit_play_prompt();
     }
+    else if (strcmp(cmd, "play_mp3") == 0)
+    {
+        char mpath[256] = "";
+        if (parse_json_str(buf, "path", mpath, sizeof(mpath)) == 0 && mpath[0] &&
+            (strncmp(mpath, "/tmp/", 5) == 0 || strncmp(mpath, "/var/upgrade/", 13) == 0))
+        {
+            extern int platform_media_play_file(const char *path);
+            int r = platform_media_play_file(mpath);
+            PLOG_I(TAG, "play_mp3 %s -> %d", mpath, r);
+        }
+    }
+    else if (strcmp(cmd, "stop_media") == 0)
+    {
+        extern void platform_media_stop(void);
+        platform_media_stop();
+        PLOG_I(TAG, "stop_media");
+    }
     else if (strcmp(cmd, "poweroff") == 0)
     {
         /* 电池插件低电自护: 原生低电链实测不触发(2026-08-30 深放3.12V硬断电),

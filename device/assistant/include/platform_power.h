@@ -55,6 +55,11 @@ void platform_tts_play(int id);
 int platform_media_play_file(const char *path);
 
 /**
+ * @brief 停止正在播放的本地提示音/闹钟音频（后台线程 0.5s 内退出）
+ */
+void platform_media_stop(void);
+
+/**
  * @brief 提示音是否仍在播放(music_player 后台线程存续期)
  *
  * use_limit 提示音走原生通道, ASR 无 AEC 听到提示音人声会误判唤醒;

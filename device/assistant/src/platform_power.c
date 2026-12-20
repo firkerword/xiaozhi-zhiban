@@ -66,10 +66,17 @@ typedef int (*mp_time_fn)(void *);
 /* 提示音播放中标志: 起播成功置位, 播完线程清零, use_limit 据此
  * 在播放期+播后冷却窗内静默拦截唤醒(提示音人声被 ASR 误判自我触发) */
 static volatile int g_media_playing = 0;
+static volatile int g_media_stop = 0;
 
 int platform_media_is_playing(void)
 {
     return g_media_playing;
+}
+
+void platform_media_stop(void)
+{
+    if (g_media_playing)
+        g_media_stop = 1;
 }
 
 /* music_player 符号缓存: 进程内首次播放时解析一次, 后续复用 */
@@ -126,6 +133,8 @@ static void *media_play_thread(void *arg)
     for (int i = 0; i < 60; i++)
     {
         usleep(500 * 1000);
+        if (g_media_stop)
+            break;
         if (!s_f_cur)
             continue;
         int cur = s_f_cur(ctx->mp);
@@ -147,6 +156,13 @@ int platform_media_play_file(const char *path)
 {
     if (!path || access(path, R_OK) != 0)
         return -1;
+    if (g_media_playing)
+    {
+        g_media_stop = 1;
+        for (int i = 0; i < 20 && g_media_playing; i++)
+            usleep(100 * 1000);
+    }
+    g_media_stop = 0;
     if (mp_api_resolve() != 0)
         return -1;
 

@@ -127,8 +127,8 @@
       "manifest": "builtin/alarm.json",
       "file": "builtin/xwplug-alarm",
       "plugin_name": "alarm",
-      "size": 77520,
-      "sha256": "8907d5a00b2581a74c29abca1b0b4671d9dbef27721c9dac37a6cae4abab5cd9"
+      "size": 77680,
+      "sha256": "1c40aa91479a898aa593126e9c0d19f579489504cd1cd155face0ba49e53af36"
     }
   ]
 }

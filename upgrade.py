@@ -240,6 +240,35 @@ def main():
             changed_any = True
             return True
 
+        def upload_inplace_if_changed(local_path, remote, mode=755, label=None):
+            """覆盖被 bind mount 的文件（直接 rename 会 EBUSY）：先上传 .new 再原地写入。"""
+            nonlocal changed_any
+            local_path = Path(local_path)
+            if not local_path.exists():
+                return False
+            name = label or str(local_path.relative_to(ROOT))
+            lmd5 = md5_file(local_path)
+            rmd5 = tr.md5(remote)
+            if not args.force and rmd5 == lmd5:
+                log("跳过未变化: %s" % name)
+                return False
+            if args.dry_run:
+                log("将原地更新: %s -> %s" % (name, remote))
+                changed_any = True
+                return True
+            q = shlex.quote(remote)
+            http_upload(host, args.http_port, local_path, remote[len(UPGRADE) + 1:] + ".new")
+            rc, _ = tr.run("cat %s.new > %s" % (q, q))
+            if rc != 0:
+                raise RuntimeError("原地写入失败 %s" % remote)
+            tr.run("chmod %s %s; rm -f %s.new" % (mode, q, q))
+            got = tr.md5(remote)
+            if got != lmd5:
+                raise RuntimeError("上传校验失败 %s: %s != %s" % (remote, got, lmd5))
+            log("已更新(原地): %s" % name)
+            changed_any = True
+            return True
+
         # ---------------- 4) xclock 网页与预览图 ----------------
         upload_if_changed(p_xclock_web, UPGRADE + "/clock/web/index.html", 644)
         pv_dir = ROOT / "device" / "xclock" / "web" / "previews"
@@ -379,13 +408,14 @@ def main():
             (ROOT / "device" / "assistant" / "dui_auth_patch.sh", UPGRADE + "/dui_auth_patch.sh", 755),
         ]
         menu_pre = ROOT / "device" / "menu_plugin" / "prebuilt"
+        menu_mounted = []
         if menu_pre.is_dir():
             for p in sorted(menu_pre.glob("*.so")):
-                infra.append((p, UPGRADE + "/menu_plugin/" + p.name, 755))
+                menu_mounted.append((p, UPGRADE + "/menu_plugin/" + p.name, 755))
             for nm in ("launcher_zh_CN.alarm.str", "launcher_zh_CN.alarm.stage3.str"):
                 p = menu_pre / nm
                 if p.exists():
-                    infra.append((p, UPGRADE + "/menu_plugin/" + nm, 644))
+                    menu_mounted.append((p, UPGRADE + "/menu_plugin/" + nm, 644))
         builtin_dir = ROOT / "plugins" / "builtin"
         if builtin_dir.is_dir():
             for p in sorted(builtin_dir.glob("*.json")):
@@ -401,6 +431,8 @@ def main():
                 infra.append((p, UPGRADE + "/plugins/" + dst_name, 644))
         for local_p, remote_p, mode in infra:
             upload_if_changed(local_p, remote_p, mode)
+        for local_p, remote_p, mode in menu_mounted:
+            upload_inplace_if_changed(local_p, remote_p, mode)
 
         # xclock.conf 缺失时写入默认配置（已有配置不覆盖）
         if tr.md5(UPGRADE + "/clock/xclock.conf") is None:
