@@ -1231,7 +1231,8 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
             if (json_val_to_str(&v, nb, sizeof(nb)) == 1) {
                 size_t ln = strlen(nb);
                 while (ln > 7 && nb[ln - 1] == '/') nb[--ln] = '\0';
-                if (strncmp(nb, "http://", 7) == 0 && ln > 7) conf_set_str("tts_base", nb);
+                if (ln == 0) conf_set_str("tts_base", "");
+                else if (strncmp(nb, "http://", 7) == 0 && ln > 7) conf_set_str("tts_base", nb);
             }
         }
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
