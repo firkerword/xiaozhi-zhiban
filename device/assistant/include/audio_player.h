@@ -24,6 +24,8 @@ typedef struct {
 
     pthread_cond_t track_closed_cond;   /* 轨道关闭通知(R-13) */
     timestamp_queue_t *ts_queue;
+    uint64_t play_start_ms;             /* 当前轨道开始播放时刻(单调时钟) */
+    uint64_t samples_written;           /* 当前轨道已写入样本数(用于估算播放剩余时长) */
 } audio_player_t;
 
 int audio_player_init(audio_player_t *player, int sample_rate, int channels);

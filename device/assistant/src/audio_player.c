@@ -25,6 +25,13 @@
 #define DECODE_BUF_SAMPLES 5760 /* Opus解码输出缓冲区样本数（最大120ms@48kHz） */
 #define S32_BUF_SAMPLES 960     /* int32格式转换缓冲区样本数 */
 
+static uint64_t ap_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
 /**
  * @brief 打开音频播放轨道
  * @param player 音频播放器实例指针
@@ -81,6 +88,8 @@ static int do_open_track(audio_player_t *player)
 
     player->track_handle = handle;
     player->track_open = true;
+    player->play_start_ms = ap_now_ms();
+    player->samples_written = 0;
 
     PLOG_I("PLAYER", "轨道已打开: 采样率=%d(声道=%d) 轨道采样率=%d 位移=%d",
            player->sample_rate, player->channels, player->track_sample_rate, player->s16_to_s32_shift);
@@ -219,6 +228,8 @@ int audio_player_start(audio_player_t *player)
         audio_track_play(player->track_handle);
         player->track_open = true;
         player->pending_close = false;
+        player->play_start_ms = ap_now_ms();
+        player->samples_written = 0;
         PLOG_I("PLAYER", "延迟关闭轨道已恢复播放 (免重建)");
     }
     else if (!player->track_open)
@@ -233,6 +244,8 @@ int audio_player_start(audio_player_t *player)
     {
         audio_track_flush(player->track_handle);
         audio_track_play(player->track_handle);
+        player->play_start_ms = ap_now_ms();
+        player->samples_written = 0;
         PLOG_I("PLAYER", "轨道已刷新并重启播放 (防underrun)");
     }
 
@@ -274,22 +287,22 @@ int audio_player_stop_with_wait(audio_player_t *player, bool wait_for_completion
 
     if (wait_for_completion && player->track_handle && player->track_open)
     {
+        int rate = player->track_sample_rate > 0 ? player->track_sample_rate : player->sample_rate;
+        uint64_t elapsed = ap_now_ms() - player->play_start_ms;
+        uint64_t consumed = elapsed * (uint64_t)rate / 1000u;
+        uint64_t remain_samples = player->samples_written > consumed ? player->samples_written - consumed : 0;
+        uint64_t remain_ms = rate > 0 ? remain_samples * 1000u / (uint64_t)rate : 0;
+        if (remain_ms > 1800) remain_ms = 1800;
+        remain_ms += 60;   /* 留出音频管线尾音，避免切掉最后几个字 */
         pthread_mutex_unlock(&player->mutex);
 
-        /* 轮询等待轨道播放完成（最多2秒） */
-        PLOG_I("PLAYER", "等待播放完成...");
-        for (int i = 0; i < 100; i++)
+        PLOG_I("PLAYER", "等待播放完成... 剩余约%llums", (unsigned long long)remain_ms);
+        uint64_t t0 = ap_now_ms();
+        while (ap_now_ms() - t0 < remain_ms)
         {
             usleep(20000);
-            pthread_mutex_lock(&player->mutex);
-            if (!player->track_open || !player->track_handle)
-            {
-                pthread_mutex_unlock(&player->mutex);
-                break;
-            }
-            pthread_mutex_unlock(&player->mutex);
         }
-        PLOG_I("PLAYER", "播放完成等待结束");
+        PLOG_I("PLAYER", "播放完成等待结束 (实际%llums)", (unsigned long long)(ap_now_ms() - t0));
 
         pthread_mutex_lock(&player->mutex);
     }
@@ -411,6 +424,8 @@ int audio_player_write_opus(audio_player_t *player, const uint8_t *opus_data, si
         offset += chunk;
     }
 
+    player->samples_written += (uint64_t)samples;
+
     /* 将时间戳推入时间戳队列 */
     if (player->ts_queue && timestamp > 0)
     {
@@ -473,6 +488,8 @@ void audio_player_reset_decoder(audio_player_t *player)
     {
         audio_track_flush(player->track_handle);
     }
+    player->play_start_ms = ap_now_ms();
+    player->samples_written = 0;
 
     /* 清空时间戳队列 */
     if (player->ts_queue)
