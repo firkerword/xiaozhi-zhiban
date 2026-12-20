@@ -2296,7 +2296,22 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
              * 小智云端生成唤醒回复 TTS（如“我在呢”），随后正常进入聆听。 */
             if (from == kStateConnecting)
             {
-                protocol_handler_send_wake_detected(&app->proto, "小智小智");
+                static const char *wake_texts[] = {
+                    "小智小智",
+                    "小智，在吗",
+                    "小智，我叫你了",
+                    "小智，出来一下",
+                    "小智，陪我聊会儿",
+                };
+                static unsigned wake_seed = 1;
+                static int last_wake_idx = -1;
+                int wn = (int)(sizeof(wake_texts) / sizeof(wake_texts[0]));
+                wake_seed = wake_seed * 1664525u + 1013904223u + (unsigned)get_time_ms();
+                int wi = (int)((wake_seed >> 8) % (unsigned)wn);
+                if (wi == last_wake_idx) wi = (wi + 1) % wn;
+                last_wake_idx = wi;
+                PLOG_I("WAKEUP", "小智唤醒回复提示词: %s", wake_texts[wi]);
+                protocol_handler_send_wake_detected(&app->proto, wake_texts[wi]);
             }
             if (app->listening_mode == LISTENING_MODE_REALTIME && from == kStateSpeaking)
             {
