@@ -2,8 +2,8 @@
 # memwatch.sh - lightweight memory / launcher / mqtt_handle monitor for 57MB RAM device.
 # - Heartbeat every 5 minutes, immediate anomaly logs every 10-15s.
 # - OOM score tuning: protects original system services from being OOM-killed.
-# - Never routinely stops original media services; only emergency-stops music_player
-#   if memory is truly exhausted (protects olmedia_service/smart_player which launcher needs).
+# - Never stops music_player or other launcher modules: manager treats their exit
+#   as abnormal and reboots the whole device (2026-12-21 02:46 OOM reboot incident).
 LOG=/var/upgrade/memwatch.log
 PIDF=/tmp/memwatch.pid
 MAXSZ=32768
@@ -45,21 +45,22 @@ rss_summary() {
     awk '/^Name:[ \t]/{n=$2} /^VmRSS:/{r[n]+=$2} END{printf "launcher=%dk sair=%dk xclock=%dk msg=%dk audio=%dk", r["launcher"], r["sair_main"], r["xclock"], r["msg_server"], r["audio_service"]}' /proc/[0-9]*/status 2>/dev/null
 }
 # Scan /proc with shell builtins only (no fork per process). Protect core wake/UI/audio
-# services most (-700), bridge/network/xwebd (-500), clocks/launcher-addons (-300);
-# make music_player the first OOM victim (+300) instead of xclock/supervisor.
+# services and all launcher modules including music_player (-700): manager treats any
+# launcher-module exit as abnormal and reboots. xclock supervisor also -700 so clock
+# can always be restarted; only debug adbd is offered as the first OOM victim (+300).
 # This only tunes oom_score_adj; it never stops any service.
 tune_oom() {
     for p in /proc/[0-9]*; do
         name=""
         read name 2>/dev/null < "$p/comm" || continue
         case "$name" in
-            launcher|sair_main|manager|audio_service|msg_server)
+            launcher|sair_main|manager|audio_service|msg_server|music_player|xclock_supervisor|xclock_supervis)
                 target=-700 ;;
-            wifiNetd|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|xwebd)
+            wifiNetd|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|xwebd|smart_player|olmedia_service)
                 target=-500 ;;
-            init|memwatch.sh|xclock|xclock_supervis|xclock_supervisor|smart_player|olmedia_service|eventlogd)
+            init|memwatch.sh|xclock|eventlogd)
                 target=-300 ;;
-            music_player)
+            adbd)
                 target=300 ;;
             *)
                 continue ;;
@@ -70,18 +71,6 @@ tune_oom() {
             echo "$target" 2>/dev/null > "$p/oom_score_adj"
         fi
     done
-}
-
-# Original media services stay enabled. Only as a last-resort emergency, when
-# free memory gets critically low, gracefully stop music_player (local media
-# playback; manager restarts it on demand). Never stop olmedia_service or
-# smart_player here: launcher menu clicks wait ~3s without them.
-disable_optional_media() {
-    pids=$(pidof music_player 2>/dev/null)
-    if [ -n "$pids" ]; then
-        kill $pids 2>/dev/null
-        log_line "EMERGENCY stopped music_player (pids=$pids)"
-    fi
 }
 
 now=$(date +%s)
@@ -99,8 +88,13 @@ while true; do
     now=$(date +%s)
     tune_oom
     read_mem; free=$MEMFREE; cache=$MEMCACHED; avail=$MEMAVAIL
-    if [ -n "$free" ] && [ "$free" -lt 800 ]; then
-        disable_optional_media
+    if [ -n "$free" ] && [ "$free" -lt 800 ] && [ $((now - last_reclaim)) -ge 10 ]; then
+        # Emergency reclaim only; never kill launcher modules (their exit reboots the device).
+        last_reclaim=$now
+        echo 1 > /proc/sys/vm/drop_caches 2>/dev/null
+        read_mem; free2=$MEMFREE; avail2=$MEMAVAIL; cache2=$MEMCACHED
+        log_line "EMERGENCY reclaim free_before=${free}kB free_after=${free2}kB avail_before=${avail}kB avail_after=${avail2}kB cached_before=${cache}kB cached_after=${cache2}kB"
+        free=$free2; avail=$avail2; cache=$cache2
     fi
     lp=$(launcher_pids); set -- $lp; n=$#
     wx=$(pidof mqtt_handle 2>/dev/null)
