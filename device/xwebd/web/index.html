@@ -2325,8 +2325,8 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           '<div id="updateList"></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><h2>设备维护</h2><span class="hint">危险操作需确认</span></div>' +
-          '<div class="actions"><button class="btn sm primary" id="sysRepair" type="button">系统修复</button><button class="btn sm" id="sysCleanup" type="button">清理垃圾文件</button><button class="btn sm danger" id="sysReboot" type="button">重启设备</button><button class="btn sm danger" id="sysPoweroff" type="button">关机</button><button class="btn sm danger" id="sysRestoreStock" type="button">恢复原版系统</button></div>' +
-          '<div class="hint" id="sysRepairHint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。系统修复会检查授权文件、DUI 兼容补丁、启动项与运行权限，不清除个人数据。清理垃圾文件会清理旧版残留、临时文件，并裁剪超大日志（保留最近内容，不动配置和闹钟）。关机优先播放原厂关机动画并带 9 秒断电兜底。恢复原版系统会卸载菜单/表情挂载、移除全部增强组件并重启回原厂原生助手，仅保留少量配置备份在 restore_backup。</div>' +
+          '<div class="actions"><button class="btn sm primary" id="sysRepair" type="button">系统修复</button><button class="btn sm" id="sysCleanup" type="button">清理垃圾文件</button><button class="btn sm" id="sysBackupConfig" type="button">备份配置</button><button class="btn sm" id="sysRestoreConfigBtn" type="button">恢复配置</button><input id="sysRestoreConfigFile" type="file" accept=".bak,.txt,application/octet-stream" style="display:none"><button class="btn sm danger" id="sysReboot" type="button">重启设备</button><button class="btn sm danger" id="sysPoweroff" type="button">关机</button><button class="btn sm danger" id="sysRestoreStock" type="button">恢复原版系统</button></div>' +
+          '<div class="hint" id="sysRepairHint" style="margin-top:10px">所有操作均通过设备端 xwebd API 完成，不依赖 HA。备份配置会导出闹钟/时钟/灯控/表情/电池/唤醒等设置（不含激活码、密钥和自定义提示音文件），系统更新不会覆盖这些个人设置。清理垃圾文件会清理旧版残留、临时文件，并裁剪超大日志（保留最近内容，不动配置和闹钟）。关机优先播放原厂关机动画并带 9 秒断电兜底。恢复原版系统会卸载菜单/表情挂载、移除全部增强组件并重启回原厂原生助手，仅保留少量配置备份在 restore_backup。</div>' +
         '</div>';
       bind('btnUpdateCheck', function(){ runUpdateCheck({silent:false}); });
       bind('btnUpdateAll', updateAllComponents);
@@ -2420,6 +2420,46 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         }catch(e){ toast('清理失败：'+e.message); }
         finally{ btnBusy(btn, false, '清理垃圾文件'); }
       });
+      bind('sysBackupConfig', async function(){
+        var btn = $('sysBackupConfig'); btnBusy(btn, true, '打包中…');
+        try{
+          var r = await getJson('/api/system/backup_config');
+          if(!r || !r.backup) throw new Error('备份内容为空');
+          var bin = atob(r.backup), arr = new Uint8Array(bin.length);
+          for(var i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+          var blob = new Blob([arr], {type: 'application/octet-stream'});
+          var a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = r.filename || 'xiaozhi_backup.bak';
+          document.body.appendChild(a); a.click();
+          setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+          toast('配置备份已下载：' + a.download);
+        }catch(e){ toast('备份失败：' + e.message); }
+        finally{ btnBusy(btn, false, '备份配置'); }
+      });
+      bind('sysRestoreConfigBtn', function(){
+        var inp = $('sysRestoreConfigFile'); if(inp){ inp.value = ''; inp.click(); }
+      });
+      (function(){
+        var inp = $('sysRestoreConfigFile'); if(!inp) return;
+        inp.addEventListener('change', async function(){
+          if(!inp.files || !inp.files.length) return;
+          var file = inp.files[0];
+          if(file.size > 65536){ toast('备份文件过大（应小于 64KB）'); return; }
+          if(!confirm('确定恢复配置？将用备份覆盖设备上的闹钟、时钟、灯控、表情、电池与唤醒设置（不含自定义提示音文件）。')) return;
+          var btn = $('sysRestoreConfigBtn'); btnBusy(btn, true, '恢复中…');
+          try{
+            var resp = await fetch('/api/upload', {method:'POST', headers:{'Content-Type':'application/octet-stream','X-Filename':'.config_restore.tmp'}, body:file});
+            var txt = await resp.text(); var uj = {};
+            try{ uj = txt ? JSON.parse(txt) : {}; }catch(e){ uj = {error: txt}; }
+            if(!resp.ok || uj.error) throw new Error(uj.error || ('上传失败 HTTP ' + resp.status));
+            var r = await getJson('/api/system/restore_config', jsonOpts('POST', {name: '.config_restore.tmp'}));
+            var msg = '配置已恢复（' + ((r && r.restored) || 0) + ' 项），正在刷新…';
+            toast(msg);
+            setTimeout(function(){ location.reload(); }, 800);
+          }catch(e){ btnBusy(btn, false, '恢复配置'); toast('恢复失败：' + e.message); }
+        });
+      })();
       bind('sysReboot', async function(){
         if(!confirm('确定重启设备？设备将短暂离线。')) return; if(!confirm('再次确认：立即重启设备？')) return;
         var btn = $('sysReboot'); btnBusy(btn, true, '重启中…'); btn.disabled = true;

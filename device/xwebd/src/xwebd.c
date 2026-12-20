@@ -963,6 +963,155 @@ static int handle_get_assistant_live(int fd, const char *body, const char *query
     return send_json(fd, 200, buf);
 }
 
+/* ===== 用户配置备份/恢复（仅白名单配置文件，不含激活码/密钥/自定义音频） ===== */
+static const char *k_cfg_backup_files[] = {
+    "alarm_items.txt", "xwplug_alarm.conf", "xwplug_lights.conf",
+    "xwplug_eyes.conf", "xwplug_battery.conf", "xwplug_wakecfg.conf",
+    "clock/xclock.conf", NULL
+};
+
+static int cfg_backup_allowed(const char *name)
+{
+    for (int i = 0; k_cfg_backup_files[i]; i++)
+        if (strcmp(k_cfg_backup_files[i], name) == 0) return 1;
+    return 0;
+}
+
+static void b64_encode(const unsigned char *src, int len, char *dst)
+{
+    static const char t[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    int i = 0, o = 0;
+    while (i < len) {
+        int a = src[i++];
+        int has_b = (i < len);
+        int b = has_b ? src[i++] : 0;
+        int has_c = (i < len);
+        int c = has_c ? src[i++] : 0;
+        dst[o++] = t[(a >> 2) & 63];
+        dst[o++] = t[((a & 3) << 4) | ((b >> 4) & 15)];
+        dst[o++] = has_b ? t[((b & 15) << 2) | ((c >> 6) & 3)] : '=';
+        dst[o++] = has_c ? t[c & 63] : '=';
+    }
+    dst[o] = '\0';
+}
+
+static int handle_get_backup_config(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    size_t cap = 65536;
+    unsigned char *bundle = (unsigned char *)malloc(cap);
+    if (!bundle) return send_error(fd, 500, "out of memory");
+    int len = 0;
+    const char *magic = "XIAOZHI_BACKUP_V1\n";
+    int mlen = (int)strlen(magic);
+    memcpy(bundle + len, magic, (size_t)mlen); len += mlen;
+    for (int i = 0; k_cfg_backup_files[i]; i++) {
+        char path[PATH_MAX];
+        snprintf(path, sizeof(path), XWEBD_BASE_DIR "/%s", k_cfg_backup_files[i]);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        fseek(f, 0, SEEK_END);
+        long sz = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (sz < 0 || sz > 16384 || len + (int)sz + 128 > (int)cap) { fclose(f); continue; }
+        char hdr[160];
+        int hn = snprintf(hdr, sizeof(hdr), "@@FILE %s %ld\n", k_cfg_backup_files[i], sz);
+        memcpy(bundle + len, hdr, (size_t)hn); len += hn;
+        if (sz > 0) {
+            size_t rn = fread(bundle + len, 1, (size_t)sz, f);
+            len += (int)rn;
+            if (rn != (size_t)sz) { /* 读取不完整则跳过该文件（已写入头部，简单截断回退） */
+                len -= hn + (int)rn;
+            }
+        }
+        fclose(f);
+        bundle[len++] = '\n';
+    }
+    int blen = 4 * ((len + 2) / 3);
+    char *b64 = (char *)malloc((size_t)blen + 1);
+    char *out = (char *)malloc((size_t)blen + 512);
+    if (!b64 || !out) { free(bundle); free(b64); free(out); return send_error(fd, 500, "out of memory"); }
+    b64_encode(bundle, len, b64);
+    time_t now = time(NULL);
+    struct tm tmv;
+    gmtime_r(&now, &tmv);
+    char fname[64];
+    snprintf(fname, sizeof(fname), "xiaozhi_backup_%04d%02d%02d-%02d%02d%02d.bak",
+             tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday, tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    snprintf(out, (size_t)blen + 512, "{\"ok\":true,\"filename\":\"%s\",\"size\":%d,\"backup\":\"%s\"}",
+             fname, len, b64);
+    send_json(fd, 200, out);
+    free(out); free(b64); free(bundle);
+    return 0;
+}
+
+static int handle_post_restore_config(int fd, const char *body, const char *query) {
+    (void)query;
+    char name[64] = "";
+    if (!body || parse_json_str(body, "name", name, sizeof(name)) != 0 ||
+        strcmp(name, ".config_restore.tmp") != 0)
+        return send_error(fd, 400, "invalid backup upload name");
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), XWEBD_BASE_DIR "/.config_restore.tmp");
+    FILE *f = fopen(tmp, "rb");
+    if (!f) return send_error(fd, 404, "backup upload not found");
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz <= 0 || sz > 65536) { fclose(f); unlink(tmp); return send_error(fd, 400, "backup size invalid"); }
+    char *buf = (char *)malloc((size_t)sz + 1);
+    if (!buf) { fclose(f); unlink(tmp); return send_error(fd, 500, "out of memory"); }
+    size_t got = fread(buf, 1, (size_t)sz, f);
+    fclose(f);
+    if (got != (size_t)sz) { free(buf); unlink(tmp); return send_error(fd, 400, "backup read failed"); }
+    buf[got] = '\0';
+    const char *magic = "XIAOZHI_BACKUP_V1\n";
+    int mlen = (int)strlen(magic);
+    const char *p = buf, *end = buf + got;
+    if (got < (size_t)mlen || memcmp(p, magic, (size_t)mlen) != 0) {
+        free(buf); unlink(tmp); return send_error(fd, 400, "backup format invalid");
+    }
+    p += mlen;
+    int restored = 0, bad = 0;
+    while (p < end) {
+        if (*p == '\n' || *p == '\r') { p++; continue; }
+        if (end - p < 8 || strncmp(p, "@@FILE ", 7) != 0) { bad = 1; break; }
+        p += 7;
+        const char *le = (const char *)memchr(p, '\n', (size_t)(end - p));
+        if (!le) { bad = 1; break; }
+        char fname[80]; int flen = 0;
+        const char *q = p;
+        while (q < le && *q != ' ' && flen < (int)sizeof(fname) - 1) fname[flen++] = *q++;
+        fname[flen] = '\0';
+        if (q >= le || *q != ' ') { bad = 1; break; }
+        long flen_val = strtol(q + 1, NULL, 10);
+        p = le + 1;
+        if (flen_val < 0 || flen_val > 16384 || end - p < flen_val) { bad = 1; break; }
+        if (!cfg_backup_allowed(fname)) { bad = 1; break; }
+        char dst[PATH_MAX], dtmp[PATH_MAX];
+        snprintf(dst, sizeof(dst), XWEBD_BASE_DIR "/%s", fname);
+        snprintf(dtmp, sizeof(dtmp), "%s.tmp", dst);
+        FILE *o = fopen(dtmp, "wb");
+        if (!o) { bad = 1; break; }
+        size_t wn = (flen_val > 0) ? fwrite(p, 1, (size_t)flen_val, o) : 0;
+        fclose(o);
+        if (wn != (size_t)flen_val || rename(dtmp, dst) != 0) { unlink(dtmp); bad = 1; break; }
+        restored++;
+        p += flen_val;
+        if (p < end && *p == '\n') p++;
+    }
+    free(buf);
+    unlink(tmp);
+    if (bad) {
+        char msg[128];
+        snprintf(msg, sizeof(msg), "{\"error\":\"backup format invalid near file %d\"}", restored);
+        return send_json(fd, 400, msg);
+    }
+    if (restored == 0) return send_error(fd, 400, "no config found in backup");
+    char resp[96];
+    snprintf(resp, sizeof(resp), "{\"ok\":true,\"restored\":%d}", restored);
+    return send_json(fd, 200, resp);
+}
+
 static int handle_post_system_repair(int fd, const char *body, const char *query) {
     (void)body; (void)query;
     const char *execs[] = {
@@ -2840,6 +2989,8 @@ static const route_t g_routes[] = {
     {"GET",    "/api/assistant/live",      handle_get_assistant_live},
     {"POST",   "/api/system/repair",       handle_post_system_repair},
     {"POST",   "/api/system/restore_stock", handle_post_restore_stock},
+    {"GET",    "/api/system/backup_config", handle_get_backup_config},
+    {"POST",   "/api/system/restore_config", handle_post_restore_config},
     {"GET",    "/api/config",              handle_get_config},
     {"PUT",    "/api/config",              handle_put_config},
     {"GET",    "/api/system",              handle_get_system},
