@@ -306,6 +306,7 @@ static pid_t g_sleep_launcher_pid = 0;
 static uint64_t g_sleep_wd_refresh_ms = 0;
 static uint64_t g_screen_off_since_ms = 0;
 static uint64_t g_manual_dismiss_ms = 0;
+static int g_alarm_from_screen_off = 0;
 
 /* 配置热重载 */
 static time_t g_cfg_mtime = 0;
@@ -3178,6 +3179,39 @@ static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *re
     log_msg("leave CLOCK (%s) -> %s", reason, keep_backlight_off ? "SCREEN_OFF" : "NORMAL");
 }
 
+/* 关闭/隐藏闹钟界面：若闹钟是息屏状态下弹出来的，需按息屏唤醒流程通知 launcher 退出黑屏，
+ * 否则只恢复旧帧并亮背光会停留在黑屏。 */
+static void leave_alarm_screen(const char *reason)
+{
+    int from_off = g_alarm_from_screen_off;
+    g_alarm_from_screen_off = 0;
+    if (!from_off) {
+        leave_clock(0, 0, reason);
+        return;
+    }
+    if (g_fb) memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+    fb_write_pan_page(g_launcher_fb_page);
+    g_clock_front = -1;
+    if (g_launcher_pid > 0) {
+        kill(g_launcher_pid, SIGCONT);
+        g_launcher_pid = 0;
+    }
+    if (msg_server_send_cmd(0x2c30) == 0) {
+        msleep(100);
+        msg_server_send_cmd(0x2c2e);
+        msleep(20);
+    }
+    set_backlight_on();
+    grab_inputs(0);
+    int dummy = 0;
+    drain_inputs(&dummy);
+    g_screen_off_since_ms = 0;
+    g_voice_end_ms = 0;
+    g_state = ST_NORMAL;
+    g_last_activity_ms = mono_ms();
+    log_msg("leave ALARM (%s) -> WAKE (was SCREEN_OFF)", reason);
+}
+
 static uint32_t fb_pair_sig(void)
 {
     if (!g_fb) return 0;
@@ -4297,6 +4331,7 @@ static void render_alarm_ui(void)
 
 static int enter_alarm(void)
 {
+    int from_screen_off = (g_state == ST_SCREEN_OFF);
     if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
         if (fb_open() != 0) return -1;
         memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
@@ -4331,6 +4366,7 @@ static int enter_alarm(void)
         /* already have clock/launcher paused context */
     }
     g_state = ST_ALARM;
+    g_alarm_from_screen_off = from_screen_off;
     g_alarm_ui_ms = mono_ms();
     g_alarm_touch_guard_ms = mono_ms() + 250;
     g_abs_tap_armed = 0;
@@ -6107,7 +6143,7 @@ int main(int argc, char **argv)
         if (g_alarm_hide_request) {
             g_alarm_hide_request = 0;
             if (g_state == ST_ALARM) {
-                leave_clock(0, 0, "alarm-hide");
+                leave_alarm_screen("alarm-hide");
                 load_config();
                 continue;
             }
@@ -6417,7 +6453,7 @@ int main(int argc, char **argv)
         } else if (g_state == ST_ALARM) {
             if (g_alarm_hide_request) {
                 g_alarm_hide_request = 0;
-                leave_clock(0, 0, "alarm-hide");
+                leave_alarm_screen("alarm-hide");
                 load_config();
                 continue;
             }
@@ -6478,7 +6514,7 @@ int main(int argc, char **argv)
                     if (dfd >= 0) close(dfd);
                 }
                 log_msg("alarm dismiss (tap x=%d y=%d ring=%d)", tx, ty, ringing);
-                leave_clock(0, 0, "alarm-dismiss");
+                leave_alarm_screen("alarm-dismiss");
                 load_config();
                 continue;
             }
@@ -6499,7 +6535,7 @@ int main(int argc, char **argv)
                 }
                 const char *why = sair_active ? "voice" : (input_event || key_input ? "input" : "tap");
                 log_msg("alarm dismiss (%s, ring=%d)", why, was_ring);
-                leave_clock(0, 0, "alarm-dismiss");
+                leave_alarm_screen("alarm-dismiss");
                 load_config();
                 continue;
             }

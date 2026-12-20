@@ -391,8 +391,8 @@ def main():
         # 8a0) 清理废弃/残留文件并裁剪超大日志，释放 /var/upgrade 空间
         # 注意：设备 Telnet 单行输入长度有限（约 240 字节），命令必须拆短，否则会被截断导致 shell 卡在续行提示
         if not args.dry_run:
-            tr.run("rm -f /var/upgrade/alarm_voice_*.wav /var/upgrade/xwebd_old /var/upgrade/xwebd.bak 2>/dev/null; true")
-            tr.run("rm -f /var/upgrade/xwplug-usb /var/upgrade/charge_log.csv.old 2>/dev/null; true")
+            tr.run("rm -f /var/upgrade/alarm_voice_*.wav /var/upgrade/battery_*.wav /var/upgrade/xwebd_old /var/upgrade/xwebd.bak 2>/dev/null; true")
+            tr.run("rm -f /var/upgrade/xwplug-usb /var/upgrade/charge_log.csv.old /var/upgrade/*.new /var/upgrade/menu_plugin/*.new 2>/dev/null; true")
             tr.run("_f=/var/upgrade/clock/clock.log; [ $(wc -c < $_f 2>/dev/null || echo 0) -gt 262144 ] && "
                    "tail -c 65536 $_f > $_f.tmp && mv $_f.tmp $_f; true")
 
