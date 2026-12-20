@@ -376,8 +376,11 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
             int hdiff = have_ref ? sig_diff_count(hid, ref, 10) : WAKE_SIG_N;
             int vchanged = (!have_ref) || (vdiff >= WAKE_SIG_N / 40);
             int hchanged = (!have_ref) || (hdiff >= WAKE_SIG_N / 40);
-            int vgood = vchanged && vnb >= 3;
-            int hgood = hchanged && hnb >= 3;
+            /* 对话眼睛是暗底+少量亮像素；排除全亮过渡帧/桌面和黑屏 */
+            int veye = (vnb >= 8 && vnb * 100 <= WAKE_SIG_N * 45 && vlum <= 100);
+            int heye = (hnb >= 8 && hnb * 100 <= WAKE_SIG_N * 45 && hlum <= 100);
+            int vgood = vchanged && veye;
+            int hgood = hchanged && heye;
             last_vis_diff = vdiff; last_vis_lum = vlum; last_vis_nb = vnb; last_vis_page = page;
             last_hid_diff = hdiff; last_hid_lum = hlum; last_hid_nb = hnb;
             if (vgood) {

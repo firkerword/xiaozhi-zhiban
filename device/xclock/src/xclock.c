@@ -4317,18 +4317,21 @@ static void leave_clock_to_menu(const char *reason, int send_home)
 #define XWAKE_SAMPLE_STEP 128
 #define XWAKE_SIG_N ((FB_W * FB_H) / XWAKE_SAMPLE_STEP)
 
-static int xwake_sample_page(int page, uint16_t *sig, int *nb_out)
+static int xwake_sample_page(int page, uint16_t *sig, int *nb_out, int *lum_out)
 {
     if (!g_fb || page < 0 || page > 1) return -1;
     const uint16_t *pg = (const uint16_t *)((const uint8_t *)g_fb + (size_t)page * PAGE_BYTES);
+    long lum = 0;
     int nb = 0;
     for (int i = 0; i < XWAKE_SIG_N; i++) {
         uint16_t v = pg[i * XWAKE_SAMPLE_STEP];
         if (sig) sig[i] = v;
         int l = (((v >> 11) & 31) * 255 / 31 + ((v >> 5) & 63) * 255 / 63 + (v & 31) * 255 / 31) / 3;
+        lum += l;
         if (l > 6) nb++;
     }
     if (nb_out) *nb_out = nb;
+    if (lum_out) *lum_out = (int)(lum / XWAKE_SIG_N);
     return 0;
 }
 
@@ -4356,8 +4359,8 @@ static void leave_clock_to_voice_wake(const char *reason)
     fb_backup_restore_free();
     fb_write_pan_page(g_launcher_fb_page);
     g_clock_front = -1;
-    have[0] = (xwake_sample_page(0, refs[0], NULL) == 0);
-    have[1] = (xwake_sample_page(1, refs[1], NULL) == 0);
+    have[0] = (xwake_sample_page(0, refs[0], NULL, NULL) == 0);
+    have[1] = (xwake_sample_page(1, refs[1], NULL, NULL) == 0);
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
@@ -4375,17 +4378,21 @@ static void leave_clock_to_voice_wake(const char *reason)
     int streak[2] = {0, 0};
     int last_diff[2] = {0, 0};
     int last_nb[2] = {0, 0};
+    int last_lum[2] = {0, 0};
     int ready_page = -1;
     int flipped = 0;
     uint64_t tw = mono_ms();
     while (mono_ms() - tw < 1200) {
         for (int p = 0; p < 2; p++) {
-            int nb = 0;
-            if (!have[p] || xwake_sample_page(p, curv, &nb) != 0) continue;
+            int nb = 0, lum = 0;
+            if (!have[p] || xwake_sample_page(p, curv, &nb, &lum) != 0) continue;
             int diff = xwake_diff(curv, refs[p], 10);
-            int good = (diff >= XWAKE_SIG_N / 40) && (nb >= 3);
+            /* 对话眼睛是暗底+少量亮像素；排除整页亮画面/黑屏，避免把桌面或过渡帧当眼睛 */
+            int eye_like = (nb >= 5 && nb * 100 <= XWAKE_SIG_N * 45 && lum <= 100);
+            int good = (diff >= XWAKE_SIG_N / 40) && eye_like;
             last_diff[p] = diff;
             last_nb[p] = nb;
+            last_lum[p] = lum;
             if (good) {
                 if (streak[p] > 0 && xwake_diff(curv, lasts[p], 10) <= XWAKE_SIG_N / 50)
                     streak[p]++;
@@ -4420,9 +4427,9 @@ static void leave_clock_to_voice_wake(const char *reason)
     g_screen_off_since_ms = 0;
     g_state = ST_NORMAL;
     g_last_activity_ms = mono_ms();
-    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE wait=%llums ready_page=%d flipped=%d diff0=%d nb0=%d diff1=%d nb1=%d",
+    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE wait=%llums ready_page=%d flipped=%d diff0=%d nb0=%d lum0=%d diff1=%d nb1=%d lum1=%d",
             reason ? reason : "?", (unsigned long long)(mono_ms() - tw),
-            ready_page, flipped, last_diff[0], last_nb[0], last_diff[1], last_nb[1]);
+            ready_page, flipped, last_diff[0], last_nb[0], last_lum[0], last_diff[1], last_nb[1], last_lum[1]);
 }
 
 static void touch_wakeup_trigger(void)
