@@ -331,50 +331,92 @@ static int sig_diff_count(const uint16_t *a, const uint16_t *b, int tol)
 
 /* 语音唤醒延迟亮屏：保持 bl_power=1 黑屏，直到 launcher 重绘的画面相对唤醒前
  * 快照发生明显变化并连续两帧稳定（对话眼睛出现），再点亮背光，避免闪旧桌面帧。 */
+static void fb_set_pan_page(int idx)
+{
+    write_sysfs(FB_PAN_PATH, (idx & 1) ? "0,800" : "0,0");
+}
+
+struct wake_page_state {
+    int diff;
+    int lum;
+    int nb;
+    int streak;
+    int page;
+    int ready;
+    uint16_t sig[WAKE_SIG_N];
+};
+
 static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
 {
     uint64_t start = now_ms();
-    int streak = 0;
-    int last_diff = 0, last_lum = 0, last_nb = 0, last_page = 0;
+    static uint16_t cur[WAKE_SIG_N];
+    static uint16_t hid[WAKE_SIG_N];
+    static uint16_t last_vis[WAKE_SIG_N];
+    static uint16_t last_hid[WAKE_SIG_N];
+    int vis_streak = 0, hid_streak = 0;
+    int last_vis_diff = 0, last_vis_lum = 0, last_vis_nb = 0, last_vis_page = 0;
+    int last_hid_diff = 0, last_hid_lum = 0, last_hid_nb = 0;
+    int flipped = 0;
     int fd = open(FB_DEV_PATH, O_RDONLY);
     void *m = MAP_FAILED;
     if (fd >= 0) {
         m = mmap(NULL, (size_t)FB_PAGE_BYTES * 2, PROT_READ, MAP_SHARED, fd, 0);
         close(fd);
     }
-    while (now_ms() - start < 600) {
+    while (now_ms() - start < 1200) {
         write_sysfs(BL_POWER, "1");   /* 保持黑屏，防止 launcher 自行开背光 */
         int page = fb_visible_page();
         if (page < 0) page = 0;
-        static uint16_t cur[WAKE_SIG_N];
-        int lum = 0, nb = 0;
-        if (m != MAP_FAILED && fb_sample_page_map(m, page, cur, &lum, &nb) == 0) {
-            int diff = have_ref ? sig_diff_count(cur, ref, 10) : WAKE_SIG_N;
-            int changed = (!have_ref) || (diff >= WAKE_SIG_N / 40);  /* >=2.5% 点变化 */
-            int good = changed && nb >= 3;   /* 眼睛画面可能是黑底，仅要求存在少量亮像素 */
-            last_diff = diff;
-            last_lum = lum;
-            last_nb = nb;
-            last_page = page;
-            if (good) {
-                if (streak > 0 && sig_diff_count(cur, g_dc.wake_last, 10) <= WAKE_SIG_N / 50) {
-                    streak++;
-                } else {
-                    streak = 1;
-                }
-                memcpy(g_dc.wake_last, cur, sizeof(cur));
+        int other = page ^ 1;
+        int vlum = 0, vnb = 0, hlum = 0, hnb = 0;
+        if (m != MAP_FAILED &&
+            fb_sample_page_map(m, page, cur, &vlum, &vnb) == 0 &&
+            fb_sample_page_map(m, other, hid, &hlum, &hnb) == 0) {
+            int vdiff = have_ref ? sig_diff_count(cur, ref, 10) : WAKE_SIG_N;
+            int hdiff = have_ref ? sig_diff_count(hid, ref, 10) : WAKE_SIG_N;
+            int vchanged = (!have_ref) || (vdiff >= WAKE_SIG_N / 40);
+            int hchanged = (!have_ref) || (hdiff >= WAKE_SIG_N / 40);
+            int vgood = vchanged && vnb >= 3;
+            int hgood = hchanged && hnb >= 3;
+            last_vis_diff = vdiff; last_vis_lum = vlum; last_vis_nb = vnb; last_vis_page = page;
+            last_hid_diff = hdiff; last_hid_lum = hlum; last_hid_nb = hnb;
+            if (vgood) {
+                if (vis_streak > 0 && sig_diff_count(cur, last_vis, 10) <= WAKE_SIG_N / 50)
+                    vis_streak++;
+                else
+                    vis_streak = 1;
+                memcpy(last_vis, cur, sizeof(cur));
             } else {
-                streak = 0;
+                vis_streak = 0;
             }
-            if (streak >= 2) break;
+            if (hgood && !vgood) {
+                if (hid_streak > 0 && sig_diff_count(hid, last_hid, 10) <= WAKE_SIG_N / 50)
+                    hid_streak++;
+                else
+                    hid_streak = 1;
+                memcpy(last_hid, hid, sizeof(hid));
+            } else if (!hgood) {
+                hid_streak = 0;
+            }
+            if (vis_streak >= 2) break;
+            if (hid_streak >= 2) {
+                /* launcher 已把对话眼睛画在隐藏页但未切 pan：主动切到该页 */
+                fb_set_pan_page(other);
+                flipped = 1;
+                usleep(3000);
+                break;
+            }
         }
-        usleep(5000);
+        usleep(4000);
     }
     if (m != MAP_FAILED) munmap(m, (size_t)FB_PAGE_BYTES * 2);
     write_sysfs(BL_POWER, "1");
     uint64_t waited = now_ms() - start;
-    PLOG_I("DISP", "wake frame wait: %llums have_ref=%d diff=%d lum=%d nb=%d page=%d streak=%d",
-           (unsigned long long)waited, have_ref, last_diff, last_lum, last_nb, last_page, streak);
+    PLOG_I("DISP",
+           "wake frame wait: %llums have_ref=%d page=%d vis(diff=%d lum=%d nb=%d streak=%d) hid(diff=%d lum=%d nb=%d) flipped=%d",
+           (unsigned long long)waited, have_ref, last_vis_page,
+           last_vis_diff, last_vis_lum, last_vis_nb, vis_streak,
+           last_hid_diff, last_hid_lum, last_hid_nb, flipped);
     return waited;
 }
 /* External screen-off (e.g. xclock clock timeout): on wake launcher first shows a stale
