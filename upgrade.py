@@ -373,7 +373,7 @@ def main():
         if menu_pre.is_dir():
             for p in sorted(menu_pre.glob("*.so")):
                 infra.append((p, UPGRADE + "/menu_plugin/" + p.name, 755))
-            for nm in ("launcher_zh_CN.str", "launcher_zh_CN.stage3.str"):
+            for nm in ("launcher_zh_CN.alarm.str", "launcher_zh_CN.alarm.stage3.str"):
                 p = menu_pre / nm
                 if p.exists():
                     infra.append((p, UPGRADE + "/menu_plugin/" + nm, 644))

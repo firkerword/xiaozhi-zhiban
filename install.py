@@ -872,7 +872,7 @@ def main():
         pre = menu_root / "prebuilt"
         for p in sorted(pre.glob("*.so")) if pre.is_dir() else []:
             upload_file(transport, p, UPGRADE + "/menu_plugin/" + p.name, 755, args.dry_run)
-        for name in ("launcher_zh_CN.str", "launcher_zh_CN.stage3.str"):
+        for name in ("launcher_zh_CN.alarm.str", "launcher_zh_CN.alarm.stage3.str"):
             p = pre / name
             if p.exists():
                 upload_file(transport, p, UPGRADE + "/menu_plugin/" + name, 644, args.dry_run)
