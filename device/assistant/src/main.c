@@ -2597,7 +2597,6 @@ static void process_pending_wakeup(app_context_t *app)
 
     xiaozhi_state_t state = state_machine_get_state(&app->sm);
     int was_screen_off = display_ctrl_is_off();
-    display_ctrl_wake_display("voice-wake");
     PLOG_I("WAKEUP", "在 %s 状态处理唤醒, type=%d",
            state_machine_get_state_name(state), app->pending_wakeup_type);
 
@@ -2698,10 +2697,17 @@ static void process_pending_wakeup(app_context_t *app)
         PLOG_I("WAKEUP", "音频预缓存已启动, 唤醒后音频将被缓存");
     }
 
-    if (!suppress_broadcast)
-        broadcast_sair_awake(app->pending_wakeup_type);
+    if (suppress_broadcast)
+        display_ctrl_wake_display("voice-wake");
     else
+        display_ctrl_wake_voice_begin("voice-wake");
+
+    if (!suppress_broadcast) {
+        broadcast_sair_awake(app->pending_wakeup_type);
+        display_ctrl_wake_voice_finish("voice-wake");
+    } else {
         PLOG_I("IPC", "wake retry: skip duplicate awake broadcast");
+    }
 
     state_machine_transition(&app->sm, kStateConnecting);
 }

@@ -97,6 +97,8 @@ static void sys_screensaver_reset(void)
         g_systime_reset_fn();
 }
 
+#define WAKE_SIG_N 256
+
 typedef struct {
     pthread_t thread;
     volatile int running;
@@ -106,6 +108,10 @@ typedef struct {
     volatile uint64_t last_activity_ms;
     int interval_sec;            /* <=0 = 不息屏 */
     int saved_brightness;
+    volatile int wake_pending;   /* 语音唤醒延迟亮屏: 保持黑屏等待 launcher 对话眼睛画面 */
+    int wake_have_ref;
+    uint16_t wake_ref[WAKE_SIG_N];
+    uint16_t wake_last[WAKE_SIG_N];
 } dc_ctx_t;
 
 static dc_ctx_t g_dc;
@@ -276,6 +282,89 @@ static int fb_visible_avg(int page, int avg[3])
 static int fb_avg_close(const int a[3], const int b[3], int tol)
 {
     return abs(a[0] - b[0]) <= tol && abs(a[1] - b[1]) <= tol && abs(a[2] - b[2]) <= tol;
+}
+
+/* 采样可见帧缓冲的 256 个点，用于判断 launcher 是否已重绘对话眼睛画面 */
+static int fb_sample_page_map(const void *m, int page, uint16_t *sig, int *lum_out)
+{
+    if (!m || page < 0 || page > 1) return -1;
+    const uint16_t *pg = (const uint16_t *)((const uint8_t *)m + (size_t)page * FB_PAGE_BYTES);
+    int total = FB_W * FB_H;
+    int step = total / WAKE_SIG_N;
+    if (step < 1) step = 1;
+    long lum = 0;
+    for (int i = 0; i < WAKE_SIG_N; i++) {
+        uint16_t v = pg[i * step];
+        if (sig) sig[i] = v;
+        lum += (((v >> 11) & 31) * 255 / 31 + ((v >> 5) & 63) * 255 / 63 + (v & 31) * 255 / 31) / 3;
+    }
+    if (lum_out) *lum_out = (int)(lum / WAKE_SIG_N);
+    return 0;
+}
+
+static int fb_capture_visible_sig(uint16_t *sig, int *lum_out)
+{
+    int fd = open(FB_DEV_PATH, O_RDONLY);
+    if (fd < 0) return -1;
+    void *m = mmap(NULL, (size_t)FB_PAGE_BYTES * 2, PROT_READ, MAP_SHARED, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return -1;
+    int page = fb_visible_page();
+    if (page < 0) page = 0;
+    int r = fb_sample_page_map(m, page, sig, lum_out);
+    munmap(m, (size_t)FB_PAGE_BYTES * 2);
+    return r;
+}
+
+static int sig_diff_count(const uint16_t *a, const uint16_t *b, int tol)
+{
+    int n = 0;
+    for (int i = 0; i < WAKE_SIG_N; i++) {
+        int ar = (a[i] >> 11) & 31, ag = (a[i] >> 5) & 63, ab = a[i] & 31;
+        int br = (b[i] >> 11) & 31, bg = (b[i] >> 5) & 63, bb = b[i] & 31;
+        if (abs(ar - br) + abs(ag - bg) + abs(ab - bb) > tol) n++;
+    }
+    return n;
+}
+
+/* 语音唤醒延迟亮屏：保持 bl_power=1 黑屏，直到 launcher 重绘的画面相对唤醒前
+ * 快照发生明显变化并连续两帧稳定（对话眼睛出现），再点亮背光，避免闪旧桌面帧。 */
+static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
+{
+    uint64_t start = now_ms();
+    int streak = 0;
+    int fd = open(FB_DEV_PATH, O_RDONLY);
+    void *m = MAP_FAILED;
+    if (fd >= 0) {
+        m = mmap(NULL, (size_t)FB_PAGE_BYTES * 2, PROT_READ, MAP_SHARED, fd, 0);
+        close(fd);
+    }
+    while (now_ms() - start < 800) {
+        write_sysfs(BL_POWER, "1");   /* 保持黑屏，防止 launcher 自行开背光 */
+        int page = fb_visible_page();
+        if (page < 0) page = 0;
+        uint16_t cur[WAKE_SIG_N];
+        int lum = 0;
+        if (m != MAP_FAILED && fb_sample_page_map(m, page, cur, &lum) == 0) {
+            int changed = (!have_ref) || (sig_diff_count(cur, ref, 10) >= 10);
+            int good = changed && lum > 8 && lum < 160;
+            if (good) {
+                if (streak > 0 && sig_diff_count(cur, g_dc.wake_last, 10) <= 6) {
+                    streak++;
+                } else {
+                    streak = 1;
+                }
+                memcpy(g_dc.wake_last, cur, sizeof(cur));
+            } else {
+                streak = 0;
+            }
+            if (streak >= 2) break;
+        }
+        usleep(5000);
+    }
+    if (m != MAP_FAILED) munmap(m, (size_t)FB_PAGE_BYTES * 2);
+    write_sysfs(BL_POWER, "1");
+    return now_ms() - start;
 }
 
 /* External screen-off (e.g. xclock clock timeout): on wake launcher first shows a stale
@@ -456,8 +545,60 @@ void display_ctrl_note_activity(void)
     g_dc.last_activity_ms = now_ms();
 }
 
+/* 语音唤醒阶段 1：先退出 launcher 屏保/息屏状态但保持背光关闭，记录当前画面快照 */
+int display_ctrl_wake_voice_begin(const char *reason)
+{
+    const char *why = reason ? reason : "voice-wake";
+    int bl_off = (read_bl_power() == 1);
+    int was_off = g_dc.screen_off || bl_off;
+    g_dc.last_activity_ms = now_ms();
+    g_dc.manual_off = 0;
+    if (!was_off) {
+        key_bl_set(1);
+        sys_screensaver_exit();
+        sys_screensaver_forbid(1);
+        return 0;
+    }
+    if (g_dc.wake_pending) return 1;
+    if (g_dc.saved_brightness <= 0)
+        g_dc.saved_brightness = read_brightness(360);
+    wake_launcher_screensaver(1);   /* 保持面板关闭 */
+    sys_screensaver_exit();
+    sys_screensaver_forbid(1);
+    int lum = 0;
+    g_dc.wake_have_ref = (fb_capture_visible_sig(g_dc.wake_ref, &lum) == 0);
+    g_dc.wake_pending = 1;
+    PLOG_I("DISP", "语音唤醒等待画面 (%s): 保持黑屏等待对话眼睛", why);
+    return 1;
+}
+
+/* 语音唤醒阶段 2：广播 MSG_SAIR_AWAKE 后，等待对话眼睛画面稳定再点亮背光 */
+void display_ctrl_wake_voice_finish(const char *reason)
+{
+    if (!g_dc.wake_pending) return;
+    uint64_t waited = wait_launcher_voice_frame(g_dc.wake_ref, g_dc.wake_have_ref);
+    int br = g_dc.saved_brightness > 0 ? g_dc.saved_brightness : read_brightness(360);
+    if (br <= 0) br = 360;
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d", br);
+    write_sysfs(BL_POWER, "0");
+    write_sysfs(BL_BRIGHTNESS, buf);
+    key_bl_set(1);
+    g_dc.saved_brightness = br;
+    g_dc.screen_off = 0;
+    g_dc.manual_off = 0;
+    g_dc.wake_pending = 0;
+    PLOG_I("DISP", "亮屏 (%s, brightness=%s, wait=%llums)",
+           reason ? reason : "voice-wake", buf, (unsigned long long)waited);
+}
+
 void display_ctrl_wake_display(const char *reason)
 {
+    if (g_dc.wake_pending) {
+        g_dc.last_activity_ms = now_ms();
+        g_dc.manual_off = 0;
+        return;
+    }
     const char *why = reason ? reason : "voice";
     int bl_off = (read_bl_power() == 1);
     int was_off = g_dc.screen_off || bl_off;
@@ -496,7 +637,7 @@ void display_ctrl_wake_display(const char *reason)
 
 void display_ctrl_keep_awake(void)
 {
-    if (g_dc.manual_off)
+    if (g_dc.manual_off || g_dc.wake_pending)
         return;
     if (read_bl_power() == 1)
     {

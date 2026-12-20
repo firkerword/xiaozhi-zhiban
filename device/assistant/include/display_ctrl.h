@@ -36,6 +36,12 @@ void display_ctrl_note_activity(void);
  *  手动息屏(manual_off)保持不动，避免覆盖用户显式息屏意图 */
 void display_ctrl_wake_display(const char *reason);
 
+/** 语音唤醒阶段1：退出屏保但保持背光关闭，记录当前画面快照；返回1=已进入延迟亮屏 */
+int display_ctrl_wake_voice_begin(const char *reason);
+
+/** 语音唤醒阶段2：等待 launcher 对话眼睛画面稳定后点亮背光 */
+void display_ctrl_wake_voice_finish(const char *reason);
+
 /** 会话进行中刷新系统屏保计时，避免原厂 launcher 屏保在对话期间再次触发 */
 void display_ctrl_keep_awake(void);
 
