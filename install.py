@@ -699,7 +699,7 @@ def main():
     # 1. xwebd + watchdog
     upload_file(transport, ROOT / "device" / "xwebd" / "prebuilt" / "xwebd",
                 UPGRADE + "/xwebd", 755, args.dry_run)
-    for script in ("boot_watchdog.sh", "watchdog_guard.sh"):
+    for script in ("boot_watchdog.sh", "watchdog_guard.sh", "restore_stock.sh"):
         p = ROOT / "device" / "xwebd" / "scripts" / script
         if p.exists():
             upload_file(transport, p, UPGRADE + "/" + script, 755, args.dry_run)
@@ -820,6 +820,11 @@ def main():
     chime_mp3 = ROOT / "device" / "alarm_reminder" / "alarm_chime.mp3"
     if chime_mp3.exists():
         upload_file(transport, chime_mp3, UPGRADE + "/alarm_chime.mp3", 644, args.dry_run)
+    for voice_name in ("alarm_voice_alarm.mp3", "alarm_voice_countdown.mp3",
+                       "alarm_voice_reminder.mp3", "alarm_voice_annual.mp3"):
+        vp = ROOT / "device" / "alarm_reminder" / voice_name
+        if vp.exists():
+            upload_file(transport, vp, UPGRADE + "/" + voice_name, 644, args.dry_run)
 
     # 3. wakecfg
     wk = ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg"

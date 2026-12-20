@@ -655,7 +655,22 @@ static void play_chime(void)
     else play_audio_async(CHIME_WAV, 0);
 }
 
-/* 默认名称（无自定义内容）不播报语音，避免只念“闹钟时间到了” */
+static const char *fallback_voice_path(const char *kind)
+{
+    if (kind && strcmp(kind, "countdown") == 0) return "/var/upgrade/alarm_voice_countdown.mp3";
+    if (kind && strcmp(kind, "reminder") == 0) return "/var/upgrade/alarm_voice_reminder.mp3";
+    if (kind && strcmp(kind, "annual") == 0) return "/var/upgrade/alarm_voice_annual.mp3";
+    return "/var/upgrade/alarm_voice_alarm.mp3";
+}
+
+static int play_fallback_voice(const char *kind)
+{
+    const char *p = fallback_voice_path(kind);
+    if (access(p, R_OK) != 0) return -1;
+    return play_audio_async(p, 1) < 0 ? -1 : 0;
+}
+
+/* 默认名称（无自定义内容）不播报通用语音，避免只念“闹钟时间到了” */
 static int is_generic_title(const char *t)
 {
     if (!t || !t[0]) return 1;
@@ -826,6 +841,25 @@ static int play_voice_text(const char *text)
     return 0;
 }
 
+/* 播报策略：
+ * - 已配置 TTS（HA 控制台）且有自定义名称：播报具体内容；
+ * - 已配置 TTS 但名称为默认值（无内容）：不播通用语音；
+ * - 未配置 TTS（无 HA）或 TTS 拉取失败：回退内置类型提示音 MP3，保证无 HA 兼容。 */
+static int announce_ring(const char *kind, const char *title)
+{
+    char text[160], base[200];
+    build_tts_text(kind, title, text, sizeof(text));
+    conf_get_str("tts_base", base, sizeof(base));
+    if (base[0]) {
+        if (text[0]) {
+            if (play_voice_text(text) == 0) return 1;
+        } else {
+            return 0;
+        }
+    }
+    return play_fallback_voice(kind) == 0 ? 1 : 0;
+}
+
 static void alarm_child(void)
 {
     prctl(PR_SET_NAME, "xwplug-alarm-t");
@@ -932,11 +966,9 @@ static void alarm_child(void)
             local_post_9090("/api/alarm/show", showj);
             int voice_en = xwplug_conf_get("alarm", "voice_enable", 1);
             int chime_en = xwplug_conf_get("alarm", "chime_enable", 1);
-            char tts_text[160];
-            build_tts_text(ring_kind, ring_title, tts_text, sizeof(tts_text));
             int spoke = 0;
-            if (voice_en && tts_text[0] && access(DISMISS_FLAG, F_OK) != 0) {
-                if (play_voice_text(tts_text) == 0) spoke = 1;
+            if (voice_en && access(DISMISS_FLAG, F_OK) != 0) {
+                if (announce_ring(ring_kind, ring_title) == 1) spoke = 1;
             }
             now = (long)time(NULL);
             if (access(DISMISS_FLAG, F_OK) == 0) {
@@ -957,15 +989,13 @@ static void alarm_child(void)
             long tnow = (long)time(NULL);
             if (next_voice > 0 && tnow >= next_voice) {
                 int voice_en = xwplug_conf_get("alarm", "voice_enable", 1);
-                char tts_text[160];
-                build_tts_text(ring_kind, ring_title, tts_text, sizeof(tts_text));
-                if (voice_en && tts_text[0]) {
-                    if (play_voice_text(tts_text) == 0) {
+                if (voice_en) {
+                    if (announce_ring(ring_kind, ring_title) == 1) {
                         long t2 = (long)time(NULL);
                         next_voice = t2 + 18;
                         next_chime = t2 + 6;
                     } else {
-                        next_voice = (long)time(NULL) + 12;
+                        next_voice = (long)time(NULL) + 18;
                     }
                 } else {
                     next_voice = tnow + 18;

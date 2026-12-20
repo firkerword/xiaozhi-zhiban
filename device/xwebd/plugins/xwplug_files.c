@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <limits.h>
 #include <fcntl.h>
+#include <time.h>
 
 #define FILES_BASE_DIR    "/var/upgrade"
 #define FILES_BASE_DIR_LEN (sizeof(FILES_BASE_DIR) - 1)
@@ -27,10 +28,36 @@ static const char *k_protect[] = {
     "xwebd", "sair", "sair_backup", "boot_watchdog.sh",
     "test.sh", "test.sh.new", "xiaozhi.log", "xwebd_persist.conf", NULL,
 };
-/* 清理时截断而非删除 */
-static const char *k_truncate[] = { "xwebd.log", NULL };
-/* 清理时直接删除 */
-static const char *k_cleanup[] = { "sair_new", ".upload_pid", ".api_token", NULL };
+/* 清理时直接删除的废弃/临时文件 */
+static const char *k_cleanup[] = {
+    "sair_new", "sair_old", ".upload_pid", ".api_token",
+    "xwebd_old", "xwebd_new", "xwebd.bak", "xwplug-usb",
+    "dm_check.txt", "dm_safe.txt",
+    "battery_low.wav", "battery_full.wav",
+    "alarm_voice_alarm.wav", "alarm_voice_countdown.wav",
+    "alarm_voice_reminder.wav", "alarm_voice_annual.wav",
+    "charge_log.csv.old", "test.sh.clock_backup",
+    NULL
+};
+/* 超大日志仅保留尾部，避免一次性清空影响排查 */
+typedef struct { const char *path; long max_size; long keep_size; } log_trim_rule_t;
+static const log_trim_rule_t k_trim_logs[] = {
+    { "xwebd.log",            128*1024, 32*1024 },
+    { "xiaozhi.log",          128*1024, 32*1024 },
+    { "clock/clock.log",      128*1024, 32*1024 },
+    { "xwplug.log",            64*1024, 16*1024 },
+    { "memwatch.log",          64*1024, 16*1024 },
+    { "boot_events.log",       64*1024, 16*1024 },
+    { "wxbridge.log",          64*1024, 16*1024 },
+    { "menu_plugin.log",       64*1024, 16*1024 },
+    { "crash.log",             64*1024, 16*1024 },
+    { "alarm.log",             64*1024, 16*1024 },
+    { "battery_reminder.log",  64*1024, 16*1024 },
+    { "charge_log.csv",        64*1024, 32*1024 },
+    { "poweroff_guard.log",    16*1024,  4*1024 },
+    { "lowbattery.log",        16*1024,  4*1024 },
+    { NULL, 0, 0 }
+};
 
 static int is_in_list(const char **list, const char *name)
 {
@@ -222,11 +249,54 @@ static int ep_batch_delete(const xwplug_req_t *req, char *resp, int resp_size)
     return 200;
 }
 
+static int trim_log_tail(const char *full_path, long max_size, long keep_size, long *saved)
+{
+    struct stat st;
+    if (stat(full_path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size <= max_size) return 0;
+    if (keep_size < 1024) keep_size = 1024;
+    if (keep_size > st.st_size) keep_size = (long)st.st_size;
+    char *buf = (char *)malloc((size_t)keep_size + 1);
+    if (!buf) return -1;
+    int in = open(full_path, O_RDONLY);
+    if (in < 0) { free(buf); return -1; }
+    if (lseek(in, st.st_size - keep_size, SEEK_SET) < 0) { close(in); free(buf); return -1; }
+    int rn = (int)read(in, buf, (size_t)keep_size);
+    close(in);
+    if (rn <= 0) { free(buf); return -1; }
+    buf[rn] = '\0';
+    int start = 0;
+    while (start < rn && buf[start] != '\n') start++;
+    if (start < rn) start++;
+    if (start >= rn) start = 0;
+    char tmp[PATH_MAX];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", full_path);
+    int out = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (out < 0) { free(buf); return -1; }
+    int wn = rn - start;
+    int ok = (wn > 0) ? (write(out, buf + start, (size_t)wn) == wn) : 1;
+    close(out);
+    free(buf);
+    if (!ok || rename(tmp, full_path) != 0) { unlink(tmp); return -1; }
+    *saved += (long)st.st_size - wn;
+    return 1;
+}
+
 static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
 {
     (void)req;
     long cleaned_bytes = 0;
     int cleaned_files = 0;
+    long now = (long)time(NULL);
+
+    for (int i = 0; k_trim_logs[i].path; i++) {
+        char p[PATH_MAX];
+        snprintf(p, sizeof(p), "%s/%s", FILES_BASE_DIR, k_trim_logs[i].path);
+        long saved = 0;
+        if (trim_log_tail(p, k_trim_logs[i].max_size, k_trim_logs[i].keep_size, &saved) == 1) {
+            cleaned_bytes += saved;
+            cleaned_files++;
+        }
+    }
 
     DIR *dir = opendir(FILES_BASE_DIR);
     if (!dir) { snprintf(resp, resp_size, "{\"error\":\"Cannot open base directory\"}"); return 500; }
@@ -241,15 +311,8 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
         if (stat(full_path, &st) != 0 || S_ISDIR(st.st_mode)) continue;
         if (is_in_list(k_protect, ent->d_name)) continue;
 
-        if (is_in_list(k_truncate, ent->d_name)) {
-            long old_size = st.st_size;
-            int tfd = open(full_path, O_WRONLY | O_TRUNC);
-            if (tfd >= 0) { close(tfd); cleaned_bytes += old_size; cleaned_files++; }
-            continue;
-        }
-
         if (!strcmp(ent->d_name, ".upload_pid")) {
-            /* 上传 pid 文件: 进程不在或非 xwebd 才删 */
+            /* 上传 pid 文件: 进程不在或非 xwebd 时删除 */
             char pid_buf[16] = {0};
             int fd = open(full_path, O_RDONLY);
             if (fd >= 0) {
@@ -269,17 +332,41 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
             continue;
         }
 
-        if (is_in_list(k_cleanup, ent->d_name)) {
-            if (remove(full_path) == 0) { cleaned_bytes += st.st_size; cleaned_files++; }
-            continue;
-        }
-
+        int junk = is_in_list(k_cleanup, ent->d_name);
         size_t namelen = strlen(ent->d_name);
-        if (namelen >= 4 && !strcmp(ent->d_name + namelen - 4, ".tmp")) {
+        if (!junk && namelen >= 4 && !strcmp(ent->d_name + namelen - 4, ".tmp")) junk = 1;
+        if (!junk && namelen >= 4 && !strcmp(ent->d_name + namelen - 4, ".old")) junk = 1;
+        if (!junk && namelen >= 11 && !strncmp(ent->d_name, "test.sh.bak", 11)) junk = 1;
+        if (!junk && namelen >= 24 && !strncmp(ent->d_name, "menu_plugin_apply.sh.bak", 24)) junk = 1;
+        /* 上传中的 .upload_XXXXXX 可能仍在写入，仅清理超过 10 分钟的残留 */
+        if (!junk && !strncmp(ent->d_name, ".upload_", 8) && (now - st.st_mtime) > 600) junk = 1;
+
+        if (junk) {
             if (remove(full_path) == 0) { cleaned_bytes += st.st_size; cleaned_files++; }
         }
     }
     closedir(dir);
+
+    /* menu_plugin 目录下遗留的 .new/.tmp 覆盖临时文件 */
+    char mp_dir[PATH_MAX];
+    snprintf(mp_dir, sizeof(mp_dir), "%s/menu_plugin", FILES_BASE_DIR);
+    DIR *md = opendir(mp_dir);
+    if (md) {
+        while ((ent = readdir(md)) != NULL) {
+            size_t namelen = strlen(ent->d_name);
+            int is_tmp = (namelen >= 4 && (!strcmp(ent->d_name + namelen - 4, ".tmp") ||
+                                           !strcmp(ent->d_name + namelen - 4, ".new")));
+            if (!is_tmp) continue;
+            char fp[PATH_MAX];
+            snprintf(fp, sizeof(fp), "%s/%s", mp_dir, ent->d_name);
+            struct stat st;
+            if (stat(fp, &st) == 0 && S_ISREG(st.st_mode) && remove(fp) == 0) {
+                cleaned_bytes += st.st_size;
+                cleaned_files++;
+            }
+        }
+        closedir(md);
+    }
 
     snprintf(resp, resp_size, "{\"ok\":true,\"cleaned_files\":%d,\"cleaned_bytes\":%ld}",
              cleaned_files, cleaned_bytes);

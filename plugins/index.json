@@ -85,14 +85,14 @@
     {
       "id": "files",
       "name": "文件管理",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "type": "xwplug",
       "description": "设备文件浏览、下载、上传与清理（内置插件）",
       "manifest": "builtin/files.json",
       "file": "builtin/xwplug-files",
       "plugin_name": "files",
-      "size": 9608,
-      "sha256": "8f340d9ca3616f449b6be188ee3bec8f1732cf259f4ff3ebf2f422f621d1555e"
+      "size": 12260,
+      "sha256": "2652911a6f2678af26241639ac3cff67ad114ada1c63b30c624c6ce7511f68ed"
     },
     {
       "id": "lights",
@@ -121,14 +121,14 @@
     {
       "id": "alarm",
       "name": "闹钟提醒",
-      "version": "1.0.7",
+      "version": "1.0.8",
       "type": "xwplug",
       "description": "语音与网页设置闹钟、倒计时、定时提醒、日程提醒、节日提醒；到点响铃、可选语音播报并显示提醒/番茄闹钟界面",
       "manifest": "builtin/alarm.json",
       "file": "builtin/xwplug-alarm",
       "plugin_name": "alarm",
-      "size": 77680,
-      "sha256": "1c40aa91479a898aa593126e9c0d19f579489504cd1cd155face0ba49e53af36"
+      "size": 77880,
+      "sha256": "32974a34a87481998fdb16633cef2a6a1deaab1c5ef838dd02c94232b687e8b1"
     }
   ]
 }

@@ -381,6 +381,10 @@ def main():
             (ROOT / "device" / "battery_reminder" / "battery_low.mp3", UPGRADE + "/battery_low.mp3", 644),
             (ROOT / "device" / "battery_reminder" / "battery_full.mp3", UPGRADE + "/battery_full.mp3", 644),
             (ROOT / "device" / "alarm_reminder" / "alarm_chime.mp3", UPGRADE + "/alarm_chime.mp3", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_voice_alarm.mp3", UPGRADE + "/alarm_voice_alarm.mp3", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_voice_countdown.mp3", UPGRADE + "/alarm_voice_countdown.mp3", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_voice_reminder.mp3", UPGRADE + "/alarm_voice_reminder.mp3", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_voice_annual.mp3", UPGRADE + "/alarm_voice_annual.mp3", 644),
             (ROOT / "device" / "alarm_reminder" / "alarm.wav", UPGRADE + "/alarm.wav", 644),
             (ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3",
              UPGRADE + "/use_limit_exhausted.mp3", 644),
@@ -400,6 +404,7 @@ def main():
         infra = [
             (ROOT / "device" / "xwebd" / "scripts" / "boot_watchdog.sh", UPGRADE + "/boot_watchdog.sh", 755),
             (ROOT / "device" / "xwebd" / "scripts" / "watchdog_guard.sh", UPGRADE + "/watchdog_guard.sh", 755),
+            (ROOT / "device" / "xwebd" / "scripts" / "restore_stock.sh", UPGRADE + "/restore_stock.sh", 755),
             (ROOT / "device" / "bootlog" / "prebuilt" / "eventlogd", UPGRADE + "/eventlogd", 755),
             (ROOT / "device" / "bootlog" / "eventlogd_init.sh", UPGRADE + "/eventlogd_init.sh", 755),
             (ROOT / "device" / "bootlog" / "memwatch.sh", UPGRADE + "/memwatch.sh", 755),

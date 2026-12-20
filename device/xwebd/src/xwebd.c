@@ -2145,21 +2145,66 @@ static int handle_get_assistant_env(int fd, const char *body, const char *query)
     return send_response(fd, 200, "application/json", buf, pos);
 }
 
+static int send_sair_cmd(const char *cmd_json, int cmd_len);
+
 static int handle_post_poweroff(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
     send_json(fd, 200, "{\"ok\":true}");
     fsync(fd);
-    usleep(100000);
+    usleep(150000);
+    int lf = open("/tmp/xiaozhi_poweroff.lock", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (lf >= 0) close(lf);
+    /* 优先走 sair 原厂关机动画链；9 秒兜底直接断电（sair 异常时不至于关不了机） */
+    const char *cmd = "{\"cmd\":\"poweroff\"}";
+    int sair_running = (find_pid_by_name("sair_main") > 0 || find_pid_by_name("sair") > 0);
+    if (sair_running && send_sair_cmd(cmd, (int)strlen(cmd)) == 0) {
+        pid_t p = fork();
+        if (p == 0) {
+            sleep(9);
+            sync();
+            reboot(RB_POWER_OFF);
+            _exit(0);
+        }
+        return 0;
+    }
     sync();
     reboot(RB_POWER_OFF);
     return 0;
 }
 
 static int handle_post_reboot(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
     send_json(fd, 200, "{\"ok\":true}");
     fsync(fd);
-    usleep(100000);
+    usleep(150000);
     sync();
+    usleep(200000);
     reboot(RB_AUTOBOOT);
+    return 0;
+}
+
+static int handle_post_restore_stock(int fd, const char *body, const char *query) {
+    (void)query;
+    if (!body || !strstr(body, "\"confirm\"") || !strstr(body, "restore"))
+        return send_error(fd, 400, "confirm restore required");
+    if (access(XWEBD_BASE_DIR "/restore_stock.sh", R_OK) != 0)
+        return send_error(fd, 404, "restore_stock.sh not found");
+    send_json(fd, 200, "{\"ok\":true,\"message\":\"已开始恢复原版系统，设备将在约 3 秒后重启\"}");
+    fsync(fd);
+    usleep(150000);
+    pid_t p = fork();
+    if (p == 0) {
+        setsid();
+        int nullfd = open("/dev/null", O_RDWR);
+        if (nullfd >= 0) {
+            dup2(nullfd, 0); dup2(nullfd, 1); dup2(nullfd, 2);
+            if (nullfd > 2) close(nullfd);
+        }
+        execl("/bin/sh", "sh", "-c",
+              "cp -f /var/upgrade/restore_stock.sh /tmp/rs.sh && exec sh /tmp/rs.sh",
+              (char *)NULL);
+        _exit(127);
+    }
     return 0;
 }
 
@@ -2794,6 +2839,7 @@ static const route_t g_routes[] = {
     {"PUT",    "/api/updates/config",      handle_put_updates_config},
     {"GET",    "/api/assistant/live",      handle_get_assistant_live},
     {"POST",   "/api/system/repair",       handle_post_system_repair},
+    {"POST",   "/api/system/restore_stock", handle_post_restore_stock},
     {"GET",    "/api/config",              handle_get_config},
     {"PUT",    "/api/config",              handle_put_config},
     {"GET",    "/api/system",              handle_get_system},
