@@ -4313,6 +4313,118 @@ static void leave_clock_to_menu(const char *reason, int send_home)
     log_msg("leave CLOCK (%s) -> MENU (redraw=%d)", reason, changed);
 }
 
+/* ---------- 时钟/设置/消息/聊天状态下语音唤醒：等 launcher 画出对话眼睛再亮屏 ---------- */
+#define XWAKE_SAMPLE_STEP 128
+#define XWAKE_SIG_N ((FB_W * FB_H) / XWAKE_SAMPLE_STEP)
+
+static int xwake_sample_page(int page, uint16_t *sig, int *nb_out)
+{
+    if (!g_fb || page < 0 || page > 1) return -1;
+    const uint16_t *pg = (const uint16_t *)((const uint8_t *)g_fb + (size_t)page * PAGE_BYTES);
+    int nb = 0;
+    for (int i = 0; i < XWAKE_SIG_N; i++) {
+        uint16_t v = pg[i * XWAKE_SAMPLE_STEP];
+        if (sig) sig[i] = v;
+        int l = (((v >> 11) & 31) * 255 / 31 + ((v >> 5) & 63) * 255 / 63 + (v & 31) * 255 / 31) / 3;
+        if (l > 6) nb++;
+    }
+    if (nb_out) *nb_out = nb;
+    return 0;
+}
+
+static int xwake_diff(const uint16_t *a, const uint16_t *b, int tol)
+{
+    int n = 0;
+    for (int i = 0; i < XWAKE_SIG_N; i++) {
+        int ar = (a[i] >> 11) & 31, ag = (a[i] >> 5) & 63, ab = a[i] & 31;
+        int br = (b[i] >> 11) & 31, bg = (b[i] >> 5) & 63, bb = b[i] & 31;
+        if (abs(ar - br) + abs(ag - bg) + abs(ab - bb) > tol) n++;
+    }
+    return n;
+}
+
+static void leave_clock_to_voice_wake(const char *reason)
+{
+    uint64_t t0 = mono_ms();
+    static uint16_t refs[2][XWAKE_SIG_N];
+    static uint16_t lasts[2][XWAKE_SIG_N];
+    static uint16_t curv[XWAKE_SIG_N];
+    int have[2] = {0, 0};
+
+    /* 先关背光，避免旧桌面帧闪出；恢复备份作为对比参考，launcher 画出眼睛后再亮屏 */
+    set_backlight_off();
+    fb_backup_restore_free();
+    fb_write_pan_page(g_launcher_fb_page);
+    g_clock_front = -1;
+    have[0] = (xwake_sample_page(0, refs[0], NULL) == 0);
+    have[1] = (xwake_sample_page(1, refs[1], NULL) == 0);
+    if (g_launcher_pid > 0) {
+        kill(g_launcher_pid, SIGCONT);
+        g_launcher_pid = 0;
+    }
+    if (msg_server_send_cmd(0x2c30) == 0) {
+        msleep(100);
+        msg_server_send_cmd(0x2c2e);
+    }
+    /* launcher 暂停期间可能错过首轮 MSG_SAIR_AWAKE，恢复后让 sair 再广播一次 */
+    {
+        int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) close(fd);
+    }
+
+    int streak[2] = {0, 0};
+    int last_diff[2] = {0, 0};
+    int last_nb[2] = {0, 0};
+    int ready_page = -1;
+    int flipped = 0;
+    uint64_t tw = mono_ms();
+    while (mono_ms() - tw < 1200) {
+        for (int p = 0; p < 2; p++) {
+            int nb = 0;
+            if (!have[p] || xwake_sample_page(p, curv, &nb) != 0) continue;
+            int diff = xwake_diff(curv, refs[p], 10);
+            int good = (diff >= XWAKE_SIG_N / 40) && (nb >= 3);
+            last_diff[p] = diff;
+            last_nb[p] = nb;
+            if (good) {
+                if (streak[p] > 0 && xwake_diff(curv, lasts[p], 10) <= XWAKE_SIG_N / 50)
+                    streak[p]++;
+                else
+                    streak[p] = 1;
+                memcpy(lasts[p], curv, sizeof(curv));
+                if (streak[p] >= 2) {
+                    ready_page = p;
+                    break;
+                }
+            } else {
+                streak[p] = 0;
+            }
+        }
+        if (ready_page >= 0) break;
+        msleep(5);
+    }
+    if (ready_page >= 0) {
+        int vp = fb_read_pan_page();
+        if (vp != ready_page) {
+            fb_write_pan_page(ready_page);
+            flipped = 1;
+        }
+    }
+    set_backlight_on();
+    set_key_backlight(1);
+    grab_inputs(0);
+    int dummy = 0;
+    drain_inputs(&dummy);
+    g_clock_front = -1;
+    g_voice_end_ms = 0;
+    g_screen_off_since_ms = 0;
+    g_state = ST_NORMAL;
+    g_last_activity_ms = mono_ms();
+    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE wait=%llums ready_page=%d flipped=%d diff0=%d nb0=%d diff1=%d nb1=%d",
+            reason ? reason : "?", (unsigned long long)(mono_ms() - tw),
+            ready_page, flipped, last_diff[0], last_nb[0], last_diff[1], last_nb[1]);
+}
+
 static void touch_wakeup_trigger(void)
 {
     int fd = open("/tmp/xiaozhi_wakeup_trigger", O_WRONLY | O_CREAT | O_TRUNC, 0600);
@@ -7530,7 +7642,7 @@ int main(int argc, char **argv)
                 const char *why = sair_active ? "voice" : "signal";
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
-                leave_clock(0, 0, why);
+                leave_clock_to_voice_wake(why);
                 load_config();
                 continue;
             }
@@ -7823,7 +7935,7 @@ int main(int argc, char **argv)
                 const char *why = sair_active ? "voice" : "signal";
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
-                leave_clock(0, 0, why);
+                leave_clock_to_voice_wake(why);
                 load_config();
                 continue;
             }
@@ -7859,7 +7971,7 @@ int main(int argc, char **argv)
             if (sair_active || g_sim_wake) {
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
-                leave_clock(0, 0, "voice-in-settings");
+                leave_clock_to_voice_wake("voice-in-settings");
                 load_config();
                 continue;
             }

@@ -3728,6 +3728,17 @@ int main(int argc, char *argv[])
                 app->pending_wakeup_type = 0;
                 process_pending_wakeup(app);
             }
+            if (stat("/tmp/sair_rebroadcast_awake", &trigger_st) == 0)
+            {
+                unlink("/tmp/sair_rebroadcast_awake");
+                xiaozhi_state_t st = state_machine_get_state(&app->sm);
+                if (st == kStateConnecting || st == kStateListening || st == kStateSpeaking)
+                {
+                    PLOG_I("IPC", "xclock resumed launcher, rebroadcast MSG_SAIR_AWAKE (state=%s)",
+                           state_machine_get_state_name(st));
+                    broadcast_sair_awake(0);
+                }
+            }
         }
 
         {
