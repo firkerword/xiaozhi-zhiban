@@ -399,6 +399,12 @@ fi
 if ! grep -qF '/var/upgrade/memwatch.sh' "$TSH" 2>/dev/null; then
   printf '\n# lightweight memory / launcher monitor\nif [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi\n' >> "$TSH"
 fi
+if [ -x /var/upgrade/say_hi_mute.sh ]; then
+  if ! grep -qF '/var/upgrade/say_hi_mute.sh' "$TSH" 2>/dev/null; then
+    printf '\n# mute native say_hi wake prompt; cloud wake reply via sair\n/var/upgrade/say_hi_mute.sh\n' >> "$TSH"
+  fi
+  /var/upgrade/say_hi_mute.sh >/dev/null 2>&1
+fi
 chmod 755 "$TSH" 2>/dev/null || true
 # 预置与 143 验证版本一致的默认配置（仅缺失时创建，不覆盖用户已有设置）
 [ -f /var/upgrade/xwplug_eyes.conf ] || printf 'style=oled\n' > /var/upgrade/xwplug_eyes.conf

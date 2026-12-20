@@ -2288,9 +2288,12 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         subtitle_show_status("小智正在聆听");
         if (protocol_handler_is_connected(&app->proto))
         {
-            /* 不再发送 listen detect 触发云端“我在呢”回复：
-             * 平台原厂唤醒提示音（say_hi_wav）已会回应“我在”，
-             * 再触发云端 TTS 会重复播报并延误用户开口。 */
+            /* 原厂 say_hi_wav 已由 say_hi_mute.sh 静音；发送 listen detect 让
+             * 小智云端生成唤醒回复 TTS（如“我在呢”），随后正常进入聆听。 */
+            if (from == kStateConnecting)
+            {
+                protocol_handler_send_wake_detected(&app->proto, "小智小智");
+            }
             if (app->listening_mode == LISTENING_MODE_REALTIME && from == kStateSpeaking)
             {
                 PLOG_I("STATE", "Realtime模式: Speaking→Listening, 跳过重复start_listening");
@@ -2304,7 +2307,7 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         if (app->recorder_initialized &&
             app->wake_audio_gate_until_ms > get_time_ms())
         {
-            /* discard mic/precache while native say_hi prompt plays; avoid self-talk loop */
+            /* 兼容保留：仅当显式设置 wake gate 时才暂缓上行，正常已无需等待原厂提示音 */
             audio_precache_stop(&app->recorder_mod.precache);
             if (audio_recorder_module_is_sending(&app->recorder_mod))
                 audio_recorder_module_stop_sending(&app->recorder_mod);
@@ -2668,7 +2671,7 @@ static void process_pending_wakeup(app_context_t *app)
     app->last_wakeup_ms = now;
     app->in_session = 1;
     app->session_start_ms = now;
-    app->wake_audio_gate_until_ms = now + 1200; /* wait for native say_hi prompt before sending mic */
+    app->wake_audio_gate_until_ms = 0; /* 原厂 say_hi 已静音；云端唤醒回复由 sair Speaking 播放，无需固定 1.2s 上行延迟 */
 
     if (app->recorder_initialized && app->precache_enabled)
     {

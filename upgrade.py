@@ -408,6 +408,8 @@ def main():
             (ROOT / "device" / "bootlog" / "prebuilt" / "eventlogd", UPGRADE + "/eventlogd", 755),
             (ROOT / "device" / "bootlog" / "eventlogd_init.sh", UPGRADE + "/eventlogd_init.sh", 755),
             (ROOT / "device" / "bootlog" / "memwatch.sh", UPGRADE + "/memwatch.sh", 755),
+            (ROOT / "device" / "assistant" / "say_hi_mute.sh", UPGRADE + "/say_hi_mute.sh", 755),
+            (ROOT / "device" / "assistant" / "resources" / "silent_hi.wav", UPGRADE + "/silent_hi.wav", 644),
             (ROOT / "device" / "xclock" / "xclock_supervisor.sh", UPGRADE + "/clock/xclock_supervisor.sh", 755),
             (ROOT / "device" / "menu_plugin" / "menu_plugin_apply.sh", UPGRADE + "/menu_plugin_apply.sh", 755),
             (ROOT / "device" / "assistant" / "dui_auth_patch.sh", UPGRADE + "/dui_auth_patch.sh", 755),
@@ -630,6 +632,7 @@ def main():
         # ---------------- 8c) 兼容旧安装：补齐 wxbridge 启用标记与 memwatch 内存守护 ----------------
         if not args.dry_run:
             tr.run(
+                "if [ -x /var/upgrade/say_hi_mute.sh ]; then /var/upgrade/say_hi_mute.sh >/dev/null 2>&1; fi; "
                 "touch /var/upgrade/wxbridge.enabled && "
                 "if [ -x /var/upgrade/memwatch.sh ]; then "
                 "( /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & ) ; fi")
