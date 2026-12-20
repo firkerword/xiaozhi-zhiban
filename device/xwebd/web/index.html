@@ -67,6 +67,9 @@ button,input,select,textarea{font-family:inherit}
 .plugin-card h3{margin:0;font-size:14px;font-weight:800;display:flex;align-items:center;gap:7px;flex-wrap:wrap}
 .pmeta{font-size:12px;color:var(--dim);line-height:1.55;word-break:break-word}
 .pid{font-size:11px;color:var(--mute);font-weight:600}
+.plugin-help{width:18px;height:18px;border-radius:50%;border:1px solid var(--line);background:transparent;color:var(--dim);font-size:11px;font-weight:800;padding:0;display:inline-flex;align-items:center;justify-content:center;cursor:help;line-height:1;flex:0 0 auto;font-family:inherit}
+.plugin-help:hover,.plugin-help:focus{color:var(--txt);border-color:var(--accent);outline:none}
+.plugin-tip{position:fixed;z-index:9999;max-width:260px;padding:8px 10px;border-radius:10px;background:#1f2937;color:#fff;font-size:11.5px;line-height:1.55;box-shadow:0 8px 24px rgba(0,0,0,.3);pointer-events:none;display:none;white-space:pre-line}
 .tags{display:flex;flex-wrap:wrap;gap:5px}
 .pactions{display:flex;gap:7px;flex-wrap:wrap;margin-top:auto;padding-top:4px}
 .detail{background:var(--detail-bg);border:1px solid var(--line2);border-radius:10px;padding:8px 10px;font-size:12px;color:var(--dim);line-height:1.6}
@@ -418,6 +421,27 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
   function $(id){ return document.getElementById(id); }
   function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
   function toast(m){ var t=$('toast'); t.textContent=m; t.classList.add('show'); clearTimeout(window.__tt); window.__tt=setTimeout(function(){t.classList.remove('show');},2400); }
+  (function initPluginHelpTip(){
+    var tip = null, active = null;
+    function ensureTip(){ if(tip) return tip; tip = document.createElement('div'); tip.className = 'plugin-tip'; document.body.appendChild(tip); return tip; }
+    function show(el){
+      var txt = el.getAttribute('data-plugin-tip') || ''; if(!txt) return;
+      var t = ensureTip(); t.textContent = txt; t.style.display = 'block';
+      var r = el.getBoundingClientRect();
+      var w = Math.min(260, Math.max(160, window.innerWidth - 16));
+      t.style.maxWidth = w + 'px';
+      t.style.left = Math.max(8, Math.min(window.innerWidth - w - 8, r.left)) + 'px';
+      var top = r.bottom + 6;
+      if(top + t.offsetHeight > window.innerHeight - 8) top = Math.max(8, r.top - t.offsetHeight - 6);
+      t.style.top = top + 'px';
+      active = el;
+    }
+    function hide(){ if(tip) tip.style.display = 'none'; active = null; }
+    document.addEventListener('mouseover', function(e){ var el = e.target && e.target.closest ? e.target.closest('.plugin-help') : null; if(el) show(el); });
+    document.addEventListener('mouseout', function(e){ var el = e.target && e.target.closest ? e.target.closest('.plugin-help') : null; if(el && (!e.relatedTarget || !el.contains(e.relatedTarget))) hide(); });
+    document.addEventListener('click', function(e){ var el = e.target && e.target.closest ? e.target.closest('.plugin-help') : null; if(el){ e.preventDefault(); e.stopPropagation(); if(active === el) hide(); else show(el); } else if(active){ hide(); } });
+    window.addEventListener('scroll', hide, true);
+  })();
   function pill(t,c){ return '<span class="pill '+c+'">'+esc(t)+'</span>'; }
   function fmtSize(n){ n=Number(n||0); if(n<1024) return n+' B'; if(n<1048576) return (n/1024).toFixed(1)+' KB'; return (n/1048576).toFixed(1)+' MB'; }
   function fmtUp(s){ s=Number(s||0); var d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60); return d?d+'天 '+h+'小时':(h?h+'小时 '+m+'分':m+'分钟'); }
@@ -818,7 +842,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       }).join('');
       var curName = curStyle === 'karen' ? '凯伦像素眼' : (curStyle === 'oled' ? 'OLED 灵动大眼' : '原厂动画');
       html += '<div class="plugin-card eyes-card">' +
-        '<div class="eyes-head"><h3 title="'+esc(emeta[1])+'">'+esc(emeta[0])+' <span class="pid">eyes</span> '+pluginStatus(eyesPlugin)+'</h3>' +
+        '<div class="eyes-head"><h3>'+esc(emeta[0])+' <span class="pid">eyes</span> '+pluginStatus(eyesPlugin)+'<button type="button" class="plugin-help" data-plugin-tip="'+esc(emeta[1])+'" aria-label="插件说明">?</button></h3>' +
         '<span class="hint">当前风格：<b>'+esc(curName)+'</b>'+(eyes ? (' · 已挂载 '+esc(eyes.mounted != null ? eyes.mounted : '--')+' 个文件'+(eyes.merged?' · 目录合并生效':'')) : '')+'</span></div>' +
         (eyes ? '<div class="eyes-pack-row">'+packHtml+'</div>' : '<div class="hint">表情包状态读取失败，可刷新页面或重启设备后重试</div>') +
         '<div class="pactions"><button class="btn sm danger" data-plugin-remove="eyes" type="button">卸载</button></div></div>';
@@ -861,7 +885,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           extra += renderAlarmSection(alarmDoc);
         }
         if(p.name === 'wakecfg' && wake && wake.main_word !== undefined){
-          extra += '<div class="detail plugin-settings"><div class="hint" style="margin-bottom:8px">唤醒词使用小写拼音（空格分词）；修改后需重启设备生效，不确定时直接点「恢复默认」。</div>' + wakeFormHtml('plgWake', wake) + '</div>';
+          extra += '<div class="detail plugin-settings">' + wakeFormHtml('plgWake', wake) + '</div>';
         }
         if(p.name === 'battery' && batt && batt.voltage_uv > 0){
           var v = (Number(batt.voltage_uv)/1000000).toFixed(2) + ' V';
@@ -879,14 +903,16 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         if(p.name === 'demo'){
           extraBtns += '<button class="btn sm" data-demo-safe="1" type="button">安全检测</button><button class="btn sm primary" data-demo-test="1" type="button">完整自检</button>';
           extra += '<div class="detail plugin-settings" id="demoTestPanel">' +
-            '<div class="hint" style="margin-bottom:6px;line-height:1.55">插件框架自检：检查插件进程、ping 通信、POST echo 回显与崩溃自动恢复。「完整自检」会故意让演示插件崩溃一次（仅重启 demo 插件，不影响其他插件和设置）。</div>' +
             '<div class="hint" style="display:flex;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums"><span id="demoTestState" style="color:var(--dim)">尚未检测</span><span id="demoTestTime">--:--:--</span></div>' +
             '<div class="demo-diag"><div class="diag-items" id="demoDiagList"></div></div></div>';
         }
         if(p.name === 'usb') extraBtns += '<button class="btn sm primary" data-usb-reselect="1" type="button">重选模式</button>';
         if(p.name === 'files') extraBtns += '<button class="btn sm primary" data-open-tab="files" type="button">进入</button>';
         if(p.name === 'procs') extraBtns += '<button class="btn sm primary" data-open-tab="processes" type="button">进入</button>';
-        return '<div class="plugin-card"><h3 title="'+esc(meta[1])+'">'+esc(meta[0])+' <span class="pid">'+esc(p.name)+'</span> '+st+'</h3>' +
+        var tipText = meta[1] || '设备插件';
+        if(p.name === 'demo') tipText += '。安全检测只检查在线/ping/echo；完整自检会让 demo 插件崩溃一次验证自动恢复（仅重启 demo，不影响其他插件和设置）。';
+        if(p.name === 'wakecfg') tipText += '。唤醒词使用小写拼音（空格分词），修改后需重启设备生效；不确定时点「恢复默认」。';
+        return '<div class="plugin-card"><h3>'+esc(meta[0])+' <span class="pid">'+esc(p.name)+'</span> '+st+'<button type="button" class="plugin-help" data-plugin-tip="'+esc(tipText)+'" aria-label="插件说明">?</button></h3>' +
           '<div class="tags">'+(p.pid?'<span class="pill muted">PID '+esc(p.pid)+'</span>':'')+(p.mem_kb?'<span class="pill muted">'+esc(p.mem_kb)+' KB</span>':'')+(p.restarts?'<span class="pill warn">重启 '+esc(p.restarts)+' 次</span>':'')+'</div>' + extra +
           '<div class="pactions">'+extraBtns+'<button class="btn sm danger" data-plugin-remove="'+esc(p.name)+'" type="button">卸载</button></div></div>';
       }).join('') + '</div>';
