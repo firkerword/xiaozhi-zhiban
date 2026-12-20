@@ -306,6 +306,7 @@ static uint64_t g_cat_last_ms = 0;
 static uint64_t g_aq_last_ms = 0;     /* 电子鱼缸动画帧计时 */
 
 static uint64_t g_prev_sair_poll_ms = 0;
+static uint64_t g_last_off_bl_check_ms = 0;
 static int g_sair_idle = 0;
 static int g_prev_sair_active = 0;
 static uint64_t g_voice_end_ms = 0;
@@ -7897,6 +7898,18 @@ int main(int argc, char **argv)
                 }
                 log_msg("sleep mode: manual wake (input=%d key=%d tap=%d)", input_event, key_input, g_tap_pending);
                 sleep_mode_leave("manual-wake");
+            }
+            /* ?????????? display_ctrl????????? xclock ???
+             * SCREEN_OFF ???? screen-off ???? NORMAL??????/??/??
+             * ????????????????? */
+            if (!g_sleep_active && now - g_last_off_bl_check_ms >= 500) {
+                g_last_off_bl_check_ms = now;
+                if (read_file_int(BL_POWER, 1) == 0) {
+                    log_msg("screen-off: backlight turned on externally -> NORMAL");
+                    wake_from_screen_off("backlight-on");
+                    load_config();
+                    continue;
+                }
             }
             if (g_web_show_request) {
                 if (g_cfg.enabled && g_sair_idle && !sair_active) {
