@@ -134,6 +134,7 @@ static int json_val_to_int64(const json_val_t *v, int64_t *out)
 #define MAX_ITEMS  32
 #define CHIME_BIN  "/var/upgrade/batt_prompt"
 #define CHIME_WAV  "/var/upgrade/alarm.wav"
+#define CUSTOM_CHIME_WAV "/var/upgrade/alarm_custom.wav"
 
 typedef struct {
     int id;
@@ -441,8 +442,9 @@ static int apply_fields(alarm_item_t *it, const char *body, int blen, int is_new
             }
             snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d", y, mo, d);
             long ep = make_epoch(y, mo, d, hm);
-            if (ep <= nowt && !datebuf[0]) {
-                /* 未给日期且时间已过: 自动顺延到明天 */
+            if (ep <= nowt) {
+                if (datebuf[0]) { snprintf(err, errsz, "reminder time is in the past"); return -1; }
+                /* no date and time already passed: roll to tomorrow */
                 ep += 86400L;
                 time_t t2 = (time_t)ep;
                 localtime_r(&t2, &tmv);
@@ -468,13 +470,26 @@ static int apply_fields(alarm_item_t *it, const char *body, int blen, int is_new
                 int y = 0, mo = 0, d = 0;
                 if (parse_date_ymd(datebuf, &y, &mo, &d) != 0) { snprintf(err, errsz, "date must be YYYY-MM-DD"); return -1; }
                 snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d", y, mo, d);
-                it->epoch = make_epoch(y, mo, d, hm);
+                long ep = make_epoch(y, mo, d, hm);
+                long nowt = (long)time(NULL);
+                if (ep <= nowt + 2) {
+                    /* 目标时间已过（如“今天”的闹钟）：自动顺延到下一次未来时间，避免立刻响铃 */
+                    do { ep += 86400L; } while (ep <= nowt + 2);
+                    time_t t2 = (time_t)ep;
+                    struct tm tmv2;
+                    localtime_r(&t2, &tmv2);
+                    snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d",
+                             tmv2.tm_year + 1900, tmv2.tm_mon + 1, tmv2.tm_mday);
+                }
+                it->epoch = ep;
                 it->days = 0;
+                if (is_new) it->last_fire = now;
             } else {
                 it->date[0] = '\0';
                 it->epoch = 0;
                 if (days_val >= 0) it->days = days_val & 127;
                 else if (is_new) it->days = 127;
+                if (is_new) it->last_fire = now;
             }
         }
     }
@@ -526,7 +541,12 @@ static void play_audio_file(const char *path)
 
 static void play_chime(void)
 {
-    play_audio_file(CHIME_WAV);
+    if (xwplug_conf_get("alarm", "custom_chime_enable", 0) &&
+        access(CUSTOM_CHIME_WAV, R_OK) == 0) {
+        play_audio_file(CUSTOM_CHIME_WAV);
+    } else {
+        play_audio_file(CHIME_WAV);
+    }
 }
 
 static void play_voice_for_kind(const char *kind)
@@ -573,7 +593,7 @@ static void alarm_child(void)
                     if (now >= it->epoch && now - it->last_fire >= 5) fire = 1;
                 } else if (strcmp(it->time, hm_now) == 0) {
                     int wd_ok = (it->days == 0) || (it->days & (1 << tmv.tm_wday));
-                    if (wd_ok && now - it->last_fire >= 60) fire = 1;
+                    if (wd_ok && (it->last_fire / 60 != now / 60)) fire = 1;
                 }
             } else if (strcmp(it->kind, "annual") == 0) {
                 char md[8];
@@ -740,9 +760,11 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         lock_close(lk);
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
         int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
+        int custom_en = xwplug_conf_get("alarm", "custom_chime_enable", 0) ? 1 : 0;
+        int custom_ok = (access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
         int pos = snprintf(resp, resp_size,
-                           "{\"ok\":true,\"now\":%ld,\"config\":{\"voice_enable\":%d,\"chime_enable\":%d},\"items\":[",
-                           (long)time(NULL), voice_en, chime_en);
+                           "{\"ok\":true,\"now\":%ld,\"config\":{\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d},\"items\":[",
+                           (long)time(NULL), voice_en, chime_en, custom_en, custom_ok);
         for (int i = 0; i < n && pos < resp_size - 200; i++) {
             char one[384];
             put_item_json(&items[i], one, sizeof(one));
@@ -850,7 +872,11 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
     if (strcmp(req->path, "/config") == 0 && strcmp(req->method, "GET") == 0) {
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
         int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
-        snprintf(resp, resp_size, "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d}", voice_en, chime_en);
+        int custom_en = xwplug_conf_get("alarm", "custom_chime_enable", 0) ? 1 : 0;
+        int custom_ok = (access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
+        snprintf(resp, resp_size,
+                 "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d}",
+                 voice_en, chime_en, custom_en, custom_ok);
         return 200;
     }
     if (strcmp(req->path, "/config") == 0 && strcmp(req->method, "POST") == 0) {
@@ -865,9 +891,18 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
             if (json_val_to_int64(&v, &n) == 1)
                 xwplug_conf_set("alarm", "chime_enable", n ? 1 : 0);
         }
+        if (json_object_get(req->body, (size_t)req->body_len, "custom_chime_enable", &v) == 1) {
+            int64_t n = 0;
+            if (json_val_to_int64(&v, &n) == 1)
+                xwplug_conf_set("alarm", "custom_chime_enable", n ? 1 : 0);
+        }
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
         int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
-        snprintf(resp, resp_size, "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d}", voice_en, chime_en);
+        int custom_en = xwplug_conf_get("alarm", "custom_chime_enable", 0) ? 1 : 0;
+        int custom_ok = (access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
+        snprintf(resp, resp_size,
+                 "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d}",
+                 voice_en, chime_en, custom_en, custom_ok);
         return 200;
     }
 

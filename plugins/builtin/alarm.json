@@ -1,11 +1,11 @@
 {
   "id": "alarm",
   "name": "闹钟提醒",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "xwplug",
   "description": "语音与网页设置闹钟、倒计时、定时提醒、日程提醒、节日提醒；到点响铃、可选语音播报并显示提醒/番茄闹钟界面",
   "plugin_name": "alarm",
   "plugin_binary": "builtin/xwplug-alarm",
-  "plugin_size": 76272,
-  "plugin_sha256": "1a692e1ed4f7cd7248b41c70c268524903b452374e5faa2fb4e7bfb6b8b4ffc0"
+  "plugin_size": 77040,
+  "plugin_sha256": "e82777c0e56292b2fe106ac6b995ca86d90d6d5308861b0a57f6514b1c9ed45e"
 }
