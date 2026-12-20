@@ -409,6 +409,8 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     eyes:['表情包管理','眼睛表情包风格切换（原厂动画 / 凯伦像素眼 / OLED 灵动大眼）']
   };
   var ALARM_HOLIDAYS = [
+    ['春节','CN:chunjie'], ['元宵节','CN:yuanxiao'], ['清明节','CN:qingming'], ['端午节','CN:duanwu'],
+    ['中秋节','CN:zhongqiu'], ['除夕','CN:chuxi'],
     ['元旦','01-01'], ['情人节','02-14'], ['妇女节','03-08'], ['植树节','03-12'],
     ['劳动节','05-01'], ['青年节','05-04'], ['儿童节','06-01'], ['建党节','07-01'],
     ['建军节','08-01'], ['教师节','09-10'], ['国庆节','10-01'], ['平安夜','12-24'], ['圣诞节','12-25']
@@ -705,7 +707,11 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         return (it.enabled ? ('剩余 ' + String(Math.floor(rem/60)).padStart(2,'0') + ':' + String(rem%60).padStart(2,'0')) : '已结束');
       }
       if(it.kind === 'reminder') return (it.date || '') + ' ' + (it.time || '');
-      if(it.kind === 'annual') return '每年 ' + (it.date || '') + ' ' + (it.time || '');
+      if(it.kind === 'annual'){
+        var ad = String(it.date || '');
+        if(ad.indexOf('CN:') === 0) return '每年 ' + (it.title || ad.slice(3)) + ' ' + (it.time || '') + '（农历/节气）';
+        return '每年 ' + ad + ' ' + (it.time || '');
+      }
       if(Number(it.epoch) > 0){
         var d = new Date(Number(it.epoch) * 1000);
         return (d.getMonth()+1) + '月' + d.getDate() + '日 ' + (it.time || '');
@@ -740,11 +746,10 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           '<label class="field alarm-f" data-kinds="countdown">倒计时（分钟）<input id="plgAlarmMinutes" type="number" min="1" max="10080" value="10"></label>' +
           '<label class="field alarm-f" data-kinds="reminder">提醒日期<input id="plgAlarmDate" type="date"></label>' +
           '<label class="field alarm-f" data-kinds="alarm">重复<select id="plgAlarmDays"><option value="127">每天</option><option value="62">工作日</option><option value="65">周末</option><option value="0">仅一次</option></select></label>' +
-          '<label class="field alarm-f" data-kinds="annual">选择节日<select id="plgAlarmHoliday"><option value="">自定义</option>' + ALARM_HOLIDAYS.map(function(h){ return '<option value="' + h[0] + '|' + h[1] + '">' + esc(h[0]) + '（' + h[1] + '）</option>'; }).join('') + '</select></label>' +
-          '<label class="field alarm-f" data-kinds="annual" id="plgAlarmMDRow">自定义月-日<input id="plgAlarmMD" type="text" placeholder="10-01"></label>' +
+          '<label class="field alarm-f" data-kinds="annual">选择节日<select id="plgAlarmHoliday"><option value="">自定义</option>' + ALARM_HOLIDAYS.map(function(h){ var lbl = esc(h[0]) + (h[1].indexOf('CN:') === 0 ? '（中国节日）' : '（' + h[1] + '）'); return '<option value="' + esc(h[0] + '|' + h[1]) + '">' + lbl + '</option>'; }).join('') + '</select></label>' +
+          '<label class="field alarm-f" data-kinds="annual" id="plgAlarmMDRow">自定义月-日（仅选自定义时填写）<input id="plgAlarmMD" type="text" placeholder="10-01"></label>' +
         '</div>' +
         '<div class="actions" style="margin-top:8px"><button class="btn sm primary" id="plgAlarmSave" type="button">添加定时</button>' +
-          '<button class="btn sm" id="plgAlarmPomo" type="button">开始番茄钟 25 分钟</button>' +
           '<button class="btn sm" id="plgAlarmReset" type="button">清空编辑</button>' +
           '<span class="hint" id="plgAlarmHint">语音说“设一个明天早上7点的闹钟”“倒计时10分钟”“提醒我下午3点喝水”即可添加</span></div>' +
         '<div class="alarm-list">' + (rows || '<div class="hint" style="padding:4px 2px">暂无定时，添加一个闹钟或倒计时吧</div>') + '</div>' +
@@ -944,12 +949,6 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         syncAlarmFields();
       });
       bind('plgAlarmReset', resetAlarmForm);
-      bind('plgAlarmPomo', async function(){
-        try{
-          await getJson('/api/plugin/alarm/add', jsonOpts('POST', {kind:'countdown', title:'番茄钟', minutes:25}));
-          toast('番茄钟已开始：25 分钟'); loadPlugins();
-        }catch(e){ toast('添加失败：' + e.message); }
-      });
       bind('plgAlarmSave', async function(){
         var btn = $('plgAlarmSave'); var kind = kindSel.value;
         var payload = { kind: kind, title: ($('plgAlarmTitle').value || '').trim() };
@@ -1013,8 +1012,9 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
             if(hsel){
               hsel.value = '';
               for(var hi=0; hi<ALARM_HOLIDAYS.length; hi++){
-                if(ALARM_HOLIDAYS[hi][0] === it.title && ALARM_HOLIDAYS[hi][1] === it.date){ hsel.value = it.title + '|' + it.date; break; }
+                if(ALARM_HOLIDAYS[hi][1] === it.date){ hsel.value = ALARM_HOLIDAYS[hi][0] + '|' + ALARM_HOLIDAYS[hi][1]; break; }
               }
+              syncAlarmFields();
             }
           }
           else { $('plgAlarmDays').value = [127,62,65,0].indexOf(it.days) >= 0 ? String(it.days) : '127'; }

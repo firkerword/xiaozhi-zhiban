@@ -346,6 +346,39 @@ static int body_has(const char *body, int blen, const char *key, json_val_t *out
     return json_object_get(body, (size_t)blen, key, out) == 1;
 }
 
+/* 中国农历/公历节日日期表（2025-2035），date 字段存 "CN:<id>" 表示每年按表计算 */
+static const char *cn_holiday_md(const char *id, int year)
+{
+    static const int years[] = { 2025, 2026, 2027, 2028, 2029, 2030, 2031, 2032, 2033, 2034, 2035 };
+    /* 顺序: chunjie, yuanxiao, qingming, duanwu, zhongqiu, chuxi */
+    static const char *md[][6] = {
+        { "01-29", "02-12", "04-04", "05-31", "10-06", "01-28" },
+        { "02-17", "03-03", "04-05", "06-19", "09-25", "02-16" },
+        { "02-06", "02-20", "04-05", "06-09", "09-15", "02-05" },
+        { "01-26", "02-09", "04-04", "05-28", "10-03", "01-25" },
+        { "02-13", "02-27", "04-04", "06-16", "09-22", "02-12" },
+        { "02-03", "02-17", "04-05", "06-05", "09-12", "02-02" },
+        { "01-23", "02-06", "04-05", "06-24", "10-01", "01-22" },
+        { "02-11", "02-25", "04-04", "06-12", "09-19", "02-10" },
+        { "01-31", "02-14", "04-04", "06-01", "09-08", "01-30" },
+        { "02-19", "03-05", "04-05", "06-20", "09-27", "02-18" },
+        { "02-08", "02-22", "04-05", "06-10", "09-16", "02-07" }
+    };
+    static const char *ids[] = { "chunjie", "yuanxiao", "qingming", "duanwu", "zhongqiu", "chuxi" };
+    int idx = -1;
+    for (int i = 0; i < 6; i++) if (strcmp(id, ids[i]) == 0) { idx = i; break; }
+    if (idx < 0) return "";
+    for (int y = 0; y < 11; y++) if (years[y] == year) return md[y][idx];
+    return "";
+}
+
+static int is_cn_holiday_id(const char *id)
+{
+    return strcmp(id, "chunjie") == 0 || strcmp(id, "yuanxiao") == 0 ||
+           strcmp(id, "qingming") == 0 || strcmp(id, "duanwu") == 0 ||
+           strcmp(id, "zhongqiu") == 0 || strcmp(id, "chuxi") == 0;
+}
+
 static void default_title(alarm_item_t *it)
 {
     if (it->title[0]) return;
@@ -408,14 +441,19 @@ static int apply_fields(alarm_item_t *it, const char *body, int blen, int is_new
         if (!datebuf[0]) snprintf(datebuf, sizeof(datebuf), "%s", it->date);
         if (!timebuf[0]) snprintf(timebuf, sizeof(timebuf), "%s", it->time);
         int mo = 0, d = 0, y = 0;
-        if (parse_date_ymd(datebuf, &y, &mo, &d) == 0) {
-            /* YYYY-MM-DD -> MM-DD */
-        } else if (parse_date_md(datebuf, &mo, &d) != 0) {
-            snprintf(err, errsz, "date must be MM-DD"); return -1;
-        }
         char hm[8];
         if (parse_hm(timebuf, hm) != 0) { snprintf(err, errsz, "time must be HH:MM"); return -1; }
-        snprintf(it->date, sizeof(it->date), "%02d-%02d", mo, d);
+        if (strncmp(datebuf, "CN:", 3) == 0) {
+            if (!is_cn_holiday_id(datebuf + 3)) { snprintf(err, errsz, "unknown chinese holiday"); return -1; }
+            snprintf(it->date, sizeof(it->date), "%s", datebuf);
+        } else {
+            if (parse_date_ymd(datebuf, &y, &mo, &d) == 0) {
+                /* YYYY-MM-DD -> MM-DD */
+            } else if (parse_date_md(datebuf, &mo, &d) != 0) {
+                snprintf(err, errsz, "date must be MM-DD or CN:<holiday>"); return -1;
+            }
+            snprintf(it->date, sizeof(it->date), "%02d-%02d", mo, d);
+        }
         snprintf(it->time, sizeof(it->time), "%s", hm);
         it->days = 0;
         it->epoch = 0;
@@ -597,8 +635,14 @@ static void alarm_child(void)
                 }
             } else if (strcmp(it->kind, "annual") == 0) {
                 char md[8];
-                snprintf(md, sizeof(md), "%02d-%02d", tmv.tm_mon + 1, tmv.tm_mday);
-                if (strcmp(it->date, md) == 0 && strcmp(it->time, hm_now) == 0 && now - it->last_fire >= 3600)
+                snprintf(md, sizeof(md), "%02d-%02d", tmv.tm_mon + 1, tmv.tm_mday + 0);
+                const char *want_md = it->date;
+                if (strncmp(it->date, "CN:", 3) == 0) {
+                    const char *resolved = cn_holiday_md(it->date + 3, tmv.tm_year + 1900);
+                    if (!resolved[0]) want_md = "";
+                    else want_md = resolved;
+                }
+                if (want_md[0] && strcmp(want_md, md) == 0 && strcmp(it->time, hm_now) == 0 && now - it->last_fire >= 3600)
                     fire = 1;
             }
             if (fire) {
@@ -700,7 +744,12 @@ static void alarm_child(void)
                 } else if (strcmp(it->kind, "reminder") == 0) {
                     snprintf(desc, sizeof(desc), "%s %s %s", it->date, it->time, it->title);
                 } else {
-                    snprintf(desc, sizeof(desc), "每年 %s %s %s", it->date, it->time, it->title);
+                    const char *showd = it->date;
+                    if (strncmp(it->date, "CN:", 3) == 0) {
+                        const char *resolved = cn_holiday_md(it->date + 3, tmv.tm_year + 1900);
+                        if (resolved[0]) showd = resolved;
+                    }
+                    snprintf(desc, sizeof(desc), "每年 %s %s %s", showd, it->time, it->title);
                 }
                 fprintf(uf, "line%d=%s\n", line_no + 1, desc);
                 line_no++;
@@ -858,8 +907,31 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         for (int i = 0; i < n; i++) if (items[i].id == target) { idx = i; break; }
         if (idx < 0) { lock_close(lk); snprintf(resp, resp_size, "{\"error\":\"item not found\"}"); return 404; }
         items[idx].enabled = (enable >= 0) ? enable : !items[idx].enabled;
-        if (items[idx].enabled && strcmp(items[idx].kind, "countdown") == 0 && items[idx].epoch <= (long)time(NULL)) {
-            items[idx].epoch = (long)time(NULL) + 25 * 60;
+        if (items[idx].enabled) {
+            long nowt = (long)time(NULL);
+            if (strcmp(items[idx].kind, "countdown") == 0 && items[idx].epoch <= nowt) {
+                items[idx].epoch = nowt + 25 * 60;
+            } else if (strcmp(items[idx].kind, "alarm") == 0) {
+                /* 重新启用已触发的一次性/过期闹钟时顺延到下一次未来时间，禁止本次立即响 */
+                if (items[idx].epoch > 0 && items[idx].epoch <= nowt + 2) {
+                    long ep = items[idx].epoch;
+                    do { ep += 86400L; } while (ep <= nowt + 2);
+                    items[idx].epoch = ep;
+                    struct tm tmv2;
+                    time_t t2 = (time_t)ep;
+                    localtime_r(&t2, &tmv2);
+                    snprintf(items[idx].date, sizeof(items[idx].date), "%04d-%02d-%02d",
+                             tmv2.tm_year + 1900, tmv2.tm_mon + 1, tmv2.tm_mday);
+                }
+                items[idx].last_fire = nowt;
+            } else if (strcmp(items[idx].kind, "reminder") == 0 && items[idx].epoch <= nowt) {
+                items[idx].enabled = 0;
+                lock_close(lk);
+                snprintf(resp, resp_size, "{\"error\":\"reminder time is in the past\"}");
+                return 400;
+            } else if (strcmp(items[idx].kind, "annual") == 0) {
+                items[idx].last_fire = nowt;
+            }
         }
         save_items(items, n);
         lock_close(lk);
