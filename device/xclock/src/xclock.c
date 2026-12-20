@@ -4142,6 +4142,7 @@ static void alarm_local_post(const char *path)
 
 static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rxsz,
                           char lines[6][160], int line_ids[6],
+                          char line_kinds[6][16], char line_names[6][96], int line_days[6],
                           long *pomo_rem, long *pomo_elapsed,
                           int *pomo_mode, int *pomo_state, char *pomo_title, int ptsz)
 {
@@ -4153,7 +4154,10 @@ static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rx
     rtitle[0] = '\0';
     rtext[0] = '\0';
     pomo_title[0] = '\0';
-    for (int i = 0; i < 6; i++) { lines[i][0] = '\0'; line_ids[i] = 0; }
+    for (int i = 0; i < 6; i++) {
+        lines[i][0] = '\0'; line_ids[i] = 0;
+        line_kinds[i][0] = '\0'; line_names[i][0] = '\0'; line_days[i] = -1;
+    }
     FILE *f = fopen("/tmp/alarm_ui.txt", "r");
     if (!f) return;
     char line[200];
@@ -4172,6 +4176,21 @@ static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rx
             int idx = atoi(line + 7) - 1;
             char *eq = strchr(line, '=');
             if (idx >= 0 && idx < 6 && eq) line_ids[idx] = atoi(eq + 1);
+        }
+        else if (strncmp(line, "line_kind", 9) == 0) {
+            int idx = atoi(line + 9) - 1;
+            char *eq = strchr(line, '=');
+            if (idx >= 0 && idx < 6 && eq) snprintf(line_kinds[idx], 16, "%s", eq + 1);
+        }
+        else if (strncmp(line, "line_name", 9) == 0) {
+            int idx = atoi(line + 9) - 1;
+            char *eq = strchr(line, '=');
+            if (idx >= 0 && idx < 6 && eq) snprintf(line_names[idx], 96, "%s", eq + 1);
+        }
+        else if (strncmp(line, "line_days", 9) == 0) {
+            int idx = atoi(line + 9) - 1;
+            char *eq = strchr(line, '=');
+            if (idx >= 0 && idx < 6) line_days[idx] = eq ? atoi(eq + 1) : -1;
         }
         else if (strncmp(line, "line", 4) == 0) {
             int idx = atoi(line + 4) - 1;
@@ -4216,13 +4235,18 @@ static void render_alarm_page(void)
     uint16_t c_card = RGB565(255, 255, 255);
     uint16_t c_line = RGB565(232, 238, 247);
     uint16_t c_row = RGB565(248, 250, 255);
+    uint16_t c_hot = RGB565(255, 82, 112);
+    uint16_t c_hot_bg = RGB565(255, 236, 240);
+    uint16_t c_hot_line = RGB565(255, 170, 190);
 
     int ring = 0;
     long pomo_rem = 0, pomo_elapsed = 0;
     int pomo_mode = 0, pomo_state = 0;
     char rtitle[96], rtext[192], lines[6][160], pomo_title[80];
-    int line_ids[6];
+    int line_ids[6], line_days[6];
+    char line_kinds[6][16], line_names[6][96];
     alarm_ui_load(&ring, rtitle, sizeof(rtitle), rtext, sizeof(rtext), lines, line_ids,
+                  line_kinds, line_names, line_days,
                   &pomo_rem, &pomo_elapsed, &pomo_mode, &pomo_state,
                   pomo_title, sizeof(pomo_title));
 
@@ -4336,7 +4360,37 @@ static void render_alarm_page(void)
         ui_round_panel(420, y, 340, 40, 12, (shown == 0) ? dot_bg[0] : c_row, c_line);
         ui_fill_circle(440, y + 20, 8, dot_bg[shown % 5]);
         ui_fill_circle(440, y + 20, 4, dots[shown % 5]);
-        ui_draw_text_clip(458, y + 10, lines[i], 17, c_ink, 236);
+        if (strcmp(line_kinds[i], "annual") == 0 && line_days[i] >= 0) {
+            const char *nm = line_names[i][0] ? line_names[i] : lines[i];
+            int nm_size = 15;
+            ui_draw_text_clip(458, y + 11, nm, nm_size, c_ink, 104);
+            int nmw = ui_text_width(nm, nm_size);
+            if (nmw > 104) nmw = 104;
+            int x2 = 458 + nmw + 6;
+            if (line_days[i] == 0) {
+                int bw = 66;
+                if (x2 + bw > 696) bw = 696 - x2;
+                if (bw < 30) bw = 30;
+                ui_round_panel(x2, y + 6, bw, 28, 14, c_hot_bg, c_hot_line);
+                ui_draw_text_centered(x2 + bw / 2, y + 11, "今天", 16, c_hot);
+            } else {
+                ui_draw_text(x2, y + 13, "还有", 12, c_dim);
+                int w1 = ui_text_width("还有", 12);
+                char dnum[16];
+                snprintf(dnum, sizeof(dnum), "%d", line_days[i]);
+                int numw = ui_text_width(dnum, 21);
+                int dayw = ui_text_width("天", 12);
+                int bx = x2 + w1 + 4;
+                int bw = numw + dayw + 14;
+                if (bx + bw > 696) bw = 696 - bx;
+                if (bw < 30) bw = 30;
+                ui_round_panel(bx, y + 5, bw, 30, 15, c_hot_bg, c_hot_line);
+                ui_draw_text(bx + 7, y + 7, dnum, 21, c_hot);
+                ui_draw_text(bx + 7 + numw + 2, y + 13, "天", 12, c_hot);
+            }
+        } else {
+            ui_draw_text_clip(458, y + 10, lines[i], 17, c_ink, 236);
+        }
         /* 每行右侧删除按钮（点击后单独删除该定时） */
         if (line_ids[i] > 0) {
             ui_round_panel(704, y + 5, 42, 30, 10, c_pink_soft, c_pink);

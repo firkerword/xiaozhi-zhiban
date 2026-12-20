@@ -484,6 +484,59 @@ static int annual_next_md(const alarm_item_t *it, long now, int *out_y, int *out
     return -1;
 }
 
+static int alarm_kind_rank(const char *kind)
+{
+    if (strcmp(kind, "annual") == 0) return 0;      /* 节日提醒置顶 */
+    if (strcmp(kind, "reminder") == 0) return 1;    /* 日程/定时提醒其次 */
+    if (strcmp(kind, "countdown") == 0) return 2;   /* 倒计时/正计时 */
+    if (strcmp(kind, "alarm") == 0) return 3;       /* 闹钟 */
+    return 4;
+}
+
+static int alarm_days_left_of(const alarm_item_t *it, long now)
+{
+    if (!it || strcmp(it->kind, "annual") != 0) return 9999;
+    int ny = 0, nmo = 0, nd = 0, dl = -1;
+    if (annual_next_md(it, now, &ny, &nmo, &nd, &dl) != 0) return 9999;
+    return dl;
+}
+
+static int alarm_sort_before(const alarm_item_t *a, const alarm_item_t *b, long now)
+{
+    int ra = alarm_kind_rank(a->kind), rb = alarm_kind_rank(b->kind);
+    if (ra != rb) return ra < rb;
+    if (strcmp(a->kind, "annual") == 0) {
+        int da = alarm_days_left_of(a, now), db = alarm_days_left_of(b, now);
+        if (da != db) return da < db;
+        int tc = strcmp(a->time, b->time);
+        if (tc != 0) return tc < 0;
+    } else if (strcmp(a->kind, "reminder") == 0) {
+        if (a->epoch != b->epoch) return a->epoch < b->epoch;
+    } else if (strcmp(a->kind, "alarm") == 0) {
+        /* 闹钟按时间由远到近（晚 -> 早）；同一时间按一次性目标更远优先 */
+        int tc = strcmp(b->time, a->time);
+        if (tc != 0) return tc < 0;
+        if (a->epoch != b->epoch) return a->epoch > b->epoch;
+    } else if (strcmp(a->kind, "countdown") == 0) {
+        if (a->timer_running != b->timer_running) return a->timer_running > b->timer_running;
+        if (a->epoch != b->epoch) return a->epoch < b->epoch;
+    }
+    return a->id < b->id;
+}
+
+static void sort_items_for_ui(alarm_item_t *arr, int n, long now)
+{
+    for (int i = 1; i < n; i++) {
+        alarm_item_t key = arr[i];
+        int j = i - 1;
+        while (j >= 0 && alarm_sort_before(&key, &arr[j], now)) {
+            arr[j + 1] = arr[j];
+            j--;
+        }
+        arr[j + 1] = key;
+    }
+}
+
 static void default_title(alarm_item_t *it)
 {
     if (it->title[0]) return;
@@ -1066,6 +1119,7 @@ static void alarm_child(void)
 
         /* 写 UI 摘要文件（/tmp tmpfs, 1s 刷新无闪存磨损） */
         long ui_now = (long)time(NULL);
+        sort_items_for_ui(items, n, ui_now);
         FILE *uf = fopen(UI_PATH, "w");
         if (uf) {
             fprintf(uf, "ring=%d\n", ringing ? 1 : 0);
@@ -1076,6 +1130,8 @@ static void alarm_child(void)
                 alarm_item_t *it = &items[i];
                 if (!it->enabled) continue;
                 char desc[160] = "";
+                int line_days = -1;
+                const char *line_name = it->title;
                 if (strcmp(it->kind, "alarm") == 0) {
                     if (it->epoch > 0) {
                         time_t ft = (time_t)it->epoch;
@@ -1107,24 +1163,26 @@ static void alarm_child(void)
                 } else {
                     int ny = 0, nmo = 0, nd = 0, dl = -1;
                     if (annual_next_md(it, ui_now, &ny, &nmo, &nd, &dl) == 0) {
-                        if (dl == 0) snprintf(desc, sizeof(desc), "%s 今天 %s", it->title, it->time);
-                        else snprintf(desc, sizeof(desc), "%s 还有%d天 %02d-%02d %s", it->title, dl, nmo, nd, it->time);
+                        line_days = dl;
+                        if (dl == 0) snprintf(desc, sizeof(desc), "%s 今天", it->title);
+                        else snprintf(desc, sizeof(desc), "%s 还有%d天", it->title, dl);
                     } else {
-                        const char *showd = it->date;
-                        if (strncmp(it->date, "CN:", 3) == 0) {
-                            const char *resolved = cn_holiday_md(it->date + 3, tmv.tm_year + 1900);
-                            if (resolved[0]) showd = resolved;
-                        }
-                        snprintf(desc, sizeof(desc), "每年 %s %s %s", showd, it->time, it->title);
+                        snprintf(desc, sizeof(desc), "%s 节日提醒", it->title);
                     }
                 }
                 fprintf(uf, "line%d=%s\n", line_no + 1, desc);
                 fprintf(uf, "line_id%d=%d\n", line_no + 1, it->id);
+                fprintf(uf, "line_kind%d=%s\n", line_no + 1, it->kind);
+                fprintf(uf, "line_name%d=%s\n", line_no + 1, line_name ? line_name : "");
+                fprintf(uf, "line_days%d=%d\n", line_no + 1, line_days);
                 line_no++;
             }
             for (int k = line_no + 1; k <= 6; k++) {
                 fprintf(uf, "line%d=\n", k);
                 fprintf(uf, "line_id%d=0\n", k);
+                fprintf(uf, "line_kind%d=\n", k);
+                fprintf(uf, "line_name%d=\n", k);
+                fprintf(uf, "line_days%d=-1\n", k);
             }
             int focus = -1, first_cd = -1;
             for (int i = 0; i < n; i++) {
@@ -1202,6 +1260,8 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         int lk = lock_open();
         int n = load_items(items, MAX_ITEMS);
         lock_close(lk);
+        long nowt = (long)time(NULL);
+        sort_items_for_ui(items, n, nowt);
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
         int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
         int custom_en = xwplug_conf_get("alarm", "custom_chime_enable", 0) ? 1 : 0;
@@ -1209,7 +1269,7 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         char tts_base[200]; conf_get_str("tts_base", tts_base, sizeof(tts_base));
         int pos = snprintf(resp, resp_size,
                            "{\"ok\":true,\"now\":%ld,\"config\":{\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d,\"tts_ready\":%d},\"items\":[",
-                           (long)time(NULL), voice_en, chime_en, custom_en, custom_ok, tts_base[0] ? 1 : 0);
+                           nowt, voice_en, chime_en, custom_en, custom_ok, tts_base[0] ? 1 : 0);
         for (int i = 0; i < n && pos < resp_size - 520; i++) {
             char one[512];
             put_item_json(&items[i], one, sizeof(one));
