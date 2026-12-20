@@ -6,7 +6,7 @@
 
 - 无操作 `IDLE_SEC` 秒（默认 30 秒）且小智助手处于 `Idle` 时，自动显示待机时钟
 - 横屏 800×480：大号 `HH:MM`（24 小时制），其中 `neon` / `flip` 两款还会在右侧以小号字体显示秒（每秒刷新，不挤占主时间位置）；含日期/星期、WiFi 图标、电池图标与百分比（充电时显示闪电）
-- **9 款主题风格（各自独立排版，不只是换色）**，可在内置 Web 风格中心或 Panel 面板中点击切换、实时生效：
+- **10 款主题风格（各自独立排版，不只是换色）**，可在内置 Web 风格中心或 Panel 面板中点击切换、实时生效：
   - `forest` 森系绿植（经典居中构图：时间居中、日期在下、状态图标右侧竖排）
   - `aurora` 极光幻境（居中宽阔构图：日期移到时间上方、WiFi/电池分居顶部两角、极光飘带 + 远山剪影）
   - `gradient` 渐变圆体（参考图 1：蓝紫柔光背景、居中大号圆体数字用绿→青垂直渐变 + 发光，日期 `YYYY-MM-DD 星期X`，WiFi 左上、电量+电池右上）
@@ -16,6 +16,7 @@
   - `flip` 翻页时钟（参考图：深蓝黑底板 + 4 张浅蓝翻页数字卡片，卡片中间带翻页中缝/铰链缺口与冒号圆点，右侧附一张小号秒卡片；底部一排彩色胶囊：年份蓝、月份橙、日期青、星期绿）
   - `smart` 渐变手表（参考图智能手表上款：深蓝黑科技网格底 + 青→蓝→紫水平渐变大字 + 双层蓝紫辉光；顶部一排描边胶囊：日期青、星期紫、电量百分比粉，WiFi 图标在左、电池图标在右）
   - `led` LED 表盘（参考图智能手表下款：纯黑底 + 大号双排 LED 点阵白色时间、冒号圆点；底部一排彩色描边胶囊：年份、月份、日期、星期、电量百分比；顶部两角 WiFi/电池图标）
+  - `aquarium` 电子鱼缸（动态海底场景：渐变海水 + 波光水面 + 斜射光柱 + 沙地礁石 + 摇曳水草/珊瑚 + 8 条不同颜色鱼群游动 + 上升气泡；中央半透明玻璃面板内冰蓝渐变大号时间与日期，顶部两角 WiFi/电量图标，约 10fps 流畅动画）
 - 时钟显示 `CLOCK_SEC` 秒（默认 30 秒，可配置上限 45 秒；进入前自动校验 launcher 看门狗余量）后自动熄灭背光
 - 内置 Web 风格中心（设备 `:8090` 端口）：`http://<设备IP>:8090/`，支持风格预览图、点击切换、立即显示；配置修改后自动热重载（无需重启进程）
 - **机器端设置界面**：时钟界面不再内置“设置”入口（避免与 HOME 键原功能冲突），改为通过 launcher 菜单插件调用 `POST /api/settings/open` 打开「时钟设置」界面：可调时钟风格、无操作进入时钟、时钟显示时长、语音结束回时钟、待机时钟开关、低电量省电，支持「保存并返回 / 取消」；界面支持触摸点击，也支持按键操作（HOME 切换选中项、音量 +/- 调整、BACK 取消）；保存即时写入 `xclock.conf` 并重绘生效。界面文字用设备自带 `gb2312.ttf` + `stb_truetype.h` 缓存字形渲染；60 秒无操作或 launcher 看门狗余量不足自动保存返回时钟
@@ -84,7 +85,7 @@ adb shell "chmod 755 /var/upgrade/clock/xclock"
 # Web 风格中心页面与预览图
 adb shell "mkdir -p /var/upgrade/clock/web /var/upgrade/clock/previews"
 adb push web/index.html /var/upgrade/clock/web/index.html
-for s in forest aurora gradient neon pixel eink flip smart led; do
+for s in forest aurora gradient neon pixel eink flip smart led aquarium; do
   adb push web/previews/$s.png /var/upgrade/clock/previews/$s.png
 done
 
@@ -105,7 +106,7 @@ IDLE_SEC=30      # 无操作多少秒后进入时钟
 CLOCK_SEC=30     # 时钟显示多少秒后息屏（上限 45）
 VOICE_END_SEC=10 # 语音会话结束后多少秒自动回到时钟
 UTC_OFFSET=0     # 设备系统时间已是本地时间填 0；系统时间为真 UTC 需北京时间填 8
-STYLE=aurora     # 风格：forest / aurora / gradient / neon / pixel / eink / flip / smart / led
+STYLE=aurora     # 风格：forest / aurora / gradient / neon / pixel / eink / flip / smart / led / aquarium
 ```
 
 修改配置后会自动热重载（约 1 秒内检测文件变化），无需重启进程。
@@ -115,7 +116,7 @@ STYLE=aurora     # 风格：forest / aurora / gradient / neon / pixel / eink / f
 `xclock` 内置一个轻量 HTTP 服务（TCP `8090`，局域网访问），启动后自动运行：
 
 - 浏览器打开 `http://<设备IP>:8090/`（例如 `http://192.168.1.143:8090/`）
-- 页面展示 9 款风格缩略图与当前配置，点击任意风格立即切换并刷新设备上的时钟画面
+- 页面展示 10 款风格缩略图与当前配置，点击任意风格立即切换并刷新设备上的时钟画面
 - 页面提供“时间设置”表单：无操作进入时钟秒数、时钟显示时长、语音结束回时钟秒数、待机时钟开关与省电设置，保存后写入 `xclock.conf` 即时生效
 - API：`GET /api/styles`、`GET /api/status`（当前风格/电量/WiFi/显示状态等）、`POST /api/style`（`{"style":"flip"}`）、`POST /api/config`（修改时间/开关配置）、`POST /api/show`，均带 CORS 头
 - 需要长期控制/监控或接入 HAOS/飞牛 NAS 时，可部署 [`xclock-hub`](../../xclock-hub/README.md)
@@ -190,4 +191,4 @@ cd tools
 - 通过 `adb push` 覆盖更新二进制并 `md5sum` 校验一致，重启守护进程后 fd 列表干净
 - 修复“时钟不显示”：帧缓冲两页同时绘制（不再依赖 fb pan 判定），退出时两页整体恢复；即使背光被其它进程（如 sair 的会话息屏）关闭，空闲达到 `IDLE_SEC` 后也会接管点亮并进入时钟
 - 修复“息屏语音唤醒有声音但屏幕黑/画面卡住”：唤醒时恢复背光并写 `fb0/pan=0,0`；sair 4.1.7 在语音唤醒/播报时调用 `systime_exit_screensaver()` 退出原厂 launcher 屏保，实测帧缓冲恢复实时刷新；会话结束默认 10 秒后自动进入时钟，消除等待 `IDLE_SEC` 期间的黑屏低亮空档
-- 9 款风格（forest/aurora/gradient/neon/pixel/eink/flip/smart/led）各自独立排版，在实机逐一切换并抓取帧缓冲验证显示正常；`smart` 为顶部描边胶囊 + 青蓝紫水平渐变数字，`led` 为大号双排 LED 点阵 + 底部描边胶囊；Web `:8090` 风格中心与 Panel 代理接口测试通过（列表/切换/立即显示）；`gradient` 数字用逐像素绿→青渐变填充，`neon` 用粉→紫→青三段渐变 + 粉青辉光；`pixel` 为纯黑底 + 白色 6×10 方块点阵 `HH:MM:SS` 六位同尺寸（每个数字 6 列 × 10 行、2 格宽笔画），冒号为上下两个 2×2 方块，顶部为小号像素块 WiFi、点阵百分比与左正极 5 格像素电池（充电显示绿色闪电），底部暗色小号点阵日期 + 英文星期，顶部中间有 33×27px 简洁像素猫脸（4 种表情循环），最下方细线上有 4 帧腾跃跑姿像素小猫（10 秒一圈）；`eink` 为暖灰纸纹底 + 墨黑数字；`flip` 为翻页卡片 + 底部彩色日期胶囊
+- 10 款风格（forest/aurora/gradient/neon/pixel/eink/flip/smart/led/aquarium）各自独立排版，在实机逐一切换并抓取帧缓冲验证显示正常；`smart` 为顶部描边胶囊 + 青蓝紫水平渐变数字，`led` 为大号双排 LED 点阵 + 底部描边胶囊；Web `:8090` 风格中心与 Panel 代理接口测试通过（列表/切换/立即显示）；`gradient` 数字用逐像素绿→青渐变填充，`neon` 用粉→紫→青三段渐变 + 粉青辉光；`pixel` 为纯黑底 + 白色 6×10 方块点阵 `HH:MM:SS` 六位同尺寸（每个数字 6 列 × 10 行、2 格宽笔画），冒号为上下两个 2×2 方块，顶部为小号像素块 WiFi、点阵百分比与左正极 5 格像素电池（充电显示绿色闪电），底部暗色小号点阵日期 + 英文星期，顶部中间有 33×27px 简洁像素猫脸（4 种表情循环），最下方细线上有 4 帧腾跃跑姿像素小猫（10 秒一圈）；`eink` 为暖灰纸纹底 + 墨黑数字；`flip` 为翻页卡片 + 底部彩色日期胶囊

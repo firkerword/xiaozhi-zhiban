@@ -131,6 +131,7 @@ typedef enum {
     STYLE_FLIP,
     STYLE_SMART,
     STYLE_LED,
+    STYLE_AQUARIUM,
     STYLE_COUNT
 } style_id_t;
 
@@ -216,6 +217,14 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(150, 240, 200), RGB565(4, 10, 12),
         0, 0, 0, 0, 0, 0
     },
+    [STYLE_AQUARIUM] = {
+        "aquarium", "电子鱼缸", "动态鱼群 · 气泡水草 · 海蓝玻璃时钟",
+        0, 1, 2,
+        RGB565(238, 252, 255), RGB565(126, 236, 255), RGB565(204, 244, 255),
+        RGB565(238, 252, 255), RGB565(238, 252, 255), RGB565(238, 252, 255),
+        RGB565(150, 250, 220), RGB565(4, 20, 28),
+        RGB565(70, 220, 255), RGB565(36, 120, 255), 72, 46, 6, 3
+    },
 };
 
 typedef struct {
@@ -293,6 +302,7 @@ static int g_clock_front = -1; /* 时钟双缓冲当前可见页(0/1), -1=未使
 static int g_launcher_fb_page = 0;
 static uint64_t g_cat_phase_ms = 0;   /* 像素点阵底部小猫动画相位 0..9999ms */
 static uint64_t g_cat_last_ms = 0;
+static uint64_t g_aq_last_ms = 0;     /* 电子鱼缸动画帧计时 */
 
 static uint64_t g_prev_sair_poll_ms = 0;
 static int g_sair_idle = 0;
@@ -1407,6 +1417,56 @@ static void draw_line_px(int x0, int y0, int x1, int y1, int thick, uint16_t col
     }
 }
 
+static void fill_ellipse(int cx, int cy, int rx, int ry, uint16_t col)
+{
+    if (rx <= 0 || ry <= 0) return;
+    long rx2 = (long)rx * rx, ry2 = (long)ry * ry;
+    for (int dy = -ry; dy <= ry; dy++) {
+        for (int dx = -rx; dx <= rx; dx++) {
+            if ((long)dx * dx * ry2 + (long)dy * dy * rx2 <= rx2 * ry2)
+                put_ls_px(cx + dx, cy + dy, col);
+        }
+    }
+}
+
+static long tri_edge(int ax, int ay, int bx, int by, int px, int py)
+{
+    return (long)(bx - ax) * (py - ay) - (long)(by - ay) * (px - ax);
+}
+
+static void fill_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t col)
+{
+    int minx = x0 < x1 ? (x0 < x2 ? x0 : x2) : (x1 < x2 ? x1 : x2);
+    int maxx = x0 > x1 ? (x0 > x2 ? x0 : x2) : (x1 > x2 ? x1 : x2);
+    int miny = y0 < y1 ? (y0 < y2 ? y0 : y2) : (y1 < y2 ? y1 : y2);
+    int maxy = y0 > y1 ? (y0 > y2 ? y0 : y2) : (y1 > y2 ? y1 : y2);
+    long area = tri_edge(x0, y0, x1, y1, x2, y2);
+    if (area == 0) return;
+    for (int py = miny; py <= maxy; py++) {
+        for (int px = minx; px <= maxx; px++) {
+            long s1 = tri_edge(x0, y0, x1, y1, px, py);
+            long s2 = tri_edge(x1, y1, x2, y2, px, py);
+            long s3 = tri_edge(x2, y2, x0, y0, px, py);
+            if (area > 0 ? (s1 >= 0 && s2 >= 0 && s3 >= 0)
+                         : (s1 <= 0 && s2 <= 0 && s3 <= 0))
+                put_ls_px(px, py, col);
+        }
+    }
+}
+
+static void draw_circle_ring(int cx, int cy, int r, uint16_t col, int alpha)
+{
+    if (r <= 0) { blend_ls_px(cx, cy, col, alpha); return; }
+    int inner = (r - 1) * (r - 1);
+    int outer = r * r;
+    for (int dy = -r; dy <= r; dy++) {
+        for (int dx = -r; dx <= r; dx++) {
+            int d2 = dx * dx + dy * dy;
+            if (d2 >= inner && d2 <= outer) blend_ls_px(cx + dx, cy + dy, col, alpha);
+        }
+    }
+}
+
 static void draw_dash_cloud(int cx, int cy, int r, uint16_t col)
 {
     fill_circle(cx - r * 45 / 100, cy - r * 20 / 100, r * 40 / 100, col);
@@ -1674,6 +1734,199 @@ static void draw_bg_flip(void)
     }
 }
 
+/* ---------------- 电子鱼缸待机时钟 ---------------- */
+static uint64_t aq_phase_ms(void)
+{
+    uint64_t t = mono_ms();
+    return (t >= g_clock_start_ms) ? (t - g_clock_start_ms) : 0;
+}
+
+typedef struct {
+    int y, speed, dir, rx, ry, offset, kind;
+    uint16_t body, fin, stripe;
+} aq_fish_t;
+
+static const aq_fish_t g_aq_fish[] = {
+    /* y, speed(px/s), dir, rx, ry, offset, kind, body, fin, stripe */
+    { 128, 30, -1, 21, 11, 110, 2, RGB565(40, 112, 235), RGB565(255, 214, 64), RGB565(12, 34, 102) },
+    { 330, 36,  1, 23, 12, 430, 1, RGB565(255, 118, 44), RGB565(255, 176, 96), RGB565(250, 248, 242) },
+    { 352, 44,  1, 19, 10,  70, 0, RGB565(255, 208, 54), RGB565(255, 236, 144), 0 },
+    {  98, 24,  1, 16,  9, 620, 0, RGB565(255, 128, 176), RGB565(255, 198, 220), 0 },
+    { 356, 32, -1, 15,  8, 510, 1, RGB565(255, 146, 88), RGB565(255, 206, 160), RGB565(255, 250, 242) },
+    { 180, 56, -1,  9,  5, 250, 0, RGB565(142, 236, 255), RGB565(92, 200, 255), 0 },
+    { 198, 56, -1,  8,  5, 330, 0, RGB565(176, 246, 255), RGB565(92, 200, 255), 0 },
+    { 164, 56, -1,  8,  4, 400, 0, RGB565(122, 224, 250), RGB565(92, 200, 255), 0 },
+};
+
+static void draw_aq_fish(const aq_fish_t *f, uint64_t phase)
+{
+    int span = LS_W + 240;
+    long travel = (long)((phase * (uint64_t)f->speed) / 1000u);
+    int pos = (int)((travel + f->offset) % span);
+    if (pos < 0) pos += span;
+    int x = (f->dir > 0) ? (pos - 120) : (LS_W + 120 - pos);
+    int bob = isin_turn((int)((phase / 16u + (uint64_t)(f->offset * 3)) & 63u)) * 6 / 1000;
+    int cy = f->y + bob;
+    int wag = isin_turn((int)((phase / 5u + (uint64_t)(f->offset * 7)) & 63u));
+    int rx = f->rx, ry = f->ry, dir = f->dir;
+    int tail_base = x - dir * rx * 3 / 4;
+    int tail_tip = x - dir * (rx + ry * 2);
+    fill_triangle(tail_base, cy, tail_tip, cy - ry + wag * ry / 1400,
+                  tail_tip, cy + ry + wag * ry / 1400, f->fin);
+    fill_triangle(x - dir * rx / 4, cy - ry * 2 / 3, x + dir * rx / 3, cy - ry * 2 / 3,
+                  x - dir * rx / 12, cy - ry * 3 / 2, f->fin);
+    fill_triangle(x + dir * rx / 6, cy + ry / 3, x + dir * rx / 2, cy + ry / 2,
+                  x - dir * rx / 8, cy + ry + 1, f->fin);
+    fill_ellipse(x, cy, rx, ry, f->body);
+    if (f->kind == 1) {
+        uint16_t sc = f->stripe ? f->stripe : RGB565(250, 248, 242);
+        fill_ellipse(x + dir * rx * 32 / 100, cy, rx / 5, ry * 9 / 10, sc);
+        fill_ellipse(x - dir * rx * 38 / 100, cy, rx / 6, ry * 8 / 10, sc);
+    } else if (f->kind == 2 && f->stripe) {
+        fill_triangle(x - dir * rx * 62 / 100, cy - ry * 58 / 100,
+                      x + dir * rx * 48 / 100, cy - ry * 30 / 100,
+                      x + dir * rx * 28 / 100, cy - ry * 4 / 100, f->stripe);
+        fill_ellipse(x - dir * rx / 5, cy + ry / 4, rx / 3, ry / 4, RGB565(16, 54, 160));
+    }
+    int ex = x + dir * rx * 62 / 100, ey = cy - ry * 20 / 100;
+    fill_circle(ex, ey, ry / 5 + 1, RGB565(250, 252, 250));
+    fill_circle(ex + dir, ey, ry / 9 + 1, RGB565(12, 16, 24));
+    blend_ls_px(x + dir * rx / 4, cy - ry / 3, RGB565(255, 255, 255), 70);
+}
+
+static void draw_aq_seaweed(int base_x, int base_y, int height, int phase_off,
+                            uint16_t col, uint16_t leaf_col, int thick, uint64_t phase)
+{
+    int tip_sway = isin_turn((int)(((phase / 48u) + (uint64_t)phase_off) & 63u)) * 24 / 1000;
+    for (int i = 0; i <= height; i += 3) {
+        int y = base_y - i;
+        int wig = isin_turn((int)(((phase / 40u) + (uint64_t)phase_off + (uint64_t)(i / 14)) & 63u)) * 4 / 1000;
+        int cx = base_x + tip_sway * i / height + wig;
+        fill_circle(cx, y, thick, col);
+        if (i > 34 && (i % 46) < 3) {
+            int side = ((i / 46 + phase_off) & 1) ? 1 : -1;
+            fill_ellipse(cx + side * 12, y, 13, 5, leaf_col);
+        }
+    }
+}
+
+static void draw_aq_coral(int x, int y, uint64_t phase)
+{
+    uint16_t c1 = RGB565(255, 102, 138);
+    uint16_t c2 = RGB565(255, 166, 122);
+    uint16_t c3 = RGB565(190, 132, 255);
+    int sw = isin_turn((int)(((phase / 75u) + 11u) & 63u)) * 4 / 1000;
+    fill_ellipse(x, y + 4, 28, 12, RGB565(46, 66, 96));
+    draw_line_px(x, y, x - 8 + sw, y - 54, 7, c1);
+    draw_line_px(x - 2, y - 26, x - 34 + sw, y - 62, 6, c1);
+    draw_line_px(x - 2, y - 26, x + 26 + sw, y - 56, 6, c1);
+    draw_line_px(x - 30 + sw, y - 60, x - 42 + sw, y - 86, 5, c2);
+    draw_line_px(x - 30 + sw, y - 60, x - 16 + sw, y - 92, 5, c2);
+    draw_line_px(x + 24 + sw, y - 54, x + 34 + sw, y - 82, 5, c1);
+    draw_line_px(x + 24 + sw, y - 54, x + 10 + sw, y - 72, 5, c2);
+    fill_circle(x - 42 + sw, y - 88, 4, c3);
+    fill_circle(x - 16 + sw, y - 94, 4, c3);
+    fill_circle(x + 34 + sw, y - 84, 4, c3);
+}
+
+static void draw_bg_aquarium(void)
+{
+    uint64_t phase = aq_phase_ms();
+    fill_vertical(RGB565(15, 106, 170), RGB565(4, 26, 62));
+
+    /* 顶部水面波光 */
+    for (int x = 0; x < LS_W; x++) {
+        int y = 12 + isin_turn((int)(((phase / 85u) + (uint64_t)(x * 5 / 3)) & 63u)) * 5 / 1000
+                   + isin_turn((int)(((phase / 120u) + (uint64_t)(x / 3)) & 63u)) * 2 / 1000;
+        blend_ls_px(x, y, RGB565(176, 246, 255), 105);
+        blend_ls_px(x, y + 1, RGB565(120, 220, 250), 48);
+    }
+
+    /* 斜射阳光光柱 */
+    for (int r = 0; r < 3; r++) {
+        int x0 = 150 + r * 220 + isin_turn((int)(((phase / 110u) + (uint64_t)(r * 13)) & 63u)) * 26 / 1000;
+        int base_a = 15 + isin_turn((int)(((phase / 150u) + (uint64_t)(r * 21)) & 63u)) * 7 / 1000;
+        if (base_a < 7) base_a = 7;
+        for (int y = 0; y < 360; y++) {
+            int cx = x0 + y * 42 / 160;
+            int half = 14 + y * 18 / 360;
+            for (int dx = -half; dx <= half; dx++) {
+                int adx = dx < 0 ? -dx : dx;
+                blend_ls_px(cx + dx, y, RGB565(150, 235, 255), base_a * (half - adx) / half);
+            }
+        }
+    }
+
+    /* 沙地与沙粒 */
+    for (int x = 0; x < LS_W; x++) {
+        int und = isin_turn((int)(((uint64_t)(x * 11 / 100) + 7u) & 63u)) * 9 / 1000
+                + isin_turn((int)(((uint64_t)(x * 29 / 100) + 23u) & 63u)) * 4 / 1000;
+        int top = 400 + und;
+        for (int y = top; y < LS_H; y++) {
+            int tt = (y - top) * 255 / (LS_H - top);
+            put_ls_px(x, y, rgb_mix565(RGB565(232, 208, 152), RGB565(148, 116, 82), tt));
+        }
+    }
+    uint32_t seed = 0x51a9f3c7u;
+    for (int i = 0; i < 260; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        int x = (int)((seed >> 16) % LS_W);
+        seed = seed * 1664525u + 1013904223u;
+        int y = 406 + (int)((seed >> 16) % 68);
+        blend_ls_px(x, y, RGB565(255, 240, 200), 45 + (int)((seed >> 8) % 60));
+    }
+
+    /* 礁石 */
+    fill_ellipse(118, 446, 58, 26, RGB565(28, 54, 86));
+    fill_ellipse(86, 438, 34, 18, RGB565(42, 74, 108));
+    fill_ellipse(670, 450, 68, 26, RGB565(26, 48, 80));
+    fill_ellipse(716, 440, 36, 18, RGB565(44, 76, 108));
+    fill_ellipse(410, 462, 48, 18, RGB565(34, 58, 86));
+
+    /* 水草与珊瑚 */
+    uint16_t sw1 = RGB565(30, 168, 120), sw2 = RGB565(22, 132, 106);
+    uint16_t sw3 = RGB565(60, 196, 140), sw4 = RGB565(16, 110, 98);
+    draw_aq_seaweed(64, 436, 176, 0, sw2, sw4, 4, phase);
+    draw_aq_seaweed(96, 440, 208, 13, sw1, sw3, 5, phase);
+    draw_aq_seaweed(132, 440, 154, 27, sw3, sw1, 4, phase);
+    draw_aq_seaweed(164, 444, 112, 9, sw4, sw2, 4, phase);
+    draw_aq_seaweed(742, 436, 164, 21, sw2, sw4, 4, phase);
+    draw_aq_seaweed(768, 442, 116, 5, sw4, sw2, 4, phase);
+    draw_aq_coral(694, 432, phase);
+
+    /* 鱼群 */
+    int nfish = (int)(sizeof(g_aq_fish) / sizeof(g_aq_fish[0]));
+    for (int i = 0; i < nfish; i++) draw_aq_fish(&g_aq_fish[i], phase);
+
+    /* 中央玻璃时钟面板：半透明深色底 + 青色描边 */
+    int gx = 72, gy = 62, gw = 656, gh = 304, gr = 34;
+    for (int py = gy; py < gy + gh; py++) {
+        for (int px = gx; px < gx + gw; px++) {
+            if (!in_round_rect(px, py, gx, gy, gw, gh, gr)) continue;
+            if (!in_round_rect(px, py, gx + 3, gy + 3, gw - 6, gh - 6, gr - 3)) {
+                blend_ls_px(px, py, RGB565(150, 236, 255), 120);
+            } else {
+                blend_ls_px(px, py, RGB565(4, 22, 48), 62);
+            }
+        }
+    }
+    for (int x = gx + gr; x < gx + gw - gr; x++) {
+        int yy = gy + 7 + isin_turn((int)(((uint64_t)(x - gx) * 2u + phase / 190u) & 63u)) / 600;
+        blend_ls_px(x, yy, RGB565(220, 252, 255), 36);
+    }
+
+    /* 前景气泡 */
+    for (int i = 0; i < 18; i++) {
+        int bx = 34 + ((i * 137 + i * i * 29) % 732);
+        int spd = 30 + (i * 13) % 30;
+        int y = 430 - (int)(((phase * (uint64_t)spd / 1000u) + (uint64_t)((i * 97) % 410)) % 410u);
+        int wob = isin_turn((int)(((phase / 70u) + (uint64_t)(i * 9)) & 63u)) * (3 + i % 4) / 1000;
+        int r = 2 + (i % 4) + ((i % 7) == 0 ? 2 : 0);
+        draw_circle_ring(bx + wob, y, r, RGB565(205, 250, 255), 150);
+        if (r >= 3) blend_ls_px(bx + wob - r / 2, y - r / 2, RGB565(255, 255, 255), 210);
+    }
+}
+
 static void draw_style_background(int style)
 {
     switch (style) {
@@ -1685,6 +1938,7 @@ static void draw_style_background(int style)
     case STYLE_FLIP:     draw_bg_flip(); break;
     case STYLE_SMART:    draw_bg_smart(); break;
     case STYLE_LED:      draw_bg_pixel(); break;
+    case STYLE_AQUARIUM: draw_bg_aquarium(); break;
     case STYLE_FOREST:
     default:             draw_bg_forest(); break;
     }
@@ -2724,6 +2978,11 @@ static void render_clock_page(void)
         time_align = 0; time_anchor = 400; time_cy = 236;
         date_align = 0; date_anchor = 400; date_cy = 419; date_gap = 2;
         break;
+    case STYLE_AQUARIUM:
+        /* 电子鱼缸：玻璃面板内大号冰蓝时间 + 下方日期 */
+        time_align = 0; time_anchor = 400; time_cy = 198;
+        date_align = 0; date_anchor = 400; date_cy = 330; date_gap = 2;
+        break;
     case STYLE_FOREST:
     default:
         time_align = 0; time_anchor = TIME_CX; time_cy = TIME_CENTER_Y;
@@ -2818,6 +3077,10 @@ static void render_clock_page(void)
                         draw_glyph_gradient_h_char(g, gx, gy,
                             RGB565(0, 228, 255), RGB565(48, 120, 255), RGB565(192, 78, 255),
                             xStart, xStart + totalW, 255);
+                    } else if (style == STYLE_AQUARIUM) {
+                        draw_glyph_gradient_char(g, gx, gy,
+                            RGB565(242, 253, 255), RGB565(104, 226, 255),
+                            lineTop + tyMin, lineTop + tyMax, 255);
                     } else {
                         uint16_t c = (hm[i] == ':') ? th->col_accent : th->col_time;
                         draw_glyph_char(g, gx, gy, c, 255);
@@ -2967,6 +3230,11 @@ static void render_clock_page(void)
     case STYLE_LED:      /* 顶部两角小图标（百分比在底部胶囊内） */
         draw_status_wifi(th, 64, 34, wifi);
         draw_status_battery(th, 728, 36, pct, charging);
+        break;
+    case STYLE_AQUARIUM: /* 顶部两角小图标 + 右上电量 */
+        draw_status_wifi(th, 54, 22, wifi);
+        draw_status_pct_right(th, 664, 40, pct);
+        draw_status_battery(th, 730, 24, pct, charging);
         break;
     case STYLE_AURORA: /* 顶部两角分置 */
         draw_status_wifi(th, 66, 40, wifi);
@@ -6495,10 +6763,15 @@ int main(int argc, char **argv)
             }
             {
                 int pixel_cat = ((int)g_cfg.style == STYLE_PIXEL);
+                int aquarium = ((int)g_cfg.style == STYLE_AQUARIUM);
                 uint64_t cat_phase = (now >= g_clock_start_ms) ? ((now - g_clock_start_ms) % 10000ull) : 0;
                 if (pixel_cat && (now - g_cat_last_ms >= 60 || cat_phase < g_cat_phase_ms)) {
                     g_cat_last_ms = now;
                     g_cat_phase_ms = cat_phase;
+                    render_clock_into_fb();
+                }
+                if (aquarium && now - g_aq_last_ms >= 100) {
+                    g_aq_last_ms = now;
                     render_clock_into_fb();
                 }
             }
@@ -6533,7 +6806,7 @@ int main(int argc, char **argv)
                 leave_clock(1, 1, "timeout");
                 continue;
             }
-            wait_for_events(((int)g_cfg.style == STYLE_PIXEL) ? 40 : 100);
+            wait_for_events(((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 80 : 100));
         } else if (g_state == ST_MESSAGE) {
             if (g_tap_pending) {
                 g_tap_pending = 0;

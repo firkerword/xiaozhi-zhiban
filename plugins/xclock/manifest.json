@@ -1,7 +1,7 @@
 {
   "id": "xclock",
   "name": "待机时钟",
-  "version": "2026.12.21.2",
+  "version": "2026.12.21.3",
   "type": "xclock",
   "description": "在线更新待机时钟：下载 xclock 内核、设置网页与各风格预览图，自动重启时钟进程，不覆盖 xclock.conf 配置。",
   "files": [
@@ -58,6 +58,11 @@
     {
       "path": "device/xclock/web/previews/smart.png",
       "remote": "clock/previews/smart.png",
+      "mode": 644
+    },
+    {
+      "path": "device/xclock/web/previews/aquarium.png",
+      "remote": "clock/previews/aquarium.png",
       "mode": 644
     },
     {
