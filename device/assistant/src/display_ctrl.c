@@ -97,7 +97,7 @@ static void sys_screensaver_reset(void)
         g_systime_reset_fn();
 }
 
-#define WAKE_SIG_N 256
+#define WAKE_SIG_N 1024
 
 typedef struct {
     pthread_t thread;
@@ -333,23 +333,27 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
 {
     uint64_t start = now_ms();
     int streak = 0;
+    int last_diff = 0, last_lum = 0;
     int fd = open(FB_DEV_PATH, O_RDONLY);
     void *m = MAP_FAILED;
     if (fd >= 0) {
         m = mmap(NULL, (size_t)FB_PAGE_BYTES * 2, PROT_READ, MAP_SHARED, fd, 0);
         close(fd);
     }
-    while (now_ms() - start < 800) {
-        write_sysfs(BL_POWER, "1");   /* 保持黑屏，防止 launcher 自行开背光 */
+    while (now_ms() - start < 600) {
+        write_sysfs(BL_POWER, "1");   /* ??????? launcher ????? */
         int page = fb_visible_page();
         if (page < 0) page = 0;
-        uint16_t cur[WAKE_SIG_N];
+        static uint16_t cur[WAKE_SIG_N];
         int lum = 0;
         if (m != MAP_FAILED && fb_sample_page_map(m, page, cur, &lum) == 0) {
-            int changed = (!have_ref) || (sig_diff_count(cur, ref, 10) >= 10);
-            int good = changed && lum > 8 && lum < 160;
+            int diff = have_ref ? sig_diff_count(cur, ref, 10) : WAKE_SIG_N;
+            int changed = (!have_ref) || (diff >= 16);
+            int good = changed && lum > 6;
+            last_diff = diff;
+            last_lum = lum;
             if (good) {
-                if (streak > 0 && sig_diff_count(cur, g_dc.wake_last, 10) <= 6) {
+                if (streak > 0 && sig_diff_count(cur, g_dc.wake_last, 10) <= 48) {
                     streak++;
                 } else {
                     streak = 1;
@@ -364,9 +368,11 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
     }
     if (m != MAP_FAILED) munmap(m, (size_t)FB_PAGE_BYTES * 2);
     write_sysfs(BL_POWER, "1");
-    return now_ms() - start;
+    uint64_t waited = now_ms() - start;
+    PLOG_I("DISP", "wake frame wait: %llums have_ref=%d diff=%d lum=%d streak=%d",
+           (unsigned long long)waited, have_ref, last_diff, last_lum, streak);
+    return waited;
 }
-
 /* External screen-off (e.g. xclock clock timeout): on wake launcher first shows a stale
  * restored frame or black while redrawing, so keep panel power off and wait for the
  * visible page to become a stable non-black frame matching the pre-wake screen (eyes).

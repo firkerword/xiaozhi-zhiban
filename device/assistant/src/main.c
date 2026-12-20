@@ -2704,12 +2704,13 @@ static void process_pending_wakeup(app_context_t *app)
 
     if (!suppress_broadcast) {
         broadcast_sair_awake(app->pending_wakeup_type);
-        display_ctrl_wake_voice_finish("voice-wake");
     } else {
         PLOG_I("IPC", "wake retry: skip duplicate awake broadcast");
     }
 
     state_machine_transition(&app->sm, kStateConnecting);
+    if (!suppress_broadcast)
+        display_ctrl_wake_voice_finish("voice-wake");
 }
 
 /**
