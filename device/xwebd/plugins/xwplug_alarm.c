@@ -686,6 +686,22 @@ static void alarm_child(void)
                 line_no++;
             }
             for (int k = line_no + 1; k <= 5; k++) fprintf(uf, "line%d=\n", k);
+            int focus = -1, first_cd = -1;
+            for (int i = 0; i < n; i++) {
+                if (!items[i].enabled || strcmp(items[i].kind, "countdown") != 0) continue;
+                if (first_cd < 0) first_cd = i;
+                if (strstr(items[i].title, "番茄")) { focus = i; break; }
+            }
+            if (focus < 0) focus = first_cd;
+            long prem = 0;
+            char ptitle[80] = "";
+            if (focus >= 0) {
+                prem = items[focus].epoch - now;
+                if (prem < 0) prem = 0;
+                snprintf(ptitle, sizeof(ptitle), "%s", items[focus].title);
+            }
+            fprintf(uf, "pomo_rem=%ld\n", prem);
+            fprintf(uf, "pomo_title=%s\n", ptitle);
             fclose(uf);
         }
 
@@ -852,6 +868,49 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
         int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
         snprintf(resp, resp_size, "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d}", voice_en, chime_en);
+        return 200;
+    }
+
+    if (strcmp(req->path, "/pomo/start") == 0 && strcmp(req->method, "POST") == 0) {
+        alarm_item_t items[MAX_ITEMS];
+        long now = (long)time(NULL);
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        int idx = -1, max_id = 0;
+        for (int i = 0; i < n; i++) {
+            if (items[i].id > max_id) max_id = items[i].id;
+            if (strcmp(items[i].kind, "countdown") == 0 && strstr(items[i].title, "番茄")) { idx = i; break; }
+        }
+        if (idx < 0) {
+            if (n >= MAX_ITEMS) { lock_close(lk); snprintf(resp, resp_size, "{\"error\":\"too many items\"}"); return 400; }
+            idx = n++;
+            memset(&items[idx], 0, sizeof(items[idx]));
+            items[idx].id = max_id + 1;
+            snprintf(items[idx].kind, sizeof(items[idx].kind), "countdown");
+            snprintf(items[idx].title, sizeof(items[idx].title), "番茄钟");
+            items[idx].days = 0;
+            items[idx].created = now;
+        }
+        items[idx].epoch = now + 25 * 60;
+        items[idx].enabled = 1;
+        items[idx].last_fire = 0;
+        save_items(items, n);
+        lock_close(lk);
+        snprintf(resp, resp_size, "{\"ok\":true,\"id\":%d,\"seconds\":1500}", items[idx].id);
+        return 200;
+    }
+    if (strcmp(req->path, "/pomo/reset") == 0 && strcmp(req->method, "POST") == 0) {
+        alarm_item_t items[MAX_ITEMS];
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        int out_n = 0, removed = 0;
+        for (int i = 0; i < n; i++) {
+            if (strcmp(items[i].kind, "countdown") == 0 && items[i].enabled) { removed++; continue; }
+            items[out_n++] = items[i];
+        }
+        if (removed) save_items(items, out_n);
+        lock_close(lk);
+        snprintf(resp, resp_size, "{\"ok\":true,\"removed\":%d}", removed);
         return 200;
     }
 
