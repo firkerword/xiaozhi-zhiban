@@ -1917,6 +1917,10 @@ static void proc_sys_msg(void *msg_ptr)
         else
         {
             PLOG_I("IPC", "自定义唤醒 0x239: 触发唤醒");
+            /* 立即再次唤醒（如 sleep_now 后马上唤醒）：清除清理冷却与待处理停止，
+             * 与按键唤醒 0x39 / MSG_SAIR_AI_START 路径保持一致 */
+            g_app.last_cleaning_end_time_ms = 0;
+            g_app.pending_stop_request = 0;
             g_app.pending_wakeup = 1;
             g_app.pending_wakeup_type = 0;
             if (g_app.self_pipe[1] >= 0)
