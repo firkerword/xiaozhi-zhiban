@@ -97,7 +97,8 @@ static void sys_screensaver_reset(void)
         g_systime_reset_fn();
 }
 
-#define WAKE_SIG_N 1024
+#define WAKE_SAMPLE_STEP 64
+#define WAKE_SIG_N ((FB_W * FB_H) / WAKE_SAMPLE_STEP)
 
 typedef struct {
     pthread_t thread;
@@ -284,21 +285,22 @@ static int fb_avg_close(const int a[3], const int b[3], int tol)
     return abs(a[0] - b[0]) <= tol && abs(a[1] - b[1]) <= tol && abs(a[2] - b[2]) <= tol;
 }
 
-/* 采样可见帧缓冲的 256 个点，用于判断 launcher 是否已重绘对话眼睛画面 */
-static int fb_sample_page_map(const void *m, int page, uint16_t *sig, int *lum_out)
+/* 采样可见帧缓冲（约 6000 点），统计亮度/非黑点数，用于判断 launcher 是否已重绘对话眼睛画面 */
+static int fb_sample_page_map(const void *m, int page, uint16_t *sig, int *lum_out, int *nonblack_out)
 {
     if (!m || page < 0 || page > 1) return -1;
     const uint16_t *pg = (const uint16_t *)((const uint8_t *)m + (size_t)page * FB_PAGE_BYTES);
-    int total = FB_W * FB_H;
-    int step = total / WAKE_SIG_N;
-    if (step < 1) step = 1;
     long lum = 0;
+    int nonblack = 0;
     for (int i = 0; i < WAKE_SIG_N; i++) {
-        uint16_t v = pg[i * step];
+        uint16_t v = pg[i * WAKE_SAMPLE_STEP];
         if (sig) sig[i] = v;
-        lum += (((v >> 11) & 31) * 255 / 31 + ((v >> 5) & 63) * 255 / 63 + (v & 31) * 255 / 31) / 3;
+        int l = (((v >> 11) & 31) * 255 / 31 + ((v >> 5) & 63) * 255 / 63 + (v & 31) * 255 / 31) / 3;
+        lum += l;
+        if (l > 6) nonblack++;
     }
     if (lum_out) *lum_out = (int)(lum / WAKE_SIG_N);
+    if (nonblack_out) *nonblack_out = nonblack;
     return 0;
 }
 
@@ -311,7 +313,7 @@ static int fb_capture_visible_sig(uint16_t *sig, int *lum_out)
     if (m == MAP_FAILED) return -1;
     int page = fb_visible_page();
     if (page < 0) page = 0;
-    int r = fb_sample_page_map(m, page, sig, lum_out);
+    int r = fb_sample_page_map(m, page, sig, lum_out, NULL);
     munmap(m, (size_t)FB_PAGE_BYTES * 2);
     return r;
 }
@@ -333,7 +335,7 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
 {
     uint64_t start = now_ms();
     int streak = 0;
-    int last_diff = 0, last_lum = 0;
+    int last_diff = 0, last_lum = 0, last_nb = 0, last_page = 0;
     int fd = open(FB_DEV_PATH, O_RDONLY);
     void *m = MAP_FAILED;
     if (fd >= 0) {
@@ -341,19 +343,21 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
         close(fd);
     }
     while (now_ms() - start < 600) {
-        write_sysfs(BL_POWER, "1");   /* ??????? launcher ????? */
+        write_sysfs(BL_POWER, "1");   /* 保持黑屏，防止 launcher 自行开背光 */
         int page = fb_visible_page();
         if (page < 0) page = 0;
         static uint16_t cur[WAKE_SIG_N];
-        int lum = 0;
-        if (m != MAP_FAILED && fb_sample_page_map(m, page, cur, &lum) == 0) {
+        int lum = 0, nb = 0;
+        if (m != MAP_FAILED && fb_sample_page_map(m, page, cur, &lum, &nb) == 0) {
             int diff = have_ref ? sig_diff_count(cur, ref, 10) : WAKE_SIG_N;
-            int changed = (!have_ref) || (diff >= 16);
-            int good = changed && lum > 6;
+            int changed = (!have_ref) || (diff >= WAKE_SIG_N / 40);  /* >=2.5% 点变化 */
+            int good = changed && nb >= 3;   /* 眼睛画面可能是黑底，仅要求存在少量亮像素 */
             last_diff = diff;
             last_lum = lum;
+            last_nb = nb;
+            last_page = page;
             if (good) {
-                if (streak > 0 && sig_diff_count(cur, g_dc.wake_last, 10) <= 48) {
+                if (streak > 0 && sig_diff_count(cur, g_dc.wake_last, 10) <= WAKE_SIG_N / 50) {
                     streak++;
                 } else {
                     streak = 1;
@@ -369,8 +373,8 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
     if (m != MAP_FAILED) munmap(m, (size_t)FB_PAGE_BYTES * 2);
     write_sysfs(BL_POWER, "1");
     uint64_t waited = now_ms() - start;
-    PLOG_I("DISP", "wake frame wait: %llums have_ref=%d diff=%d lum=%d streak=%d",
-           (unsigned long long)waited, have_ref, last_diff, last_lum, streak);
+    PLOG_I("DISP", "wake frame wait: %llums have_ref=%d diff=%d lum=%d nb=%d page=%d streak=%d",
+           (unsigned long long)waited, have_ref, last_diff, last_lum, last_nb, last_page, streak);
     return waited;
 }
 /* External screen-off (e.g. xclock clock timeout): on wake launcher first shows a stale
