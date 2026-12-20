@@ -2299,9 +2299,9 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
                 static const char *wake_texts[] = {
                     "小智小智",
                     "小智，在吗",
-                    "小智，我叫你了",
-                    "小智，出来一下",
-                    "小智，陪我聊会儿",
+                    "小智，你好",
+                    "智伴智伴",
+                    "智伴，在吗",
                 };
                 static unsigned wake_seed = 1;
                 static int last_wake_idx = -1;
