@@ -457,6 +457,33 @@ static int is_cn_holiday_id(const char *id)
            strcmp(id, "zhongqiu") == 0 || strcmp(id, "chuxi") == 0;
 }
 
+static int annual_next_md(const alarm_item_t *it, long now, int *out_y, int *out_mo, int *out_d, int *out_days)
+{
+    if (!it || strcmp(it->kind, "annual") != 0) return -1;
+    time_t tt = (time_t)now;
+    struct tm tmv;
+    gmtime_r(&tt, &tmv);
+    int y = tmv.tm_year + 1900;
+    long today = days_from_civil(y, tmv.tm_mon + 1, tmv.tm_mday);
+    for (int add = 0; add <= 2; add++) {
+        int yy = y + add, mo = 0, d = 0;
+        if (strncmp(it->date, "CN:", 3) == 0) {
+            const char *res = cn_holiday_md(it->date + 3, yy);
+            if (!res[0] || parse_date_md(res, &mo, &d) != 0) continue;
+        } else {
+            if (parse_date_md(it->date, &mo, &d) != 0) return -1;
+        }
+        long target = days_from_civil(yy, mo, d);
+        if (target < today) continue;
+        if (out_y) *out_y = yy;
+        if (out_mo) *out_mo = mo;
+        if (out_d) *out_d = d;
+        if (out_days) *out_days = (int)(target - today);
+        return 0;
+    }
+    return -1;
+}
+
 static void default_title(alarm_item_t *it)
 {
     if (it->title[0]) return;
@@ -1067,21 +1094,29 @@ static void alarm_child(void)
                     if (it->timer_mode == 1) {
                         long el = it->timer_running ? (it->timer_accum + (ui_now - it->timer_start)) : it->timer_paused;
                         if (el < 0) el = 0;
-                        snprintf(desc, sizeof(desc), "正计时 %02ld:%02ld %s", el / 60, el % 60, it->title);
+                        if (el >= 3600) snprintf(desc, sizeof(desc), "正计时 %ld:%02ld:%02ld %s", el / 3600, (el % 3600) / 60, el % 60, it->title);
+                        else snprintf(desc, sizeof(desc), "正计时 %02ld:%02ld %s", el / 60, el % 60, it->title);
                     } else {
                         long rem = it->timer_running ? (it->epoch - ui_now) : it->timer_paused;
                         if (rem < 0) rem = 0;
-                        snprintf(desc, sizeof(desc), "倒计时 %02ld:%02ld %s", rem / 60, rem % 60, it->title);
+                        if (rem >= 3600) snprintf(desc, sizeof(desc), "倒计时 %ld:%02ld:%02ld %s", rem / 3600, (rem % 3600) / 60, rem % 60, it->title);
+                        else snprintf(desc, sizeof(desc), "倒计时 %02ld:%02ld %s", rem / 60, rem % 60, it->title);
                     }
                 } else if (strcmp(it->kind, "reminder") == 0) {
                     snprintf(desc, sizeof(desc), "%s %s %s", it->date, it->time, it->title);
                 } else {
-                    const char *showd = it->date;
-                    if (strncmp(it->date, "CN:", 3) == 0) {
-                        const char *resolved = cn_holiday_md(it->date + 3, tmv.tm_year + 1900);
-                        if (resolved[0]) showd = resolved;
+                    int ny = 0, nmo = 0, nd = 0, dl = -1;
+                    if (annual_next_md(it, ui_now, &ny, &nmo, &nd, &dl) == 0) {
+                        if (dl == 0) snprintf(desc, sizeof(desc), "%s 今天 %s", it->title, it->time);
+                        else snprintf(desc, sizeof(desc), "%s 还有%d天 %02d-%02d %s", it->title, dl, nmo, nd, it->time);
+                    } else {
+                        const char *showd = it->date;
+                        if (strncmp(it->date, "CN:", 3) == 0) {
+                            const char *resolved = cn_holiday_md(it->date + 3, tmv.tm_year + 1900);
+                            if (resolved[0]) showd = resolved;
+                        }
+                        snprintf(desc, sizeof(desc), "每年 %s %s %s", showd, it->time, it->title);
                     }
-                    snprintf(desc, sizeof(desc), "每年 %s %s %s", showd, it->time, it->title);
                 }
                 fprintf(uf, "line%d=%s\n", line_no + 1, desc);
                 fprintf(uf, "line_id%d=%d\n", line_no + 1, it->id);
@@ -1140,15 +1175,24 @@ int plug_init(void)
 /* ---- 请求处理 ---- */
 static void put_item_json(const alarm_item_t *it, char *out, int outsz)
 {
-    char t[160];
+    char t[160], next_date[16] = "";
+    int days_left = -1;
+    if (strcmp(it->kind, "annual") == 0) {
+        int ny = 0, nmo = 0, nd = 0, dl = -1;
+        if (annual_next_md(it, (long)time(NULL), &ny, &nmo, &nd, &dl) == 0) {
+            snprintf(next_date, sizeof(next_date), "%04d-%02d-%02d", ny, nmo, nd);
+            days_left = dl;
+        }
+    }
     json_esc(it->title, t, sizeof(t));
     snprintf(out, outsz,
              "{\"id\":%d,\"kind\":\"%s\",\"title\":\"%s\",\"time\":\"%s\",\"date\":\"%s\","
              "\"days\":%d,\"epoch\":%ld,\"enabled\":%d,\"last_fire\":%ld,"
-             "\"timer_mode\":%d,\"timer_running\":%d,\"timer_paused\":%ld,\"timer_accum\":%ld,\"timer_start\":%ld}",
+             "\"timer_mode\":%d,\"timer_running\":%d,\"timer_paused\":%ld,\"timer_accum\":%ld,\"timer_start\":%ld,"
+             "\"next_date\":\"%s\",\"days_left\":%d}",
              it->id, it->kind, t, it->time, it->date, it->days, it->epoch,
              it->enabled, it->last_fire, it->timer_mode, it->timer_running,
-             it->timer_paused, it->timer_accum, it->timer_start);
+             it->timer_paused, it->timer_accum, it->timer_start, next_date, days_left);
 }
 
 int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
@@ -1166,8 +1210,8 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         int pos = snprintf(resp, resp_size,
                            "{\"ok\":true,\"now\":%ld,\"config\":{\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d,\"tts_ready\":%d},\"items\":[",
                            (long)time(NULL), voice_en, chime_en, custom_en, custom_ok, tts_base[0] ? 1 : 0);
-        for (int i = 0; i < n && pos < resp_size - 200; i++) {
-            char one[384];
+        for (int i = 0; i < n && pos < resp_size - 520; i++) {
+            char one[512];
             put_item_json(&items[i], one, sizeof(one));
             if (i) APPEND_PRINTF(resp, pos, resp_size, ",");
             APPEND_PRINTF(resp, pos, resp_size, "%s", one);
@@ -1216,7 +1260,7 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         int rc = save_items(items, n);
         lock_close(lk);
         if (rc != 0) { snprintf(resp, resp_size, "{\"error\":\"save failed\"}"); return 500; }
-        char one[384];
+        char one[512];
         put_item_json(&items[idx], one, sizeof(one));
         snprintf(resp, resp_size, "{\"ok\":true,\"item\":%s}", one);
         return 200;
@@ -1293,7 +1337,7 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         }
         save_items(items, n);
         lock_close(lk);
-        char one[384];
+        char one[512];
         put_item_json(&items[idx], one, sizeof(one));
         snprintf(resp, resp_size, "{\"ok\":true,\"item\":%s}", one);
         return 200;
