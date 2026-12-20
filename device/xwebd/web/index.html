@@ -249,6 +249,9 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       </div>
     </div>
     <div class="actions">
+      <a class="btn sm" id="linkClock" href="#" target="_blank" rel="noopener">时钟风格中心 :8090</a>
+      <a class="btn sm" id="linkWx" href="#" target="_blank" rel="noopener">本地微聊 :8095</a>
+      <button class="btn sm" id="btnShow2" type="button">立即显示时钟</button>
       <label class="theme-toggle" title="切换亮色 / 暗色主题">
         <span id="themeLabel">暗色主题</span>
         <input class="switch" id="themeSwitch" type="checkbox" aria-label="亮色主题开关">
@@ -273,14 +276,6 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     <div class="card">
       <div class="card-head"><h2>电池详情</h2><span class="hint" id="battHint">电池守护插件</span></div>
       <ul class="diag" id="batteryInfo"><li><span>加载电池详情…</span></li></ul>
-    </div>
-    <div class="card">
-      <div class="card-head"><h2>快捷入口</h2><span class="hint">不依赖 Home Assistant，手机/电脑同一局域网可直接使用</span></div>
-      <div class="actions">
-        <a class="btn sm" id="linkClock" href="#" target="_blank" rel="noopener">时钟风格中心 :8090</a>
-        <a class="btn sm" id="linkWx" href="#" target="_blank" rel="noopener">本地微聊 :8095</a>
-        <button class="btn sm" id="btnShow2" type="button">立即显示时钟</button>
-      </div>
     </div>
     <div class="card">
       <div class="card-head"><h2>设备自检</h2><span class="hint" id="diagSum">--</span></div>
@@ -727,10 +722,11 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     finally{ state.busy = false; }
   }
   async function showClock(){
-    if(state.busy) return; state.busy = true; $('btnShow').disabled = true;
+    if(state.busy) return; state.busy = true;
+    var b = $('btnShow2') || $('btnShow'); if(b) b.disabled = true;
     try{ await getJson(CLOCK + '/api/show', jsonOpts('POST', {})); toast('已发送显示时钟指令'); }
     catch(e){ toast('显示失败：' + e.message); }
-    finally{ state.busy = false; $('btnShow').disabled = false; }
+    finally{ state.busy = false; if(b) b.disabled = false; }
   }
 
   /* ---------- 插件 ---------- */
