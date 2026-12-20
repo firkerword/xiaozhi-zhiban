@@ -2422,7 +2422,10 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
         {
             audio_player_stop(&app->player);
         }
-        broadcast_sair_end();
+        if (!g_wake_retry_pending && !g_wake_again_pending)
+            broadcast_sair_end();
+        else
+            PLOG_I("IPC", "wake retry pending: keep launcher eyes, skip MSG_SAIR_END");
         app->pending_cleaning_done = 1;
         break;
     }
@@ -2604,7 +2607,10 @@ static void process_pending_wakeup(app_context_t *app)
     {
         PLOG_I("WAKEUP", "Speaking 中检测到用户打断!");
         g_wake_interrupt_ms = get_time_ms();
-        display_ctrl_wake_display("voice-interrupt");
+        if (suppress_broadcast)
+            display_ctrl_wake_display("voice-interrupt");
+        else
+            display_ctrl_wake_voice_begin("voice-interrupt");
         app->ignore_tts_audio = 1;
         app->player.aborted = true;
         audio_player_stop(&app->player);
@@ -2629,8 +2635,10 @@ static void process_pending_wakeup(app_context_t *app)
             if (app->listening_mode == LISTENING_MODE_REALTIME)
                 protocol_handler_send_start_listening(&app->proto, "realtime");
         }
-        if (!suppress_broadcast)
+        if (!suppress_broadcast) {
             broadcast_sair_awake(app->pending_wakeup_type);
+            display_ctrl_wake_voice_finish("voice-interrupt");
+        }
         if (app->recorder_initialized && app->precache_enabled
             && app->listening_mode != LISTENING_MODE_REALTIME)
         {
@@ -3649,9 +3657,10 @@ int main(int argc, char *argv[])
                     app->last_cleaning_end_time_ms = 0;
                     app->pending_wakeup = 1;
                     app->pending_wakeup_type = 0;
-                    g_skip_awake_broadcast = 1;
+                    PLOG_I("WAKEUP", "wake retry: rebroadcast awake to restore eyes");
                     process_pending_wakeup(app);
-                    g_skip_awake_broadcast = 0;
+                } else {
+                    broadcast_sair_end();
                 }
             }
             if (g_wake_again_pending) {
@@ -3661,8 +3670,10 @@ int main(int argc, char *argv[])
                     app->last_cleaning_end_time_ms = 0;
                     app->pending_wakeup = 1;
                     app->pending_wakeup_type = 0;
-                    g_skip_awake_broadcast = 0;
+                    PLOG_I("WAKEUP", "wake again: rebroadcast awake to restore eyes");
                     process_pending_wakeup(app);
+                } else {
+                    broadcast_sair_end();
                 }
             }
         }
