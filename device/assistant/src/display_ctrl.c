@@ -610,6 +610,10 @@ int display_ctrl_wake_voice_begin(const char *reason)
     g_dc.manual_off = 0;
     if (!was_off) {
         key_bl_set(1);
+        /* 亮屏态可能停在 launcher 桌面/菜单/屏保，先通知 msg_server 退出再广播唤醒，
+         * 否则只发 0x235 时 launcher 可能不切对话眼睛（03:37 桌面态唤醒实测）。 */
+        PLOG_I("DISP", "语音唤醒等待画面 (%s): 亮屏态退出 launcher 桌面/屏保", why);
+        wake_launcher_screensaver(0);
         sys_screensaver_exit();
         sys_screensaver_forbid(1);
         return 0;
