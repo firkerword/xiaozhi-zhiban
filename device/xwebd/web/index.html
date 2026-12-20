@@ -470,14 +470,13 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
   function wakeFormHtml(prefix, w){
     var p = prefix || '';
     function id(s){ return p + s; }
-    var hintStyle = 'display:block;margin-top:4px;font-weight:400;font-size:11.5px';
     return '<div class="form-grid">' +
-      '<label class="field">主唤醒词（拼音）<input id="'+id('Main')+'" type="text" value="'+esc(w.main_word||'')+'" placeholder="zhi ban zhi ban" autocomplete="off"><span class="hint" style="'+hintStyle+'">小写拼音、空格分词；默认 zhi ban zhi ban（智伴智伴）</span></label>' +
-      '<label class="field">主阈值（0~1）<input id="'+id('MainTh')+'" type="text" inputmode="decimal" value="'+esc(w.main_thresh||'')+'" placeholder="0.28" autocomplete="off"><span class="hint" style="'+hintStyle+'">默认 0.28，越大约严格</span></label>' +
-      '<label class="field">自定义唤醒词（英文逗号分隔）<input id="'+id('Custom')+'" type="text" value="'+esc(w.custom_words||'')+'" placeholder="xiao zhi xiao zhi,ni hao xiao zhi" autocomplete="off"><span class="hint" style="'+hintStyle+'">可留空；例：xiao zhi xiao zhi（小智小智）</span></label>' +
-      '<label class="field">自定义阈值（英文逗号分隔）<input id="'+id('CustomTh')+'" type="text" value="'+esc(w.custom_thresh||'')+'" placeholder="0.34,0.36" autocomplete="off"><span class="hint" style="'+hintStyle+'">数量需与自定义唤醒词一一对应，每项 0~1</span></label>' +
+      '<label class="field">主唤醒词<input id="'+id('Main')+'" type="text" value="'+esc(w.main_word||'')+'" placeholder="zhi ban zhi ban" autocomplete="off"></label>' +
+      '<label class="field">主阈值<input id="'+id('MainTh')+'" type="text" inputmode="decimal" value="'+esc(w.main_thresh||'')+'" placeholder="0.28" autocomplete="off"></label>' +
+      '<label class="field">自定义唤醒词<input id="'+id('Custom')+'" type="text" value="'+esc(w.custom_words||'')+'" placeholder="xiao zhi xiao zhi,ni hao xiao zhi" autocomplete="off"></label>' +
+      '<label class="field">自定义阈值<input id="'+id('CustomTh')+'" type="text" value="'+esc(w.custom_thresh||'')+'" placeholder="0.34,0.36" autocomplete="off"></label>' +
       '</div>' +
-      '<div class="actions" style="margin-top:10px"><button class="btn sm primary" id="'+id('Save')+'" type="button">保存唤醒词</button><button class="btn sm" id="'+id('Reset')+'" type="button">恢复默认</button><span class="hint">保存后需重启设备生效</span></div>';
+      '<div class="actions" style="margin-top:10px"><button class="btn sm primary" id="'+id('Save')+'" type="button">保存</button><button class="btn sm" id="'+id('Reset')+'" type="button">恢复默认</button><span class="hint">保存后重启生效</span></div>';
   }
   function validateWakeForm(mw, mt, cw, ct){
     mw = (mw || '').trim(); mt = (mt || '').trim(); cw = (cw || '').trim(); ct = (ct || '').trim();
@@ -818,11 +817,10 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       var customExists = acfg.custom_chime_exists === 1;
       var ttsReady = acfg.tts_ready === 1;
       return '<div class="detail plugin-settings alarm-panel">' +
-        '<div class="set-row"><span>内容语音播报（接入 HA 后播报自定义名称；未接入用内置提示音，均不占设备存储）</span><input id="plgAlarmVoice" class="switch" type="checkbox"' + (voiceOn ? ' checked' : '') + '></div>' +
+        '<div class="set-row"><span>内容语音播报</span><input id="plgAlarmVoice" class="switch" type="checkbox"' + (voiceOn ? ' checked' : '') + '></div>' +
         '<div class="set-row"><span>响铃提示音</span><input id="plgAlarmChime" class="switch" type="checkbox"' + (chimeOn ? ' checked' : '') + '></div>' +
-        '<div class="hint" style="margin:-2px 0 6px">内容语音播报：' + (ttsReady ? 'HA 控制台已接入，到点播报名称内容' : '未接入 HA 控制台（使用内置类型提示音播报，屏幕仍显示名称）') + '</div>' +
-        '<div class="set-row"><span>使用自定义提示音（' + (customExists ? '已上传 alarm_custom' : '未上传 alarm_custom') + '，支持 WAV / MP3）</span><input id="plgAlarmCustom" class="switch" type="checkbox"' + (customOn ? ' checked' : '') + '></div>' +
-        '<div class="actions" style="margin-bottom:4px"><input id="plgAlarmCustomFile" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg"><button class="btn sm" id="plgAlarmCustomUpload" type="button">上传自定义提示音</button><span class="hint">WAV 16-bit PCM 或 MP3，建议 16kHz 单声道，≤512KB</span></div>' +
+        '<div class="set-row"><span>自定义提示音</span><input id="plgAlarmCustom" class="switch" type="checkbox"' + (customOn ? ' checked' : '') + '></div>' +
+        '<div class="actions" style="margin-bottom:4px"><input id="plgAlarmCustomFile" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg"><button class="btn sm" id="plgAlarmCustomUpload" type="button">上传提示音</button></div>' +
         '<div class="set-grid alarm-form">' +
           '<label class="field">类型<select id="plgAlarmKind"><option value="alarm">闹钟</option><option value="countdown">倒计时</option><option value="reminder">定时/日程提醒</option><option value="annual">节日提醒</option></select></label>' +
           '<label class="field">名称<input id="plgAlarmTitle" type="text" placeholder="例如 起床 / 喝水"></label>' +
@@ -831,11 +829,11 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           '<label class="field alarm-f" data-kinds="reminder">提醒日期<input id="plgAlarmDate" type="date"></label>' +
           '<label class="field alarm-f" data-kinds="alarm">重复<select id="plgAlarmDays"><option value="127">每天</option><option value="62">工作日</option><option value="65">周末</option><option value="0">仅一次</option></select></label>' +
           '<label class="field alarm-f" data-kinds="annual">选择节日<select id="plgAlarmHoliday"><option value="">自定义</option>' + ALARM_HOLIDAYS.map(function(h){ var lbl = esc(h[0]) + (h[1].indexOf('CN:') === 0 ? '（中国节日）' : '（' + h[1] + '）'); return '<option value="' + esc(h[0] + '|' + h[1]) + '">' + lbl + '</option>'; }).join('') + '</select></label>' +
-          '<label class="field alarm-f" data-kinds="annual" id="plgAlarmMDRow">自定义月-日（仅选自定义时填写）<input id="plgAlarmMD" type="text" placeholder="10-01"></label>' +
+          '<label class="field alarm-f" data-kinds="annual" id="plgAlarmMDRow">自定义月-日<input id="plgAlarmMD" type="text" placeholder="10-01"></label>' +
         '</div>' +
         '<div class="actions" style="margin-top:8px"><button class="btn sm primary" id="plgAlarmSave" type="button">添加定时</button>' +
           '<button class="btn sm" id="plgAlarmReset" type="button">清空编辑</button>' +
-          '<span class="hint" id="plgAlarmHint">语音说“设一个明天早上7点的闹钟”“倒计时10分钟”“提醒我下午3点喝水”即可添加</span></div>' +
+          '<span class="hint" id="plgAlarmHint"></span></div>' +
         '<div class="alarm-list">' + (rows || '<div class="hint" style="padding:4px 2px">暂无定时，添加一个闹钟或倒计时吧</div>') + '</div>' +
       '</div>';
     }
@@ -865,14 +863,14 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       var curName = curStyle === 'karen' ? '凯伦像素眼' : (curStyle === 'oled' ? 'OLED 灵动大眼' : '原厂动画');
       html += '<div class="plugin-card eyes-card">' +
         '<div class="eyes-head"><h3>'+esc(emeta[0])+' <span class="pid">eyes</span> '+pluginStatus(eyesPlugin)+'<button type="button" class="plugin-help" data-plugin-tip="'+esc(emeta[1])+'" aria-label="插件说明">?</button></h3>' +
-        '<span class="hint">当前风格：<b>'+esc(curName)+'</b>'+(eyes ? (' · 已挂载 '+esc(eyes.mounted != null ? eyes.mounted : '--')+' 个文件'+(eyes.merged?' · 目录合并生效':'')) : '')+'</span></div>' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span class="pill ok" style="font-size:13px;padding:4px 10px;font-weight:800">当前风格：'+esc(curName)+'</span>'+(eyes ? ('<span class="hint">已挂载 '+esc(eyes.mounted != null ? eyes.mounted : '--')+' 个文件'+(eyes.merged?' · 目录合并生效':'')+'</span>') : '')+'</div></div>' +
         (eyes ? '<details class="plugin-fold"><summary>表情风格切换</summary><div class="eyes-pack-row">'+packHtml+'</div></details>' : '<div class="hint">表情包状态读取失败，可刷新页面或重启设备后重试</div>') +
         '<div class="pactions"><button class="btn sm danger" data-plugin-remove="eyes" type="button">卸载</button></div></div>';
     }
     var restInstalled = installed.filter(function(p){ return p.name !== 'eyes'; });
     if(!installed.length) html += '<div class="hint">暂无已安装插件</div>';
     else if(restInstalled.length){
-      html += '<div class="plugin-grid">' + restInstalled.map(function(p){
+      html += '<div class="plugin-grid">' + restInstalled.map(function(p, pidx){
         var meta = PLUGIN_META[p.name] || [p.name, '设备插件'];
         var st = pluginStatus(p);
         var extra = '';
@@ -886,7 +884,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
             '<div class="set-row"><span>屏幕亮度</span><input id="plgBlSlider" type="range" min="1" max="100" step="1" value="'+blPct+'"><output id="plgBlOut">'+blPct+'%</output></div>' +
             '<div class="set-row"><span>持久生效</span><input id="plgBlPersist" class="switch" type="checkbox"'+(persistOn?' checked':'')+'></div>' +
             '<div class="set-row"><span>呼吸头灯</span><input id="plgLed" class="switch" type="checkbox"'+(ledOn?' checked':'')+'></div>' +
-            '<div class="set-row" title="最高级总开关：关闭后任何场景（唤醒/时钟/亮屏）都不会点亮按键背灯；开启后由息屏/唤醒自动控制"><span>按键背灯（总开关）</span><input id="plgKeyBl" class="switch" type="checkbox"'+(keyOn?' checked':'')+'></div>' +
+            '<div class="set-row" title="总开关：关闭后任何场景都不点亮；开启后随息屏/唤醒自动控制"><span>按键背灯</span><input id="plgKeyBl" class="switch" type="checkbox"'+(keyOn?' checked':'')+'></div>' +
             '</div></details>';
         }
         if(p.name === 'usb'){
@@ -933,8 +931,9 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         if(p.name === 'procs') extraBtns += '<button class="btn sm primary" data-open-tab="processes" type="button">进入</button>';
         var tipText = meta[1] || '设备插件';
         if(p.name === 'demo') tipText += '。安全检测只检查在线/ping/echo；完整自检会让 demo 插件崩溃一次验证自动恢复（仅重启 demo，不影响其他插件和设置）。';
-        if(p.name === 'wakecfg') tipText += '。唤醒词使用小写拼音（空格分词），修改后需重启设备生效；不确定时点「恢复默认」。';
-        var sortBar = state.pluginSort ? ('<div class="plugin-sort-bar"><button class="btn sm" data-plugin-move="up" data-plugin-name="'+esc(p.name)+'" type="button">↑ 上移</button><button class="btn sm" data-plugin-move="down" data-plugin-name="'+esc(p.name)+'" type="button">↓ 下移</button></div>') : '';
+        if(p.name === 'alarm') tipText = '闹钟/倒计时/定时提醒/节日提醒。内容语音播报：接入 HA 后到点播报自定义名称；未接入时用内置类型提示音，均不占设备存储。自定义提示音：上传 /var/upgrade/alarm_custom.mp3 或 alarm_custom.wav（WAV 16-bit PCM 或 MP3，建议 16kHz 单声道，≤512KB）后开启开关。语音可添加：设一个明天早上7点的闹钟/倒计时10分钟/提醒我下午3点喝水。';
+        if(p.name === 'wakecfg') tipText = '唤醒词设置：主唤醒词用小写拼音和空格（默认 zhi ban zhi ban / 阈值 0.28）；自定义唤醒词英文逗号分隔（如 xiao zhi xiao zhi,ni hao xiao zhi），阈值数量一一对应（如 0.34,0.36），每项 0~1；修改后需重启设备生效；填错可点恢复默认。';
+        var sortBar = state.pluginSort ? ('<div class="plugin-sort-bar"><button class="btn sm" data-plugin-move="up" data-plugin-name="'+esc(p.name)+'" type="button"'+(pidx===0?' disabled':'')+'>↑ 上移</button><button class="btn sm" data-plugin-move="down" data-plugin-name="'+esc(p.name)+'" type="button"'+(pidx===restInstalled.length-1?' disabled':'')+'>↓ 下移</button></div>') : '';
         return '<div class="plugin-card" data-plugin-card="'+esc(p.name)+'">' + sortBar + '<h3>'+esc(meta[0])+' <span class="pid">'+esc(p.name)+'</span> '+st+'<button type="button" class="plugin-help" data-plugin-tip="'+esc(tipText)+'" aria-label="插件说明">?</button></h3>' +
           '<div class="tags">'+(p.pid?'<span class="pill muted">PID '+esc(p.pid)+'</span>':'')+(p.mem_kb?'<span class="pill muted">'+esc(p.mem_kb)+' KB</span>':'')+(p.restarts?'<span class="pill warn">重启 '+esc(p.restarts)+' 次</span>':'')+'</div>' + extra +
           '<div class="pactions">'+extraBtns+'<button class="btn sm danger" data-plugin-remove="'+esc(p.name)+'" type="button">卸载</button></div></div>';
@@ -943,7 +942,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     instBox.innerHTML = html;
     bind('plgSortToggle', function(){ state.pluginSort = !state.pluginSort; loadPlugins(); });
     instBox.querySelectorAll('[data-plugin-move]').forEach(function(b){ b.addEventListener('click', function(){
-      var name = b.getAttribute('data-plugin-move'), dir = b.getAttribute('data-plugin-move');
+      var name = b.getAttribute('data-plugin-name');
       var names = restInstalled.map(function(x){ return x.name; });
       var i = names.indexOf(name);
       if(i < 0) return;
@@ -1001,7 +1000,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         var md = $('plgAlarmMD'); if(md) md.value = '';
         var hs = $('plgAlarmHoliday'); if(hs) hs.value = '';
         var sv = $('plgAlarmSave'); if(sv) sv.textContent = '添加定时';
-        var hint = $('plgAlarmHint'); if(hint) hint.textContent = '按类型填写对应设置项，其他无关项会自动隐藏';
+        var hint = $('plgAlarmHint'); if(hint) hint.textContent = '按类型填写后添加';
         syncAlarmFields();
       }
       kindSel.addEventListener('change', syncAlarmFields);
@@ -1821,10 +1820,8 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           '</div>' +
           '<div class="actions" style="margin-top:12px"><button class="btn sm primary" id="btnUlSave" type="button">保存时长限制</button></div>' +
         '</div>' +
-        '<div class="card"><div class="card-head"><h2>唤醒词设置</h2><span class="hint">'+(wakeOk?'修改后需重启设备生效':'未检测到 wakecfg 插件')+'</span></div>' +
-        (wakeOk ?
-          '<div class="hint" style="margin-bottom:10px;line-height:1.55">默认主唤醒词 zhi ban zhi ban（智伴智伴）/ 阈值 0.28；不确定时可点「恢复默认」。自定义唤醒词使用小写拼音，多个用英文逗号分隔，阈值数量需一一对应。</div>' +
-          wakeFormHtml('wake', wake)
+        '<div class="card"><div class="card-head"><h2>唤醒词设置 <button type="button" class="plugin-help" data-plugin-tip="主唤醒词用小写拼音和空格（默认 zhi ban zhi ban / 阈值 0.28）；自定义唤醒词英文逗号分隔（如 xiao zhi xiao zhi,ni hao xiao zhi），阈值数量一一对应（如 0.34,0.36），每项 0~1；修改后需重启设备生效，填错可点恢复默认。" aria-label="唤醒词说明">?</button></h2><span class="hint">'+(wakeOk?'保存后重启生效':'未检测到 wakecfg 插件')+'</span></div>' +
+        (wakeOk ? wakeFormHtml('wake', wake)
           : '<div class="banner warn">设备端未安装 wakecfg 插件，可在「插件」页安装。</div>') +
         '</div>';
       var vl = $('asstVol'), vo = $('asstVolOut'); if(vl && vo) vl.addEventListener('input', function(){ vo.textContent = vl.value + '%'; });
