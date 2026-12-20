@@ -280,7 +280,7 @@ static int g_in_last_logged = -1;
 static int g_fb_fd = -1;
 static uint16_t *g_fb = NULL;
 static uint16_t *g_page = NULL;
-static uint8_t g_fb_backup[FB_MAP_BYTES];
+static uint8_t *g_fb_backup = NULL;   /* 仅进入时钟/消息等界面时按需 mmap，退出后释放 */
 
 static clock_cfg_t g_cfg;
 static char g_cfg_path[256] = CFG_PATH_DEFAULT;
@@ -4030,17 +4030,53 @@ static int wait_launcher_stopped(int pid, int timeout_ms)
     return -1;
 }
 
+static int fb_backup_save(void)
+{
+    if (!g_fb) return -1;
+    if (!g_fb_backup) {
+        void *m = mmap(NULL, FB_MAP_BYTES, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (m == MAP_FAILED) {
+            g_fb_backup = NULL;
+            log_msg("fb backup mmap failed: %s", strerror(errno));
+            return -1;
+        }
+        g_fb_backup = (uint8_t *)m;
+    }
+    memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
+    return 0;
+}
+
+static void fb_backup_free(void)
+{
+    if (g_fb_backup) {
+        munmap(g_fb_backup, FB_MAP_BYTES);
+        g_fb_backup = NULL;
+    }
+}
+
+/* 恢复原始帧缓冲并立即释放备份（所有恢复点之后都直接返回桌面/息屏/退出） */
+static void fb_backup_restore_free(void)
+{
+    if (g_fb && g_fb_backup) memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+    fb_backup_free();
+}
+
 static int enter_clock(const char *reason)
 {
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     if (fb_open() != 0) return -1;
 
     /* 保存两页帧缓冲, 退出/息屏时整体恢复 */
-    memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
+    if (fb_backup_save() != 0) {
+        log_msg("clock: backup framebuffer failed, cancel clock");
+        return -1;
+    }
 
     int pid = find_pid_by_comm("launcher");
     if (pid <= 0) {
         log_msg("launcher process not found, cancel clock");
+        fb_backup_free();
         return -1;
     }
 
@@ -4056,6 +4092,7 @@ static int enter_clock(const char *reason)
     int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
     int64_t need = (int64_t)(eff_sec + WD_RESERVE_MS / 1000) * 1000;
     if (wd >= 0 && wd < need) {
+        fb_backup_free();
         return -2; /* 看门狗余量不足, 由调用方稍后重试 */
     }
 
@@ -4066,6 +4103,7 @@ static int enter_clock(const char *reason)
     if (dummy && !from_screen_off) {
         drain_inputs(&dummy);
         grab_inputs(0);
+        fb_backup_free();
         return -1;
     }
     if (from_screen_off) {
@@ -4086,6 +4124,7 @@ static int enter_clock(const char *reason)
     if (kill(pid, SIGSTOP) != 0) {
         log_msg("SIGSTOP launcher(%d) failed: %s", pid, strerror(errno));
         grab_inputs(0);
+        fb_backup_free();
         return -1;
     }
     if (wait_launcher_stopped(pid, 200) != 0) {
@@ -4124,9 +4163,7 @@ static int enter_clock(const char *reason)
 /* 恢复帧缓冲并恢复 launcher; keep_backlight_off=1 用于进入息屏 */
 static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *reason)
 {
-    if (g_fb) {
-        memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
-    }
+    fb_backup_restore_free();
     fb_write_pan_page(g_launcher_fb_page);
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
@@ -4158,7 +4195,7 @@ static void leave_alarm_screen(const char *reason)
         leave_clock(0, 0, reason);
         return;
     }
-    if (g_fb) memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+    fb_backup_restore_free();
     fb_write_pan_page(g_launcher_fb_page);
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
@@ -4220,7 +4257,7 @@ static void leave_clock_to_menu(const char *reason, int send_home)
         /* ???????????????/??????? launcher ???????? */
         msg_server_send_cmd(0x2c30);
         msg_server_send_cmd(0x2c2e);
-        if (g_fb) memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+        fb_backup_restore_free();
         fb_write_pan_page(g_launcher_fb_page);
         g_clock_front = -1;
         if (g_launcher_pid > 0) { kill(g_launcher_pid, SIGCONT); g_launcher_pid = 0; }
@@ -4265,8 +4302,10 @@ static void leave_clock_to_menu(const char *reason, int send_home)
         }
     }
     if (!changed) {
-        if (g_fb) memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+        fb_backup_restore_free();
         fb_write_pan_page(g_launcher_fb_page);
+    } else {
+        fb_backup_free();
     }
     g_clock_front = -1;
     g_last_activity_ms = mono_ms();
@@ -4318,8 +4357,7 @@ static void cleanup_on_exit(void)
 {
     sleep_mode_leave("exit");
     if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM) {
-        if (g_fb)
-            memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
+        fb_backup_restore_free();
         if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
         set_backlight_on();
@@ -5032,21 +5070,23 @@ static int enter_message(void)
 {
     if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
         if (fb_open() != 0) return -1;
-        memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
+        if (fb_backup_save() != 0) return -1;
         int pid = find_pid_by_comm("launcher");
-        if (pid <= 0) return -1;
+        if (pid <= 0) { fb_backup_free(); return -1; }
         int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
-        if (wd >= 0 && wd < 15000) return -2;
+        if (wd >= 0 && wd < 15000) { fb_backup_free(); return -2; }
         grab_inputs(1);
         int dummy = 0;
         drain_inputs(&dummy);
         if (dummy) {
             drain_inputs(&dummy);
             grab_inputs(0);
+            fb_backup_free();
             return -1;
         }
         if (kill(pid, SIGSTOP) != 0) {
             grab_inputs(0);
+            fb_backup_free();
             return -1;
         }
         wait_launcher_stopped(pid, 200);
@@ -5407,21 +5447,23 @@ static int enter_alarm(void)
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
         if (fb_open() != 0) return -1;
-        memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
+        if (fb_backup_save() != 0) return -1;
         int pid = find_pid_by_comm("launcher");
-        if (pid <= 0) return -1;
+        if (pid <= 0) { fb_backup_free(); return -1; }
         int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
-        if (wd >= 0 && wd < 15000) return -2;
+        if (wd >= 0 && wd < 15000) { fb_backup_free(); return -2; }
         grab_inputs(1);
         int dummy = 0;
         drain_inputs(&dummy);
         if (dummy) {
             drain_inputs(&dummy);
             grab_inputs(0);
+            fb_backup_free();
             return -1;
         }
         if (kill(pid, SIGSTOP) != 0) {
             grab_inputs(0);
+            fb_backup_free();
             return -1;
         }
         wait_launcher_stopped(pid, 200);
@@ -6398,21 +6440,23 @@ static int enter_chat(void)
 {
     if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
         if (fb_open() != 0) return -1;
-        memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
+        if (fb_backup_save() != 0) return -1;
         int pid = find_pid_by_comm("launcher");
-        if (pid <= 0) return -1;
+        if (pid <= 0) { fb_backup_free(); return -1; }
         int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
-        if (wd >= 0 && wd < 15000) return -2;
+        if (wd >= 0 && wd < 15000) { fb_backup_free(); return -2; }
         grab_inputs(1);
         int dummy = 0;
         drain_inputs(&dummy);
         if (dummy) {
             drain_inputs(&dummy);
             grab_inputs(0);
+            fb_backup_free();
             return -1;
         }
         if (kill(pid, SIGSTOP) != 0) {
             grab_inputs(0);
+            fb_backup_free();
             return -1;
         }
         wait_launcher_stopped(pid, 200);
