@@ -813,15 +813,13 @@ def main():
     bp = batt_dir / "prebuilt" / "batt_prompt"
     if bp.exists():
         upload_file(transport, bp, UPGRADE + "/batt_prompt", 755, args.dry_run)
-    for wav_name in ("battery_low.wav", "battery_full.wav"):
-        wp = batt_dir / wav_name
+    for mp3_name in ("battery_low.mp3", "battery_full.mp3"):
+        wp = batt_dir / mp3_name
         if wp.exists():
-            upload_file(transport, wp, UPGRADE + "/" + wav_name, 644, args.dry_run)
-    for wav_name in ("alarm.wav", "alarm_voice_alarm.wav", "alarm_voice_countdown.wav",
-                     "alarm_voice_reminder.wav", "alarm_voice_annual.wav"):
-        alarm_wav = ROOT / "device" / "alarm_reminder" / wav_name
-        if alarm_wav.exists():
-            upload_file(transport, alarm_wav, UPGRADE + "/" + wav_name, 644, args.dry_run)
+            upload_file(transport, wp, UPGRADE + "/" + mp3_name, 644, args.dry_run)
+    chime_mp3 = ROOT / "device" / "alarm_reminder" / "alarm_chime.mp3"
+    if chime_mp3.exists():
+        upload_file(transport, chime_mp3, UPGRADE + "/alarm_chime.mp3", 644, args.dry_run)
 
     # 3. wakecfg
     wk = ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg"

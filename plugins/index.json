@@ -61,14 +61,14 @@
     {
       "id": "battery",
       "name": "电池守护",
-      "version": "1.1.1",
+      "version": "1.1.2",
       "type": "xwplug",
       "description": "电池采样记录、电压/电流估算与低电关机守护；支持低电量语音提醒充电与充满电语音提醒（电池守护内置插件）",
       "manifest": "builtin/battery.json",
       "file": "builtin/xwplug-battery",
       "plugin_name": "battery",
-      "size": 60420,
-      "sha256": "3d341ed734b92d3956ce60cbb427df5efb15f51fe86de0e98555a6e4d3b3489a"
+      "size": 60704,
+      "sha256": "69e608d78e4c1dd7063cc65cb38603ab34e719db81e2c35882be1f408edf598d"
     },
     {
       "id": "demo",
@@ -121,14 +121,14 @@
     {
       "id": "alarm",
       "name": "闹钟提醒",
-      "version": "1.0.6",
+      "version": "1.0.7",
       "type": "xwplug",
       "description": "语音与网页设置闹钟、倒计时、定时提醒、日程提醒、节日提醒；到点响铃、可选语音播报并显示提醒/番茄闹钟界面",
       "manifest": "builtin/alarm.json",
       "file": "builtin/xwplug-alarm",
       "plugin_name": "alarm",
-      "size": 73352,
-      "sha256": "1fe2a12743ef1af6a9cc58362d710f2f69ac0a1897887d824829175672d67ac0"
+      "size": 77368,
+      "sha256": "55a23b204795cdc86e6a09fe2115a4f0bafc7088d60fa2093d62cefa6d3b49a9"
     }
   ]
 }

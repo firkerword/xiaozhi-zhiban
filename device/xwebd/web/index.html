@@ -734,11 +734,13 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       var chimeOn = acfg.chime_enable !== 0;
       var customOn = acfg.custom_chime_enable === 1;
       var customExists = acfg.custom_chime_exists === 1;
+      var ttsReady = acfg.tts_ready === 1;
       return '<div class="detail plugin-settings alarm-panel">' +
-        '<div class="set-row"><span>语音播报（闹钟/倒计时/提醒到点语音提示）</span><input id="plgAlarmVoice" class="switch" type="checkbox"' + (voiceOn ? ' checked' : '') + '></div>' +
+        '<div class="set-row"><span>内容语音播报（到点播报自定义名称；无名称不播报，由 HA 控制台提供）</span><input id="plgAlarmVoice" class="switch" type="checkbox"' + (voiceOn ? ' checked' : '') + '></div>' +
         '<div class="set-row"><span>响铃提示音</span><input id="plgAlarmChime" class="switch" type="checkbox"' + (chimeOn ? ' checked' : '') + '></div>' +
-        '<div class="set-row"><span>使用自定义提示音（' + (customExists ? '已上传 alarm_custom.wav' : '未上传 alarm_custom.wav') + '，16 位 PCM WAV）</span><input id="plgAlarmCustom" class="switch" type="checkbox"' + (customOn ? ' checked' : '') + '></div>' +
-        '<div class="actions" style="margin-bottom:4px"><input id="plgAlarmCustomFile" type="file" accept=".wav,audio/wav"><button class="btn sm" id="plgAlarmCustomUpload" type="button">上传自定义提示音</button><span class="hint">WAV 16-bit PCM，建议 16kHz 单声道，≤512KB</span></div>' +
+        '<div class="hint" style="margin:-2px 0 6px">内容语音播报：' + (ttsReady ? 'HA 控制台已接入，到点会播报名称内容' : '未接入 HA 控制台（到点仅响铃 + 屏幕显示内容）') + '</div>' +
+        '<div class="set-row"><span>使用自定义提示音（' + (customExists ? '已上传 alarm_custom' : '未上传 alarm_custom') + '，支持 WAV / MP3）</span><input id="plgAlarmCustom" class="switch" type="checkbox"' + (customOn ? ' checked' : '') + '></div>' +
+        '<div class="actions" style="margin-bottom:4px"><input id="plgAlarmCustomFile" type="file" accept=".wav,.mp3,audio/wav,audio/mpeg"><button class="btn sm" id="plgAlarmCustomUpload" type="button">上传自定义提示音</button><span class="hint">WAV 16-bit PCM 或 MP3，建议 16kHz 单声道，≤512KB</span></div>' +
         '<div class="set-grid alarm-form">' +
           '<label class="field">类型<select id="plgAlarmKind"><option value="alarm">闹钟</option><option value="countdown">倒计时</option><option value="reminder">定时/日程提醒</option><option value="annual">节日提醒</option></select></label>' +
           '<label class="field">名称<input id="plgAlarmTitle" type="text" placeholder="例如 起床 / 喝水"></label>' +
@@ -919,21 +921,24 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           }catch(e){ el.checked = !el.checked; toast('设置失败：' + e.message); }
         });
       }
-      bindAlarmCfg('plgAlarmVoice', 'voice_enable', '闹钟语音播报');
+      bindAlarmCfg('plgAlarmVoice', 'voice_enable', '内容语音播报');
       bindAlarmCfg('plgAlarmChime', 'chime_enable', '响铃提示音');
       bindAlarmCfg('plgAlarmCustom', 'custom_chime_enable', '自定义提示音');
       bind('plgAlarmCustomUpload', async function(){
         var inp = $('plgAlarmCustomFile');
-        if(!inp || !inp.files || !inp.files.length){ toast('请先选择 WAV 提示音文件'); return; }
+        if(!inp || !inp.files || !inp.files.length){ toast('请先选择 WAV 或 MP3 提示音文件'); return; }
         var file = inp.files[0];
-        if(!/\.wav$/i.test(file.name)){ toast('请选择 .wav 文件（16-bit PCM）'); return; }
+        var isMp3 = /\.mp3$/i.test(file.name);
+        var isWav = /\.wav$/i.test(file.name);
+        if(!isWav && !isMp3){ toast('请选择 .wav（16-bit PCM）或 .mp3 文件'); return; }
         if(file.size > 512 * 1024){ toast('文件过大，请控制在 512KB 以内'); return; }
+        var fname = isMp3 ? 'alarm_custom.mp3' : 'alarm_custom.wav';
         var btn = $('plgAlarmCustomUpload'); btnBusy(btn, true, '上传中…');
         try{
-          var resp = await fetch('/api/upload', {method:'POST', headers:{'Content-Type':'audio/wav','X-Filename':'alarm_custom.wav'}, body:file});
+          var resp = await fetch('/api/upload', {method:'POST', headers:{'Content-Type': isMp3 ? 'audio/mpeg' : 'audio/wav','X-Filename':fname}, body:file});
           var j = {}; var txt = await resp.text(); try{ j = txt ? JSON.parse(txt) : {}; }catch(e){ j = {error:txt}; }
           if(!resp.ok || j.error) throw new Error(j.error || ('HTTP ' + resp.status));
-          toast('自定义提示音已上传 alarm_custom.wav');
+          toast('自定义提示音已上传 ' + fname);
           loadPlugins();
         }catch(e){ btnBusy(btn, false, '上传自定义提示音'); toast('上传失败：' + e.message); }
       });

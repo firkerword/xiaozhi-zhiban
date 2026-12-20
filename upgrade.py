@@ -349,18 +349,28 @@ def main():
         extras = [
             (ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg", UPGRADE + "/wakecfg", 755),
             (ROOT / "device" / "battery_reminder" / "prebuilt" / "batt_prompt", UPGRADE + "/batt_prompt", 755),
-            (ROOT / "device" / "battery_reminder" / "battery_low.wav", UPGRADE + "/battery_low.wav", 644),
-            (ROOT / "device" / "battery_reminder" / "battery_full.wav", UPGRADE + "/battery_full.wav", 644),
+            (ROOT / "device" / "battery_reminder" / "battery_low.mp3", UPGRADE + "/battery_low.mp3", 644),
+            (ROOT / "device" / "battery_reminder" / "battery_full.mp3", UPGRADE + "/battery_full.mp3", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_chime.mp3", UPGRADE + "/alarm_chime.mp3", 644),
             (ROOT / "device" / "alarm_reminder" / "alarm.wav", UPGRADE + "/alarm.wav", 644),
-            (ROOT / "device" / "alarm_reminder" / "alarm_voice_alarm.wav", UPGRADE + "/alarm_voice_alarm.wav", 644),
-            (ROOT / "device" / "alarm_reminder" / "alarm_voice_countdown.wav", UPGRADE + "/alarm_voice_countdown.wav", 644),
-            (ROOT / "device" / "alarm_reminder" / "alarm_voice_reminder.wav", UPGRADE + "/alarm_voice_reminder.wav", 644),
-            (ROOT / "device" / "alarm_reminder" / "alarm_voice_annual.wav", UPGRADE + "/alarm_voice_annual.wav", 644),
             (ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3",
              UPGRADE + "/use_limit_exhausted.mp3", 644),
         ]
         for local_p, remote_p, mode in extras:
             upload_if_changed(local_p, remote_p, mode)
+
+        # 8a0) 清理废弃/残留文件并裁剪超大日志，释放 /var/upgrade 空间
+        if not args.dry_run:
+            tr.run(
+                "rm -f /var/upgrade/alarm_voice_alarm.wav /var/upgrade/alarm_voice_countdown.wav "
+                "/var/upgrade/alarm_voice_reminder.wav /var/upgrade/alarm_voice_annual.wav "
+                "/var/upgrade/xwebd_old /var/upgrade/xwebd.bak /var/upgrade/xwplug-usb "
+                "/var/upgrade/charge_log.csv.old 2>/dev/null; "
+                "if [ -f /var/upgrade/clock/clock.log ]; then "
+                "_sz=$(wc -c < /var/upgrade/clock/clock.log 2>/dev/null || echo 0); "
+                "if [ \"${_sz:-0}\" -gt 262144 ]; then "
+                "tail -c 65536 /var/upgrade/clock/clock.log > /var/upgrade/clock/clock.log.tmp 2>/dev/null && "
+                "mv /var/upgrade/clock/clock.log.tmp /var/upgrade/clock/clock.log; fi; fi; true")
 
         # ---------------- 8a) 启动脚本 / 菜单插件 / 事件日志 / DUI 辅助脚本 ----------------
         infra = [

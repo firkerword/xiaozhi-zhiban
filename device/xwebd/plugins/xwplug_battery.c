@@ -24,7 +24,8 @@
 
 #define BATT_SYS "/sys/class/power_supply/battery"
 #define CHARGE_LOG_PATH "/var/upgrade/charge_log.csv"
-#define CHARGE_LOG_MAX  (2 * 1024 * 1024)
+#define CHARGE_LOG_MAX  (64 * 1024)
+#define CHARGE_LOG_KEEP (32 * 1024)
 #define FAKE_LOW_FLAG   "/tmp/.fake_low_power"
 #define GUARD_VOLT_UV   3400000
 #define GUARD_LOW_CAP   15
@@ -73,8 +74,33 @@ static void charge_log_once(void)
     if (volt < 0 && cur < 0) return; /* 节点全缺失则不记 */
 
     struct stat st;
-    if (stat(CHARGE_LOG_PATH, &st) == 0 && st.st_size > CHARGE_LOG_MAX)
-        rename(CHARGE_LOG_PATH, CHARGE_LOG_PATH ".old");
+    if (stat(CHARGE_LOG_PATH, &st) == 0 && st.st_size > CHARGE_LOG_MAX) {
+        /* 仅保留尾部 32KB（按行对齐），不再累积 .old，防止长期占满设备空间 */
+        int in = open(CHARGE_LOG_PATH, O_RDONLY);
+        if (in >= 0) {
+            off_t skip = st.st_size > CHARGE_LOG_KEEP ? st.st_size - CHARGE_LOG_KEEP : 0;
+            if (lseek(in, skip, SEEK_SET) >= 0) {
+                char *buf = (char *)malloc(CHARGE_LOG_KEEP + 1);
+                if (buf) {
+                    int rn = (int)read(in, buf, CHARGE_LOG_KEEP);
+                    if (rn > 0) {
+                        int start = 0;
+                        while (start < rn && buf[start] != '\n') start++;
+                        if (start < rn) start++;
+                        int out = open(CHARGE_LOG_PATH ".tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                        if (out >= 0) {
+                            if (rn > start) (void)!write(out, buf + start, (size_t)(rn - start));
+                            close(out);
+                            rename(CHARGE_LOG_PATH ".tmp", CHARGE_LOG_PATH);
+                        }
+                    }
+                    free(buf);
+                }
+            }
+            close(in);
+        }
+        unlink(CHARGE_LOG_PATH ".old");
+    }
 
     int fd = open(CHARGE_LOG_PATH, O_WRONLY | O_APPEND | O_CREAT, 0644);
     if (fd < 0) return;

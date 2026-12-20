@@ -133,8 +133,12 @@ static int json_val_to_int64(const json_val_t *v, int64_t *out)
 #define LOG_PATH   "/var/upgrade/alarm.log"
 #define MAX_ITEMS  32
 #define CHIME_BIN  "/var/upgrade/batt_prompt"
+#define CHIME_MP3  "/var/upgrade/alarm_chime.mp3"
 #define CHIME_WAV  "/var/upgrade/alarm.wav"
+#define CUSTOM_CHIME_MP3 "/var/upgrade/alarm_custom.mp3"
 #define CUSTOM_CHIME_WAV "/var/upgrade/alarm_custom.wav"
+#define TTS_TMP    "/tmp/alarm_tts.mp3"
+#define CONF_PATH  "/var/upgrade/xwplug_alarm.conf"
 
 typedef struct {
     int id;
@@ -157,6 +161,48 @@ static void alarm_log(const char *msg)
     int n = snprintf(line, sizeof(line), "%ld %s\n", (long)time(NULL), msg);
     if (n > 0) write(fd, line, n);
     close(fd);
+}
+
+static int conf_get_str(const char *key, char *out, int osz)
+{
+    out[0] = '\0';
+    FILE *f = fopen(CONF_PATH, "r");
+    if (!f) return -1;
+    char line[256], pat[48];
+    snprintf(pat, sizeof(pat), "%s=", key);
+    int found = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, pat, strlen(pat)) == 0) {
+            size_t n = strlen(line);
+            while (n > 0 && (line[n-1] == '\n' || line[n-1] == '\r' || line[n-1] == ' ' || line[n-1] == '\t')) line[--n] = '\0';
+            snprintf(out, (size_t)osz, "%s", line + strlen(pat));
+            found = 0;
+            break;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static void conf_set_str(const char *key, const char *val)
+{
+    char tmp[160], pat[48], body[1024];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", CONF_PATH);
+    snprintf(pat, sizeof(pat), "%s=", key);
+    int blen = 0;
+    FILE *f = fopen(CONF_PATH, "r");
+    if (f) {
+        char line[256];
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, pat, strlen(pat)) == 0) continue;
+            int n = (int)strlen(line);
+            if (blen + n < (int)sizeof(body) - 1) { memcpy(body + blen, line, n); blen += n; }
+        }
+        fclose(f);
+    }
+    blen += snprintf(body + blen, sizeof(body) - blen, "%s=%s\n", key, val ? val : "");
+    FILE *o = fopen(tmp, "w");
+    if (o) { fwrite(body, 1, (size_t)blen, o); fclose(o); rename(tmp, CONF_PATH); }
 }
 
 static int lock_open(void)
@@ -576,65 +622,236 @@ static int local_post_9090(const char *path, const char *json_body)
     return 0;
 }
 
-static void play_audio_file(const char *path)
+static pid_t play_audio_async(const char *path, int is_mp3)
 {
-    if (!path || !path[0]) return;
-    if (access(CHIME_BIN, X_OK) != 0 || access(path, R_OK) != 0) return;
+    if (!path || !path[0]) return -1;
+    if (access(CHIME_BIN, X_OK) != 0 || access(path, R_OK) != 0) return -1;
     pid_t p = fork();
-    if (p != 0) return;
-    pid_t p2 = fork();
-    if (p2 == 0) {
-        int nullfd = open("/dev/null", O_RDWR);
-        if (nullfd >= 0) { dup2(nullfd, 1); dup2(nullfd, 2); close(nullfd); }
-        execl(CHIME_BIN, "batt_prompt", "file", path, (char *)NULL);
-        _exit(127);
-    }
-    _exit(0);
+    if (p != 0) return p;
+    int nullfd = open("/dev/null", O_RDWR);
+    if (nullfd >= 0) { dup2(nullfd, 1); dup2(nullfd, 2); close(nullfd); }
+    if (is_mp3) execl(CHIME_BIN, "batt_prompt", "mp3", path, "/tmp/alarm_ringing", (char *)NULL);
+    else execl(CHIME_BIN, "batt_prompt", "file", path, "/tmp/alarm_ringing", (char *)NULL);
+    _exit(127);
 }
 
 static void play_chime(void)
 {
-    if (xwplug_conf_get("alarm", "custom_chime_enable", 0) &&
-        access(CUSTOM_CHIME_WAV, R_OK) == 0) {
-        play_audio_file(CUSTOM_CHIME_WAV);
-    } else {
-        play_audio_file(CHIME_WAV);
+    if (xwplug_conf_get("alarm", "custom_chime_enable", 0)) {
+        if (access(CUSTOM_CHIME_MP3, R_OK) == 0) { play_audio_async(CUSTOM_CHIME_MP3, 1); return; }
+        if (access(CUSTOM_CHIME_WAV, R_OK) == 0) { play_audio_async(CUSTOM_CHIME_WAV, 0); return; }
     }
+    if (access(CHIME_MP3, R_OK) == 0) play_audio_async(CHIME_MP3, 1);
+    else play_audio_async(CHIME_WAV, 0);
 }
 
-static void play_voice_for_kind(const char *kind)
+/* 默认名称（无自定义内容）不播报语音，避免只念“闹钟时间到了” */
+static int is_generic_title(const char *t)
 {
-    const char *p = "/var/upgrade/alarm_voice_alarm.wav";
-    if (kind && strcmp(kind, "countdown") == 0) p = "/var/upgrade/alarm_voice_countdown.wav";
-    else if (kind && strcmp(kind, "reminder") == 0) p = "/var/upgrade/alarm_voice_reminder.wav";
-    else if (kind && strcmp(kind, "annual") == 0) p = "/var/upgrade/alarm_voice_annual.wav";
-    play_audio_file(p);
+    if (!t || !t[0]) return 1;
+    return strcmp(t, "闹钟") == 0 || strcmp(t, "倒计时") == 0 ||
+           strcmp(t, "定时提醒") == 0 || strcmp(t, "节日提醒") == 0 ||
+           strcmp(t, "提醒") == 0;
 }
 
-/* ---- 后台定时检查子进程 ---- */
+static void build_tts_text(const char *kind, const char *title, char *out, int osz)
+{
+    out[0] = '\0';
+    if (is_generic_title(title)) return;
+    if (kind && strcmp(kind, "annual") == 0)
+        snprintf(out, (size_t)osz, "小智提醒你，今天是%s。", title);
+    else if (kind && strcmp(kind, "alarm") == 0)
+        snprintf(out, (size_t)osz, "小智提醒你，%s的时间到了。", title);
+    else
+        snprintf(out, (size_t)osz, "小智提醒你，%s时间到了。", title);
+}
+
+static void url_encode(const char *src, char *dst, int osz)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    int o = 0;
+    for (const unsigned char *p = (const unsigned char *)src; *p && o < osz - 4; p++) {
+        unsigned char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            dst[o++] = (char)c;
+        } else {
+            dst[o++] = '%';
+            dst[o++] = hex[c >> 4];
+            dst[o++] = hex[c & 15];
+        }
+    }
+    dst[o] = '\0';
+}
+
+/* 从 HA 控制台 :8095/tts?text=... 拉取 MP3 到 tmpfs，失败返回 -1（短超时） */
+static int fetch_tts_to_file(const char *text, const char *out_path)
+{
+    char base[200];
+    if (conf_get_str("tts_base", base, sizeof(base)) != 0 || !base[0]) return -1;
+    while (strlen(base) > 7 && base[strlen(base) - 1] == '/') base[strlen(base) - 1] = '\0';
+    if (strncmp(base, "http://", 7) != 0) return -1;
+    const char *p = base + 7;
+    const char *slash = strchr(p, '/');
+    char hostport[128];
+    size_t hplen = slash ? (size_t)(slash - p) : strlen(p);
+    if (hplen == 0 || hplen >= sizeof(hostport)) return -1;
+    memcpy(hostport, p, hplen);
+    hostport[hplen] = '\0';
+    const char *urlpath = slash ? slash : "/tts";
+    char host[96];
+    int port = 80;
+    snprintf(host, sizeof(host), "%s", hostport);
+    char *colon = strchr(host, ':');
+    if (colon) { *colon = '\0'; port = atoi(colon + 1); if (port <= 0) port = 80; }
+    if (!host[0] || port <= 0) return -1;
+
+    char enc[640];
+    url_encode(text, enc, sizeof(enc));
+    char target[1024];
+    snprintf(target, sizeof(target), "%s%stext=%s", urlpath, strchr(urlpath, '?') ? "&" : "?", enc);
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr.s_addr = inet_addr(host);
+    if (sa.sin_addr.s_addr == 0xffffffffu) { close(fd); return -1; }
+
+    int fl = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int cr = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (cr != 0 && errno != EINPROGRESS) { close(fd); return -1; }
+    if (cr != 0) {
+        struct pollfd pfd;
+        pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
+        if (poll(&pfd, 1, 2200) <= 0) { close(fd); return -1; }
+        int soerr = 0;
+        socklen_t sl = sizeof(soerr);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) != 0 || soerr != 0) { close(fd); return -1; }
+    }
+    fcntl(fd, F_SETFL, fl);
+    struct timeval tv;
+    tv.tv_sec = 7; tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    char req[1400];
+    int rn = snprintf(req, sizeof(req),
+                      "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                      target, host);
+    if (rn <= 0 || rn >= (int)sizeof(req)) { close(fd); return -1; }
+    int sent = 0;
+    while (sent < rn) {
+        ssize_t w = write(fd, req + sent, (size_t)(rn - sent));
+        if (w <= 0) { close(fd); return -1; }
+        sent += (int)w;
+    }
+
+    char tmp[160];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
+    int ofd = -1, body = 0, status_ok = 0, complete = 0, body_bytes = 0;
+    char hdr[2048];
+    int hlen = 0;
+    unsigned char rbuf[1024];
+    while (1) {
+        ssize_t n = read(fd, rbuf, sizeof(rbuf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) { complete = 1; break; }
+        if (!body) {
+            int old_hlen = hlen;
+            if (hlen + (int)n >= (int)sizeof(hdr) - 1) break;
+            memcpy(hdr + hlen, rbuf, (size_t)n);
+            hlen += (int)n;
+            hdr[hlen] = '\0';
+            char *sep = strstr(hdr, "\r\n\r\n");
+            if (sep) {
+                body = 1;
+                if (strncmp(hdr, "HTTP/1.", 7) == 0 && strstr(hdr, " 200")) status_ok = 1;
+                if (!status_ok) break;
+                ofd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (ofd < 0) break;
+                int consumed_this = (int)(sep + 4 - hdr) - old_hlen;
+                int rem = (int)n - consumed_this;
+                if (rem > 0) {
+                    if (write(ofd, rbuf + consumed_this, (size_t)rem) != rem) break;
+                    body_bytes += rem;
+                }
+            }
+        } else {
+            if (write(ofd, rbuf, (size_t)n) != (ssize_t)n) break;
+            body_bytes += (int)n;
+            if (body_bytes > 262144) break;
+        }
+    }
+    close(fd);
+    if (ofd >= 0) close(ofd);
+    if (complete && status_ok && body_bytes > 200) {
+        if (rename(tmp, out_path) == 0) return 0;
+    }
+    unlink(tmp);
+    return -1;
+}
+
+static int play_voice_text(const char *text)
+{
+    static char cached[192] = "";
+    if (!text || !text[0]) return -1;
+    if (access(DISMISS_FLAG, F_OK) == 0) return -1;
+    if (strcmp(cached, text) != 0 || access(TTS_TMP, R_OK) != 0) {
+        if (fetch_tts_to_file(text, TTS_TMP) != 0) {
+            cached[0] = '\0';
+            alarm_log("tts fetch failed");
+            return -1;
+        }
+        snprintf(cached, sizeof(cached), "%s", text);
+    }
+    if (access(DISMISS_FLAG, F_OK) == 0) return -1;
+    if (play_audio_async(TTS_TMP, 1) < 0) return -1;
+    return 0;
+}
+
 static void alarm_child(void)
 {
     prctl(PR_SET_NAME, "xwplug-alarm-t");
     prctl(PR_SET_PDEATHSIG, SIGKILL);
     if (getppid() == 1) _exit(0);
 
-    long ring_until = 0;
-    long next_chime = 0;
-    char ring_title[96] = "", ring_text[128] = "";
+    int ringing = 0;
+    long next_chime = 0, next_voice = 0;
+    char ring_title[96] = "", ring_text[160] = "", ring_kind[16] = "";
     alarm_item_t items[MAX_ITEMS];
 
     while (1) {
         long now = (long)time(NULL);
+        while (waitpid(-1, NULL, WNOHANG) > 0) { }
         time_t tt = (time_t)now;
         struct tm tmv;
         gmtime_r(&tt, &tmv);
         char hm_now[8];
         snprintf(hm_now, sizeof(hm_now), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
 
+        if (ringing && access(DISMISS_FLAG, F_OK) == 0) {
+            unlink(DISMISS_FLAG);
+            unlink("/tmp/alarm_ringing");
+            ringing = 0;
+            local_post_9090("/api/alarm/hide", "{}");
+            ring_title[0] = '\0';
+            ring_text[0] = '\0';
+            ring_kind[0] = '\0';
+            next_chime = 0;
+            next_voice = 0;
+        }
+
         int lk = lock_open();
         int n = load_items(items, MAX_ITEMS);
         int changed = 0;
-        char fire_title[96] = "", fire_text[128] = "", fire_kind[16] = "";
+        char fire_title[96] = "", fire_text[160] = "", fire_kind[16] = "";
         for (int i = 0; i < n; i++) {
             alarm_item_t *it = &items[i];
             if (!it->enabled) continue;
@@ -676,6 +893,10 @@ static void alarm_child(void)
                 if (strcmp(it->kind, "alarm") == 0) {
                     if (it->time[0]) snprintf(fire_text, sizeof(fire_text), "%s · %s", kind_cn, it->time);
                     else snprintf(fire_text, sizeof(fire_text), "%s", kind_cn);
+                } else if (strcmp(it->kind, "reminder") == 0) {
+                    snprintf(fire_text, sizeof(fire_text), "%s · %s %s", kind_cn, it->date, it->time);
+                } else if (strcmp(it->kind, "annual") == 0) {
+                    snprintf(fire_text, sizeof(fire_text), "%s · %s", kind_cn, it->time);
                 } else {
                     snprintf(fire_text, sizeof(fire_text), "%s", kind_cn);
                 }
@@ -691,46 +912,65 @@ static void alarm_child(void)
             if (rfd >= 0) close(rfd);
             snprintf(ring_title, sizeof(ring_title), "%s", fire_title);
             snprintf(ring_text, sizeof(ring_text), "%s", fire_text);
-            ring_until = now + 60;
-            next_chime = now;
-            char esc_title[200], esc_text[260], showj[640];
+            snprintf(ring_kind, sizeof(ring_kind), "%s", fire_kind);
+            ringing = 1;
+            char esc_title[220], esc_text[360], showj[700];
             json_esc(ring_title, esc_title, sizeof(esc_title));
             json_esc(ring_text, esc_text, sizeof(esc_text));
-            snprintf(showj, sizeof(showj),
-                     "{\"title\":\"闹钟提醒\",\"text\":\"%s\",\"sub\":\"%s\"}", esc_title, esc_text);
+            snprintf(showj, sizeof(showj), "{\"title\":\"%s\",\"text\":\"%s\"}", esc_title, esc_text);
             local_post_9090("/api/alarm/show", showj);
             int voice_en = xwplug_conf_get("alarm", "voice_enable", 1);
             int chime_en = xwplug_conf_get("alarm", "chime_enable", 1);
-            if (voice_en) {
-                play_voice_for_kind(fire_kind);
-                next_chime = now + (chime_en ? 3 : 0);
-            } else if (chime_en) {
-                play_chime();
-                next_chime = now + 4;
+            char tts_text[160];
+            build_tts_text(ring_kind, ring_title, tts_text, sizeof(tts_text));
+            int spoke = 0;
+            if (voice_en && tts_text[0] && access(DISMISS_FLAG, F_OK) != 0) {
+                if (play_voice_text(tts_text) == 0) spoke = 1;
+            }
+            now = (long)time(NULL);
+            if (access(DISMISS_FLAG, F_OK) == 0) {
+                next_chime = 0;
+                next_voice = 0;
             } else {
-                next_chime = now + 4;
+                if (chime_en && !spoke) {
+                    play_chime();
+                    next_chime = now + 4;
+                } else {
+                    next_chime = now + 6;
+                }
+                next_voice = now + 18;
             }
         }
 
-        if (ring_until > 0) {
-            if (access(DISMISS_FLAG, F_OK) == 0 || now > ring_until) {
-                unlink(DISMISS_FLAG);
-                unlink("/tmp/alarm_ringing");
-                ring_until = 0;
-                local_post_9090("/api/alarm/hide", "{}");
-                ring_title[0] = '\0';
-                ring_text[0] = '\0';
-            } else if (now >= next_chime) {
-                if (xwplug_conf_get("alarm", "chime_enable", 1))
-                    play_chime();
-                next_chime = now + 4;
+        if (ringing) {
+            long tnow = (long)time(NULL);
+            if (next_voice > 0 && tnow >= next_voice) {
+                int voice_en = xwplug_conf_get("alarm", "voice_enable", 1);
+                char tts_text[160];
+                build_tts_text(ring_kind, ring_title, tts_text, sizeof(tts_text));
+                if (voice_en && tts_text[0]) {
+                    if (play_voice_text(tts_text) == 0) {
+                        long t2 = (long)time(NULL);
+                        next_voice = t2 + 18;
+                        next_chime = t2 + 6;
+                    } else {
+                        next_voice = (long)time(NULL) + 12;
+                    }
+                } else {
+                    next_voice = tnow + 18;
+                }
+            }
+            if (next_chime > 0 && (long)time(NULL) >= next_chime) {
+                if (xwplug_conf_get("alarm", "chime_enable", 1)) play_chime();
+                next_chime = (long)time(NULL) + 4;
             }
         }
 
         /* 写 UI 摘要文件（/tmp tmpfs, 1s 刷新无闪存磨损） */
+        long ui_now = (long)time(NULL);
         FILE *uf = fopen(UI_PATH, "w");
         if (uf) {
-            fprintf(uf, "ring=%d\n", ring_until > 0 ? 1 : 0);
+            fprintf(uf, "ring=%d\n", ringing ? 1 : 0);
             fprintf(uf, "ring_title=%s\n", ring_title);
             fprintf(uf, "ring_text=%s\n", ring_text);
             int line_no = 0;
@@ -753,7 +993,7 @@ static void alarm_child(void)
                         snprintf(desc, sizeof(desc), "%s %s %s", d, it->time, it->title);
                     }
                 } else if (strcmp(it->kind, "countdown") == 0) {
-                    long rem = it->epoch - now;
+                    long rem = it->epoch - ui_now;
                     if (rem < 0) rem = 0;
                     snprintf(desc, sizeof(desc), "倒计时 %02ld:%02ld %s", rem / 60, rem % 60, it->title);
                 } else if (strcmp(it->kind, "reminder") == 0) {
@@ -780,7 +1020,7 @@ static void alarm_child(void)
             long prem = 0;
             char ptitle[80] = "";
             if (focus >= 0) {
-                prem = items[focus].epoch - now;
+                prem = items[focus].epoch - ui_now;
                 if (prem < 0) prem = 0;
                 snprintf(ptitle, sizeof(ptitle), "%s", items[focus].title);
             }
@@ -825,10 +1065,11 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
         int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
         int custom_en = xwplug_conf_get("alarm", "custom_chime_enable", 0) ? 1 : 0;
-        int custom_ok = (access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
+        int custom_ok = (access(CUSTOM_CHIME_MP3, R_OK) == 0 || access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
+        char tts_base[200]; conf_get_str("tts_base", tts_base, sizeof(tts_base));
         int pos = snprintf(resp, resp_size,
-                           "{\"ok\":true,\"now\":%ld,\"config\":{\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d},\"items\":[",
-                           (long)time(NULL), voice_en, chime_en, custom_en, custom_ok);
+                           "{\"ok\":true,\"now\":%ld,\"config\":{\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d,\"tts_ready\":%d},\"items\":[",
+                           (long)time(NULL), voice_en, chime_en, custom_en, custom_ok, tts_base[0] ? 1 : 0);
         for (int i = 0; i < n && pos < resp_size - 200; i++) {
             char one[384];
             put_item_json(&items[i], one, sizeof(one));
@@ -960,10 +1201,12 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
         int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
         int custom_en = xwplug_conf_get("alarm", "custom_chime_enable", 0) ? 1 : 0;
-        int custom_ok = (access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
+        int custom_ok = (access(CUSTOM_CHIME_MP3, R_OK) == 0 || access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
+        char tts_base[200]; conf_get_str("tts_base", tts_base, sizeof(tts_base));
+        char tts_esc[420]; json_esc(tts_base, tts_esc, sizeof(tts_esc));
         snprintf(resp, resp_size,
-                 "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d}",
-                 voice_en, chime_en, custom_en, custom_ok);
+                 "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d,\"tts_ready\":%d,\"tts_base\":\"%s\"}",
+                 voice_en, chime_en, custom_en, custom_ok, tts_base[0] ? 1 : 0, tts_esc);
         return 200;
     }
     if (strcmp(req->path, "/config") == 0 && strcmp(req->method, "POST") == 0) {
@@ -983,13 +1226,23 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
             if (json_val_to_int64(&v, &n) == 1)
                 xwplug_conf_set("alarm", "custom_chime_enable", n ? 1 : 0);
         }
+        if (json_object_get(req->body, (size_t)req->body_len, "tts_base", &v) == 1) {
+            char nb[200];
+            if (json_val_to_str(&v, nb, sizeof(nb)) == 1) {
+                size_t ln = strlen(nb);
+                while (ln > 7 && nb[ln - 1] == '/') nb[--ln] = '\0';
+                if (strncmp(nb, "http://", 7) == 0 && ln > 7) conf_set_str("tts_base", nb);
+            }
+        }
         int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
         int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
         int custom_en = xwplug_conf_get("alarm", "custom_chime_enable", 0) ? 1 : 0;
-        int custom_ok = (access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
+        int custom_ok = (access(CUSTOM_CHIME_MP3, R_OK) == 0 || access(CUSTOM_CHIME_WAV, R_OK) == 0) ? 1 : 0;
+        char tts_base[200]; conf_get_str("tts_base", tts_base, sizeof(tts_base));
+        char tts_esc[420]; json_esc(tts_base, tts_esc, sizeof(tts_esc));
         snprintf(resp, resp_size,
-                 "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d}",
-                 voice_en, chime_en, custom_en, custom_ok);
+                 "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d,\"custom_chime_enable\":%d,\"custom_chime_exists\":%d,\"tts_ready\":%d,\"tts_base\":\"%s\"}",
+                 voice_en, chime_en, custom_en, custom_ok, tts_base[0] ? 1 : 0, tts_esc);
         return 200;
     }
 

@@ -25,6 +25,8 @@
 
 #define LOW_WAV   "/var/upgrade/battery_low.wav"
 #define FULL_WAV  "/var/upgrade/battery_full.wav"
+#define LOW_MP3   "/var/upgrade/battery_low.mp3"
+#define FULL_MP3  "/var/upgrade/battery_full.mp3"
 #define AUDIO_TRACK_TYPE_MUSIC 1
 
 typedef struct {
@@ -81,7 +83,7 @@ typedef struct {
 static fake_app_info_t g_fake_app;
 void *g_this_app_info = &g_fake_app;
 
-static int play_wav(const char *path)
+static int play_wav(const char *path, const char *stopflag)
 {
     FILE *f = fopen(path, "rb");
     if (!f) { fprintf(stderr, "batt_prompt: open %s failed\n", path); return -1; }
@@ -167,6 +169,7 @@ static int play_wav(const char *path)
 
     int done = 0;
     while (done < frames_total) {
+        if (stopflag && stopflag[0] && access(stopflag, F_OK) != 0) break;
         int n = frames_total - done;
         if (n > chunk_frames) n = chunk_frames;
         const unsigned char *src = pcm + (size_t)done * 2 * channels;
@@ -203,6 +206,53 @@ static int play_wav(const char *path)
     return 0;
 }
 
+/* ??? libmusic_player_api ?? MP3?16kHz ??? 32kbps ????? */
+typedef void *(*mp_open_fn)(void);
+typedef int (*mp_handle_fn)(void *);
+typedef int (*mp_set_file_fn)(void *, const char *);
+typedef int (*mp_time_fn)(void *);
+
+static int play_mp3(const char *path, const char *stopflag)
+{
+    if (!path || access(path, R_OK) != 0) return -1;
+    if (preload_native_libs() != 0) return -1;
+    void *h = dlopen("libmusic_player_api.so", RTLD_NOW | RTLD_GLOBAL);
+    if (!h) { fprintf(stderr, "batt_prompt: dlopen music_player api failed: %s\n", dlerror()); return -1; }
+    mp_open_fn f_open = (mp_open_fn)dlsym(h, "mp_open");
+    mp_set_file_fn f_set = (mp_set_file_fn)dlsym(h, "mp_set_file");
+    mp_handle_fn f_play = (mp_handle_fn)dlsym(h, "mp_play");
+    mp_handle_fn f_stop = (mp_handle_fn)dlsym(h, "mp_stop");
+    mp_handle_fn f_close = (mp_handle_fn)dlsym(h, "mp_close");
+    mp_time_fn f_cur = (mp_time_fn)dlsym(h, "mp_get_cur_time");
+    if (!f_open || !f_set || !f_play || !f_stop || !f_close) {
+        fprintf(stderr, "batt_prompt: music_player api symbols missing\n");
+        dlclose(h);
+        return -1;
+    }
+    void *mp = f_open();
+    if (!mp) { fprintf(stderr, "batt_prompt: mp_open failed\n"); dlclose(h); return -1; }
+    char url[512];
+    snprintf(url, sizeof(url), "file://%s", path);
+    if (f_set(mp, url) < 0 || f_play(mp) < 0) {
+        fprintf(stderr, "batt_prompt: mp_set_file/mp_play failed: %s\n", path);
+        f_close(mp); dlclose(h); return -1;
+    }
+    int prev_cur = -1, stagnant = 0;
+    for (int i = 0; i < 160; i++) { /* ??? 40s */
+        usleep(250 * 1000);
+        if (stopflag && stopflag[0] && access(stopflag, F_OK) != 0) break;
+        if (!f_cur) continue;
+        int cur = f_cur(mp);
+        stagnant = (cur == prev_cur) ? stagnant + 1 : 0;
+        prev_cur = cur;
+        if (stagnant >= 6 && (cur > 0 || i >= 12)) break;
+    }
+    f_stop(mp);
+    f_close(mp);
+    dlclose(h);
+    return 0;
+}
+
 static int play_tts(int id)
 {
     if (preload_native_libs() != 0) return -1;
@@ -222,14 +272,17 @@ int main(int argc, char **argv)
     snprintf(g_fake_app.name, sizeof(g_fake_app.name), "batt_prompt");
     snprintf(g_fake_app.mq_name, sizeof(g_fake_app.mq_name), "/batt_prompt");
     if (argc < 2) return 2;
-    if (strcmp(argv[1], "file") == 0 && argc >= 3) return play_wav(argv[2]) == 0 ? 0 : 1;
+    if (strcmp(argv[1], "file") == 0 && argc >= 3) return play_wav(argv[2], argc >= 4 ? argv[3] : NULL) == 0 ? 0 : 1;
+    if (strcmp(argv[1], "mp3") == 0 && argc >= 3) return play_mp3(argv[2], argc >= 4 ? argv[3] : NULL) == 0 ? 0 : 1;
     if (strcmp(argv[1], "tts") == 0 && argc >= 3) return play_tts(atoi(argv[2])) == 0 ? 0 : 1;
     if (strcmp(argv[1], "low") == 0) {
-        if (access(LOW_WAV, R_OK) == 0 && play_wav(LOW_WAV) == 0) return 0;
+        if (access(LOW_MP3, R_OK) == 0 && play_mp3(LOW_MP3, NULL) == 0) return 0;
+        if (access(LOW_WAV, R_OK) == 0 && play_wav(LOW_WAV, NULL) == 0) return 0;
         return play_tts(10) == 0 ? 0 : 1;
     }
     if (strcmp(argv[1], "full") == 0) {
-        if (access(FULL_WAV, R_OK) == 0 && play_wav(FULL_WAV) == 0) return 0;
+        if (access(FULL_MP3, R_OK) == 0 && play_mp3(FULL_MP3, NULL) == 0) return 0;
+        if (access(FULL_WAV, R_OK) == 0 && play_wav(FULL_WAV, NULL) == 0) return 0;
         return 1;
     }
     return 2;

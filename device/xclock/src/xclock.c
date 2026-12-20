@@ -1490,7 +1490,18 @@ static void draw_stars(uint32_t seed, int count, uint16_t col)
 
 static void draw_bg_forest(void)
 {
-    memcpy(g_page, g_assets + ASSET_BG_OFF, PAGE_BYTES);
+    /* 背景以 1/2 分辨率内嵌（240x400 RGB565，节省 576KB 空间），显示时 2x 放大回 480x800 页 */
+    const uint16_t *src = (const uint16_t *)(g_assets + ASSET_BG_OFF);
+    uint16_t *dst = (uint16_t *)g_page;
+    for (int y = 0; y < FB_H; y++) {
+        const uint16_t *srow = src + (y >> 1) * ASSET_BG_W;
+        uint16_t *drow = dst + y * FB_W;
+        for (int x = 0; x < ASSET_BG_W; x++) {
+            uint16_t c = srow[x];
+            drow[x * 2] = c;
+            drow[x * 2 + 1] = c;
+        }
+    }
 }
 
 static void draw_ribbon(int baseY, int amp, int cycles, int phase0, int thick,
