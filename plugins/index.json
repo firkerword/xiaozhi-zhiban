@@ -115,8 +115,8 @@
       "manifest": "builtin/procs.json",
       "file": "builtin/xwplug-procs",
       "plugin_name": "procs",
-      "size": 55816,
-      "sha256": "f89fe5f472ad48260d22c06347fc4309e470821e1d959f6ea1201f0babd021cd"
+      "size": 56016,
+      "sha256": "1b48347e982a3f76a5103f116a33c45581093045a7419348d592409c0273d13f"
     },
     {
       "id": "alarm",

@@ -98,7 +98,7 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
     }
     closedir(d);
 
-    long mem_total = 0, mem_free = 0, mem_avail = 0;
+    long mem_total = 0, mem_free = 0, mem_avail = 0, mem_buffers = 0, mem_cached = 0;
     FILE *mf = fopen("/proc/meminfo", "r");
     if (mf) {
         char ml[160];
@@ -106,9 +106,12 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
             if (strncmp(ml, "MemTotal:", 9) == 0) mem_total = atol(ml + 9);
             else if (strncmp(ml, "MemFree:", 8) == 0) mem_free = atol(ml + 8);
             else if (strncmp(ml, "MemAvailable:", 13) == 0) mem_avail = atol(ml + 13);
+            else if (strncmp(ml, "Buffers:", 8) == 0) mem_buffers = atol(ml + 8);
+            else if (strncmp(ml, "Cached:", 7) == 0) mem_cached = atol(ml + 7);
         }
         fclose(mf);
     }
+    if (mem_avail <= 0) mem_avail = mem_free + mem_buffers + mem_cached;
     int pos = 0;
     APPEND_PRINTF(resp, pos, resp_size,
                   "{\"mem_total_kb\":%ld,\"mem_free_kb\":%ld,\"mem_available_kb\":%ld,\"processes\":[",
