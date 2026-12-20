@@ -4354,6 +4354,31 @@ static void wake_from_screen_off(const char *reason)
     log_msg("wake from SCREEN_OFF (%s) -> NORMAL", reason);
 }
 
+/* ????????? display_ctrl ????????????? xclock ???
+ * ?? msg_server 0x2c30/0x2c2e???? launcher ?????/??????? */
+static void wake_from_external_backlight(void)
+{
+    g_screen_off_since_ms = 0;
+    g_voice_end_ms = 0;
+    g_tap_pending = 0;
+    g_abs_tap_ready = 0;
+    g_abs_tap_armed = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    g_abs_have_xy = 0;
+    g_abs_have_x = 0;
+    g_abs_have_y = 0;
+    g_key_input = 0;
+    g_last_key_code = 0;
+    grab_inputs(0);
+    int dummy = 0;
+    drain_inputs(&dummy);
+    set_key_backlight(1);
+    g_state = ST_NORMAL;
+    g_last_activity_ms = mono_ms();
+    log_msg("wake from SCREEN_OFF (backlight-on) -> NORMAL (keep launcher UI)");
+}
+
 static void cleanup_on_exit(void)
 {
     sleep_mode_leave("exit");
@@ -7905,8 +7930,8 @@ int main(int argc, char **argv)
             if (!g_sleep_active && now - g_last_off_bl_check_ms >= 500) {
                 g_last_off_bl_check_ms = now;
                 if (read_file_int(BL_POWER, 1) == 0) {
-                    log_msg("screen-off: backlight turned on externally -> NORMAL");
-                    wake_from_screen_off("backlight-on");
+                    log_msg("screen-off: backlight turned on externally -> NORMAL (keep launcher UI)");
+                    wake_from_external_backlight();
                     load_config();
                     continue;
                 }
