@@ -531,7 +531,7 @@ static void *watchdog_thread(void *arg)
     prctl(PR_SET_NAME, "wx_wd");
     void *shm = MAP_FAILED;
     int fd = -1;
-    for (int tries = 0; tries < 60 && g_running; tries++) {
+    while (g_running) {
         if (fd < 0) {
             fd = shm_open("app_running_list", O_RDWR, 0);
             if (fd >= 0)
@@ -560,7 +560,7 @@ static void *watchdog_thread(void *arg)
                 __sync_synchronize();
             }
         }
-        sleep(10);
+        sleep(5);
     }
     if (shm != MAP_FAILED) munmap(shm, APP_RUNNING_LIST_SIZE);
     if (fd >= 0) close(fd);
