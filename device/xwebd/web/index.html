@@ -703,6 +703,18 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     function alarmKindName(k){ return k === 'countdown' ? '倒计时' : (k === 'reminder' ? '定时提醒' : (k === 'annual' ? '节日提醒' : '闹钟')); }
     function alarmDesc(it, now){
       if(it.kind === 'countdown'){
+        if(Number(it.timer_mode) === 1){
+          var el = Number(it.timer_running) === 1
+            ? Number(it.timer_accum || 0) + Math.max(0, now - Number(it.timer_start || now))
+            : Number(it.timer_paused || 0);
+          el = Math.max(0, Math.floor(el));
+          return (Number(it.timer_running) === 1 ? '正计时中 ' : '正计时已暂停 ') +
+            String(Math.floor(el/60)).padStart(2,'0') + ':' + String(el%60).padStart(2,'0');
+        }
+        if(it.enabled && Number(it.timer_running) === 0 && Number(it.timer_paused) > 0){
+          var prem = Math.max(0, Number(it.timer_paused));
+          return '已暂停 剩余 ' + String(Math.floor(prem/60)).padStart(2,'0') + ':' + String(prem%60).padStart(2,'0');
+        }
         var rem = Math.max(0, Number(it.epoch || 0) - now);
         return (it.enabled ? ('剩余 ' + String(Math.floor(rem/60)).padStart(2,'0') + ':' + String(rem%60).padStart(2,'0')) : '已结束');
       }

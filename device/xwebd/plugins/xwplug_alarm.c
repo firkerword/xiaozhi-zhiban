@@ -151,6 +151,12 @@ typedef struct {
     int enabled;
     long last_fire;
     long created;
+    /* 番茄/计时器扩展字段（旧格式缺省时按普通倒计时处理） */
+    int timer_mode;       /* 0=倒计时 1=正计时 */
+    int timer_running;    /* 1=运行中 0=暂停/空闲 */
+    long timer_paused;    /* 倒计时暂停剩余秒 / 正计时暂停累计秒 */
+    long timer_accum;     /* 正计时当前段之前的累计秒 */
+    long timer_start;     /* 正计时当前段开始墙上时间 */
 } alarm_item_t;
 
 static void alarm_log(const char *msg)
@@ -231,16 +237,16 @@ static int load_items(alarm_item_t *arr, int max)
         size_t ln = strlen(line);
         while (ln > 0 && (line[ln - 1] == '\n' || line[ln - 1] == '\r')) line[--ln] = '\0';
         if (!line[0]) continue;
-        char *fields[10];
+        char *fields[15];
         char *p = line;
         int fi = 0;
-        while (fi < 10) {
+        while (fi < 15) {
             fields[fi++] = p;
             char *bar = strchr(p, '|');
             if (bar) { *bar = '\0'; p = bar + 1; }
-            else { p = p + strlen(p); if (fi < 10) break; }
+            else break;
         }
-        if (fi != 10) continue;
+        if (fi < 10) continue;
         alarm_item_t it;
         memset(&it, 0, sizeof(it));
         it.id = atoi(fields[0]);
@@ -253,6 +259,15 @@ static int load_items(alarm_item_t *arr, int max)
         it.enabled = atoi(fields[7]);
         it.last_fire = atol(fields[8]);
         it.created = atol(fields[9]);
+        if (fi > 10) it.timer_mode = atoi(fields[10]);
+        if (fi > 11) it.timer_running = atoi(fields[11]);
+        if (fi > 12) it.timer_paused = atol(fields[12]);
+        if (fi > 13) it.timer_accum = atol(fields[13]);
+        if (fi > 14) it.timer_start = atol(fields[14]);
+        if (fi <= 11 && strcmp(it.kind, "countdown") == 0) {
+            it.timer_mode = 0;
+            it.timer_running = 1;
+        }
         /* 迁移旧版本按 localtime 计算的一次性闹钟/提醒 epoch 到设备墙上时间(UTC 语义) */
         if ((strcmp(it.kind, "alarm") == 0 || strcmp(it.kind, "reminder") == 0) &&
             it.epoch > 0 && strlen(it.date) >= 10) {
@@ -275,9 +290,11 @@ static int save_items(const alarm_item_t *arr, int n)
     FILE *f = fopen(tmp, "w");
     if (!f) return -1;
     for (int i = 0; i < n; i++) {
-        fprintf(f, "%d|%s|%s|%s|%s|%d|%ld|%d|%ld|%ld\n",
+        fprintf(f, "%d|%s|%s|%s|%s|%d|%ld|%d|%ld|%ld|%d|%d|%ld|%ld|%ld\n",
                 arr[i].id, arr[i].kind, arr[i].title, arr[i].time, arr[i].date,
-                arr[i].days, arr[i].epoch, arr[i].enabled, arr[i].last_fire, arr[i].created);
+                arr[i].days, arr[i].epoch, arr[i].enabled, arr[i].last_fire, arr[i].created,
+                arr[i].timer_mode, arr[i].timer_running, arr[i].timer_paused,
+                arr[i].timer_accum, arr[i].timer_start);
     }
     fclose(f);
     return rename(tmp, ITEMS_PATH);
@@ -495,6 +512,11 @@ static int apply_fields(alarm_item_t *it, const char *body, int blen, int is_new
         }
         if (it->epoch <= 0) { snprintf(err, errsz, "countdown target invalid"); return -1; }
         it->days = 0;
+        it->timer_mode = 0;
+        it->timer_running = 1;
+        it->timer_paused = 0;
+        it->timer_accum = 0;
+        it->timer_start = 0;
     } else if (strcmp(it->kind, "annual") == 0) {
         char datebuf[32] = "", timebuf[16] = "";
         if (body_has(body, blen, "date", &v) && json_val_to_str(&v, buf, sizeof(buf)) == 1) clean_text(buf, datebuf, sizeof(datebuf));
@@ -901,7 +923,10 @@ static void alarm_child(void)
             alarm_item_t *it = &items[i];
             if (!it->enabled) continue;
             int fire = 0;
-            if (strcmp(it->kind, "countdown") == 0 || strcmp(it->kind, "reminder") == 0) {
+            if (strcmp(it->kind, "countdown") == 0) {
+                if (it->timer_mode == 0 && it->timer_running && it->epoch > 0 &&
+                    now >= it->epoch && now - it->last_fire >= 5) fire = 1;
+            } else if (strcmp(it->kind, "reminder") == 0) {
                 if (it->epoch > 0 && now >= it->epoch && now - it->last_fire >= 5) fire = 1;
             } else if (strcmp(it->kind, "alarm") == 0) {
                 if (it->epoch > 0) {
@@ -927,6 +952,11 @@ static void alarm_child(void)
                 if (strcmp(it->kind, "countdown") == 0 || strcmp(it->kind, "reminder") == 0 ||
                     (strcmp(it->kind, "alarm") == 0 && (it->days == 0 || it->epoch > 0))) {
                     it->enabled = 0;
+                    if (strcmp(it->kind, "countdown") == 0) {
+                        it->timer_running = 0;
+                        it->timer_paused = 0;
+                        it->epoch = 0;
+                    }
                 }
                 changed = 1;
                 snprintf(fire_kind, sizeof(fire_kind), "%s", it->kind);
@@ -1034,9 +1064,15 @@ static void alarm_child(void)
                         snprintf(desc, sizeof(desc), "%s %s %s", d, it->time, it->title);
                     }
                 } else if (strcmp(it->kind, "countdown") == 0) {
-                    long rem = it->epoch - ui_now;
-                    if (rem < 0) rem = 0;
-                    snprintf(desc, sizeof(desc), "倒计时 %02ld:%02ld %s", rem / 60, rem % 60, it->title);
+                    if (it->timer_mode == 1) {
+                        long el = it->timer_running ? (it->timer_accum + (ui_now - it->timer_start)) : it->timer_paused;
+                        if (el < 0) el = 0;
+                        snprintf(desc, sizeof(desc), "正计时 %02ld:%02ld %s", el / 60, el % 60, it->title);
+                    } else {
+                        long rem = it->timer_running ? (it->epoch - ui_now) : it->timer_paused;
+                        if (rem < 0) rem = 0;
+                        snprintf(desc, sizeof(desc), "倒计时 %02ld:%02ld %s", rem / 60, rem % 60, it->title);
+                    }
                 } else if (strcmp(it->kind, "reminder") == 0) {
                     snprintf(desc, sizeof(desc), "%s %s %s", it->date, it->time, it->title);
                 } else {
@@ -1055,22 +1091,35 @@ static void alarm_child(void)
             for (int i = 0; i < n; i++) {
                 if (!items[i].enabled || strcmp(items[i].kind, "countdown") != 0) continue;
                 if (first_cd < 0) first_cd = i;
-                if (strstr(items[i].title, "番茄")) { focus = i; break; }
+                if (strstr(items[i].title, "番茄") || strstr(items[i].title, "正计时")) { focus = i; break; }
             }
             if (focus < 0) focus = first_cd;
-            long prem = 0;
+            long prem = 0, pelapsed = 0;
+            int pmode = 0, pstate = 0;
             char ptitle[80] = "";
             if (focus >= 0) {
-                prem = items[focus].epoch - ui_now;
-                if (prem < 0) prem = 0;
+                pmode = items[focus].timer_mode ? 1 : 0;
+                pstate = items[focus].timer_running ? 1 : 2;
+                if (pmode == 1) {
+                    pelapsed = items[focus].timer_running
+                        ? (items[focus].timer_accum + (ui_now - items[focus].timer_start))
+                        : items[focus].timer_paused;
+                    if (pelapsed < 0) pelapsed = 0;
+                } else {
+                    prem = items[focus].timer_running ? (items[focus].epoch - ui_now) : items[focus].timer_paused;
+                    if (prem < 0) prem = 0;
+                }
                 snprintf(ptitle, sizeof(ptitle), "%s", items[focus].title);
             }
+            fprintf(uf, "pomo_mode=%d\n", pmode);
+            fprintf(uf, "pomo_state=%d\n", pstate);
             fprintf(uf, "pomo_rem=%ld\n", prem);
+            fprintf(uf, "pomo_elapsed=%ld\n", pelapsed);
             fprintf(uf, "pomo_title=%s\n", ptitle);
             fclose(uf);
         }
 
-        sleep(1);
+        usleep(200 * 1000); /* 200ms 刷新 UI 摘要，保证机器页面按钮状态及时同步 */
     }
 }
 
@@ -1091,9 +1140,11 @@ static void put_item_json(const alarm_item_t *it, char *out, int outsz)
     json_esc(it->title, t, sizeof(t));
     snprintf(out, outsz,
              "{\"id\":%d,\"kind\":\"%s\",\"title\":\"%s\",\"time\":\"%s\",\"date\":\"%s\","
-             "\"days\":%d,\"epoch\":%ld,\"enabled\":%d,\"last_fire\":%ld}",
+             "\"days\":%d,\"epoch\":%ld,\"enabled\":%d,\"last_fire\":%ld,"
+             "\"timer_mode\":%d,\"timer_running\":%d,\"timer_paused\":%ld,\"timer_accum\":%ld,\"timer_start\":%ld}",
              it->id, it->kind, t, it->time, it->date, it->days, it->epoch,
-             it->enabled, it->last_fire);
+             it->enabled, it->last_fire, it->timer_mode, it->timer_running,
+             it->timer_paused, it->timer_accum, it->timer_start);
 }
 
 int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
@@ -1206,8 +1257,14 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         items[idx].enabled = (enable >= 0) ? enable : !items[idx].enabled;
         if (items[idx].enabled) {
             long nowt = (long)time(NULL);
-            if (strcmp(items[idx].kind, "countdown") == 0 && items[idx].epoch <= nowt) {
+            if (strcmp(items[idx].kind, "countdown") == 0 && items[idx].timer_mode == 0 && items[idx].epoch <= nowt) {
                 items[idx].epoch = nowt + 25 * 60;
+                items[idx].timer_running = 1;
+                items[idx].timer_paused = 0;
+            } else if (strcmp(items[idx].kind, "countdown") == 0 && items[idx].timer_mode == 1) {
+                items[idx].timer_running = 1;
+                items[idx].timer_start = nowt;
+                items[idx].timer_accum = items[idx].timer_paused;
             } else if (strcmp(items[idx].kind, "alarm") == 0) {
                 /* 重新启用已触发的一次性/过期闹钟时顺延到下一次未来时间，禁止本次立即响 */
                 if (items[idx].epoch > 0 && items[idx].epoch <= nowt + 2) {
@@ -1297,14 +1354,15 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
             int64_t mn = 0;
             if (json_val_to_int64(&mv, &mn) == 1) minutes = (int)mn;
         }
-        if (minutes < 5) minutes = 5;
+        if (minutes < 0) minutes = 0;
         if (minutes > 180) minutes = 180;
         int lk = lock_open();
         int n = load_items(items, MAX_ITEMS);
         int idx = -1, max_id = 0;
         for (int i = 0; i < n; i++) {
             if (items[i].id > max_id) max_id = items[i].id;
-            if (strcmp(items[i].kind, "countdown") == 0 && strstr(items[i].title, "番茄")) { idx = i; break; }
+            if (strcmp(items[i].kind, "countdown") == 0 &&
+                (strstr(items[i].title, "番茄") || strstr(items[i].title, "正计时"))) { idx = i; break; }
         }
         if (idx < 0) {
             if (n >= MAX_ITEMS) { lock_close(lk); snprintf(resp, resp_size, "{\"error\":\"too many items\"}"); return 400; }
@@ -1312,17 +1370,86 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
             memset(&items[idx], 0, sizeof(items[idx]));
             items[idx].id = max_id + 1;
             snprintf(items[idx].kind, sizeof(items[idx].kind), "countdown");
-            snprintf(items[idx].title, sizeof(items[idx].title), "番茄钟");
             items[idx].days = 0;
             items[idx].created = now;
         }
-        items[idx].epoch = now + (long)minutes * 60;
+        snprintf(items[idx].title, sizeof(items[idx].title), "%s", minutes > 0 ? "番茄钟" : "正计时");
         items[idx].enabled = 1;
         items[idx].last_fire = 0;
+        items[idx].timer_mode = (minutes > 0) ? 0 : 1;
+        items[idx].timer_running = 1;
+        items[idx].timer_paused = 0;
+        items[idx].timer_accum = 0;
+        if (minutes > 0) {
+            items[idx].epoch = now + (long)minutes * 60;
+            items[idx].timer_start = 0;
+        } else {
+            items[idx].epoch = 0;
+            items[idx].timer_start = now;
+        }
         save_items(items, n);
         lock_close(lk);
-        snprintf(resp, resp_size, "{\"ok\":true,\"id\":%d,\"seconds\":%d,\"minutes\":%d}",
-                 items[idx].id, minutes * 60, minutes);
+        snprintf(resp, resp_size, "{\"ok\":true,\"id\":%d,\"mode\":\"%s\",\"seconds\":%d,\"minutes\":%d}",
+                 items[idx].id, minutes > 0 ? "countdown" : "countup", minutes * 60, minutes);
+        return 200;
+    }
+    if (strcmp(req->path, "/pomo/pause") == 0 && strcmp(req->method, "POST") == 0) {
+        alarm_item_t items[MAX_ITEMS];
+        long now = (long)time(NULL);
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        int idx = -1;
+        for (int i = 0; i < n; i++) {
+            if (items[i].enabled && strcmp(items[i].kind, "countdown") == 0 &&
+                (strstr(items[i].title, "番茄") || strstr(items[i].title, "正计时"))) { idx = i; break; }
+        }
+        if (idx < 0) { lock_close(lk); snprintf(resp, resp_size, "{\"ok\":true,\"paused\":0}"); return 200; }
+        if (items[idx].timer_running) {
+            if (items[idx].timer_mode == 1) {
+                long el = items[idx].timer_accum + (now - items[idx].timer_start);
+                if (el < 0) el = 0;
+                items[idx].timer_paused = el;
+                items[idx].timer_accum = el;
+                items[idx].timer_start = 0;
+            } else {
+                long rem = items[idx].epoch - now;
+                if (rem < 0) rem = 0;
+                items[idx].timer_paused = rem;
+                items[idx].epoch = 0;
+            }
+            items[idx].timer_running = 0;
+            save_items(items, n);
+        }
+        long rem = items[idx].timer_paused;
+        lock_close(lk);
+        snprintf(resp, resp_size, "{\"ok\":true,\"paused\":1,\"remaining\":%ld}", rem);
+        return 200;
+    }
+    if (strcmp(req->path, "/pomo/resume") == 0 && strcmp(req->method, "POST") == 0) {
+        alarm_item_t items[MAX_ITEMS];
+        long now = (long)time(NULL);
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        int idx = -1;
+        for (int i = 0; i < n; i++) {
+            if (items[i].enabled && strcmp(items[i].kind, "countdown") == 0 &&
+                (strstr(items[i].title, "番茄") || strstr(items[i].title, "正计时"))) { idx = i; break; }
+        }
+        if (idx < 0) { lock_close(lk); snprintf(resp, resp_size, "{\"ok\":true,\"resumed\":0}"); return 200; }
+        if (!items[idx].timer_running) {
+            if (items[idx].timer_mode == 1) {
+                items[idx].timer_accum = items[idx].timer_paused;
+                items[idx].timer_start = now;
+            } else {
+                long rem = items[idx].timer_paused;
+                if (rem <= 0) rem = 1;
+                items[idx].epoch = now + rem;
+            }
+            items[idx].timer_running = 1;
+            save_items(items, n);
+        }
+        lock_close(lk);
+        snprintf(resp, resp_size, "{\"ok\":true,\"resumed\":1}");
         return 200;
     }
     if (strcmp(req->path, "/pomo/reset") == 0 && strcmp(req->method, "POST") == 0) {
@@ -1331,7 +1458,8 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         int n = load_items(items, MAX_ITEMS);
         int out_n = 0, removed = 0;
         for (int i = 0; i < n; i++) {
-            if (strcmp(items[i].kind, "countdown") == 0 && items[i].enabled) { removed++; continue; }
+            if (strcmp(items[i].kind, "countdown") == 0 && items[i].enabled &&
+                (strstr(items[i].title, "番茄") || strstr(items[i].title, "正计时"))) { removed++; continue; }
             items[out_n++] = items[i];
         }
         if (removed) save_items(items, out_n);
