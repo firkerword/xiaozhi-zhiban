@@ -360,17 +360,12 @@ def main():
             upload_if_changed(local_p, remote_p, mode)
 
         # 8a0) 清理废弃/残留文件并裁剪超大日志，释放 /var/upgrade 空间
+        # 注意：设备 Telnet 单行输入长度有限（约 240 字节），命令必须拆短，否则会被截断导致 shell 卡在续行提示
         if not args.dry_run:
-            tr.run(
-                "rm -f /var/upgrade/alarm_voice_alarm.wav /var/upgrade/alarm_voice_countdown.wav "
-                "/var/upgrade/alarm_voice_reminder.wav /var/upgrade/alarm_voice_annual.wav "
-                "/var/upgrade/xwebd_old /var/upgrade/xwebd.bak /var/upgrade/xwplug-usb "
-                "/var/upgrade/charge_log.csv.old 2>/dev/null; "
-                "if [ -f /var/upgrade/clock/clock.log ]; then "
-                "_sz=$(wc -c < /var/upgrade/clock/clock.log 2>/dev/null || echo 0); "
-                "if [ \"${_sz:-0}\" -gt 262144 ]; then "
-                "tail -c 65536 /var/upgrade/clock/clock.log > /var/upgrade/clock/clock.log.tmp 2>/dev/null && "
-                "mv /var/upgrade/clock/clock.log.tmp /var/upgrade/clock/clock.log; fi; fi; true")
+            tr.run("rm -f /var/upgrade/alarm_voice_*.wav /var/upgrade/xwebd_old /var/upgrade/xwebd.bak 2>/dev/null; true")
+            tr.run("rm -f /var/upgrade/xwplug-usb /var/upgrade/charge_log.csv.old 2>/dev/null; true")
+            tr.run("_f=/var/upgrade/clock/clock.log; [ $(wc -c < $_f 2>/dev/null || echo 0) -gt 262144 ] && "
+                   "tail -c 65536 $_f > $_f.tmp && mv $_f.tmp $_f; true")
 
         # ---------------- 8a) 启动脚本 / 菜单插件 / 事件日志 / DUI 辅助脚本 ----------------
         infra = [
