@@ -1895,8 +1895,11 @@ static void proc_sys_msg(void *msg_ptr)
             }
             if (strcmp(cmd_word, "xiu mian") == 0)
             {
-                PLOG_I("IPC", "voice cmd: sleep -> screen off");
+                PLOG_I("IPC", "voice cmd: sleep -> screen off (manual off + xclock sleep)");
                 g_app.last_wakeup_ms = get_time_ms();
+                /* 统一走 display_ctrl（让 sair 记录息屏/手动息屏状态，语音唤醒可正确恢复对话 UI），
+                 * 同时通知 xclock 进入息屏态让按键背灯同步关闭。 */
+                display_ctrl_manual_off();
                 trigger_screen_off();
                 break;
             }

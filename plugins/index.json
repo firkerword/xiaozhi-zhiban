@@ -117,6 +117,18 @@
       "plugin_name": "procs",
       "size": 55108,
       "sha256": "830672b12fc68dc11d0ca523331da4a37352a0ed98a34da2b17654e0376c9ba8"
+    },
+    {
+      "id": "alarm",
+      "name": "????",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "????????????????????????????????????????",
+      "manifest": "builtin/alarm.json",
+      "file": "builtin/xwplug-alarm",
+      "plugin_name": "alarm",
+      "size": 71100,
+      "sha256": "4e6dbc278ecd0de22fc7f60f5c9cff6e3b8416185553b56dbbeae96bf0e26a28"
     }
   ]
 }

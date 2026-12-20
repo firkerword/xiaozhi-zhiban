@@ -236,6 +236,10 @@ static void *shutdown_fallback_thread(void *arg)
  * 用户决策: 接受弹窗换取原生动画, 观感代价记录在案. */
 int platform_power_shutdown_elegant(void)
 {
+    /* 关机动画期间通知 xclock 抑制自动回时钟（/tmp 重启自动清理） */
+    FILE *lk = fopen("/tmp/xiaozhi_poweroff.lock", "w");
+    if (lk) { fputs("1\n", lk); fclose(lk); }
+
     char msg[8];
     memset(msg, 0, sizeof(msg));
     *(int *)msg = 63;        /* MSG_SHORTCUT_POWER */

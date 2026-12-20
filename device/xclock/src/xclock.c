@@ -252,7 +252,8 @@ typedef enum {
     ST_SETTINGS,
     ST_MESSAGE,
     ST_CHAT,
-    ST_SCREEN_OFF
+    ST_SCREEN_OFF,
+    ST_ALARM
 } state_t;
 
 static volatile sig_atomic_t g_stop = 0;
@@ -3276,8 +3277,21 @@ static void wake_from_screen_off(const char *reason)
         }
         set_backlight_on();
     } else {
-        set_key_backlight(1);
+        /* 语音唤醒兜底：display_ctrl 通常已亮屏；若硬件仍黑则在此补一次完整亮屏并退出屏保，
+         * 避免屏幕已黑时只开按键灯导致唤醒后看不到对话界面。 */
+        if (read_file_int(BL_POWER, 0) != 0) {
+            if (msg_server_send_cmd(0x2c30) == 0) {
+                msleep(100);
+                msg_server_send_cmd(0x2c2e);
+                msleep(20);
+            }
+            set_backlight_on();
+        } else {
+            set_key_backlight(1);
+        }
     }
+    g_screen_off_since_ms = 0;
+    g_voice_end_ms = 0;
     grab_inputs(0);
     int dummy;
     drain_inputs(&dummy);
@@ -3289,7 +3303,7 @@ static void wake_from_screen_off(const char *reason)
 static void cleanup_on_exit(void)
 {
     sleep_mode_leave("exit");
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT) {
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM) {
         if (g_fb)
             memcpy(g_fb, g_fb_backup, FB_MAP_BYTES);
         if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
@@ -3300,7 +3314,7 @@ static void cleanup_on_exit(void)
         set_backlight_on();
         grab_inputs(0);
     }
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_NORMAL)
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_NORMAL)
         set_key_backlight(1);
     if (g_fb) { munmap(g_fb, FB_MAP_BYTES); g_fb = NULL; }
     if (g_fb_fd >= 0) { close(g_fb_fd); g_fb_fd = -1; }
@@ -4036,6 +4050,189 @@ static int enter_message(void)
     g_message_start_ms = mono_ms();
     render_message_ui();
     log_msg("enter MESSAGE from=%s text_len=%d", g_family_msg_from, (int)strlen(g_family_msg_text));
+    return 0;
+}
+
+/* ---------------- 闹钟 / 番茄闹钟界面（由 alarm 插件触发） ---------------- */
+static int g_alarm_request = 0;
+static int g_alarm_hide_request = 0;
+static char g_alarm_title[96] = "";
+static char g_alarm_text[192] = "";
+static uint64_t g_alarm_ui_ms = 0;
+
+static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rxsz,
+                          char lines[5][160])
+{
+    *ring = 0;
+    rtitle[0] = '\0';
+    rtext[0] = '\0';
+    for (int i = 0; i < 5; i++) lines[i][0] = '\0';
+    FILE *f = fopen("/tmp/alarm_ui.txt", "r");
+    if (!f) return;
+    char line[200];
+    while (fgets(line, sizeof(line), f)) {
+        size_t n = strlen(line);
+        while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = '\0';
+        if (strncmp(line, "ring=", 5) == 0) *ring = atoi(line + 5) ? 1 : 0;
+        else if (strncmp(line, "ring_title=", 11) == 0) snprintf(rtitle, (size_t)rtsz, "%s", line + 11);
+        else if (strncmp(line, "ring_text=", 10) == 0) snprintf(rtext, (size_t)rxsz, "%s", line + 10);
+        else if (strncmp(line, "line", 4) == 0) {
+            int idx = atoi(line + 4) - 1;
+            char *eq = strchr(line, '=');
+            if (idx >= 0 && idx < 5 && eq) snprintf(lines[idx], 160, "%s", eq + 1);
+        }
+    }
+    fclose(f);
+    if (g_alarm_title[0]) snprintf(rtitle, (size_t)rtsz, "%s", g_alarm_title);
+    if (g_alarm_text[0]) snprintf(rtext, (size_t)rxsz, "%s", g_alarm_text);
+}
+
+static void ui_draw_text_clip(int x, int y, const char *s, int size, uint16_t color, int maxw)
+{
+    char buf[192];
+    snprintf(buf, sizeof(buf), "%s", s ? s : "");
+    while (strlen(buf) > 0 && ui_text_width(buf, size) > maxw) {
+        size_t n = strlen(buf);
+        if (n == 0) break;
+        buf[--n] = '\0';
+        while (n > 0 && (((unsigned char)buf[n - 1]) & 0xC0) == 0x80) buf[--n] = '\0';
+    }
+    ui_draw_text(x, y, buf, size, color);
+}
+
+static void render_alarm_page(void)
+{
+    if (!g_page) return;
+    uint16_t c_bg = RGB565(8, 13, 24);
+    uint16_t c_bg2 = RGB565(13, 22, 39);
+    uint16_t c_card = RGB565(20, 32, 52);
+    uint16_t c_line = RGB565(43, 61, 90);
+    uint16_t c_txt = RGB565(238, 246, 255);
+    uint16_t c_dim = RGB565(145, 166, 196);
+    uint16_t c_accent = RGB565(90, 214, 255);
+    uint16_t c_mint = RGB565(74, 230, 180);
+    uint16_t c_warn = RGB565(255, 190, 90);
+    uint16_t c_red = RGB565(255, 120, 110);
+
+    int ring = 0;
+    char rtitle[96], rtext[192], lines[5][160];
+    alarm_ui_load(&ring, rtitle, sizeof(rtitle), rtext, sizeof(rtext), lines);
+
+    ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
+    ui_fill_rect(0, 0, LS_W, 92, c_bg2);
+    ui_fill_rect(0, 91, LS_W, 1, c_line);
+    ui_fill_circle(46, 42, 16, RGB565(26, 48, 78));
+    ui_fill_circle(46, 42, 12, c_bg2);
+    ui_draw_text(76, 16, ring ? "闹钟提醒" : "番茄闹钟", 28, c_accent);
+    ui_draw_text(76, 52, ring ? "时间到了 · 轻触屏幕停止响铃" : "轻触屏幕返回", 15, c_dim);
+
+    if (ring) {
+        ui_round_panel(70, 118, 660, 286, 22, c_card, ring ? c_warn : c_line);
+        int cy = 206;
+        ui_fill_circle(LS_W / 2, cy, 56, RGB565(70, 48, 22));
+        ui_fill_circle(LS_W / 2, cy, 46, c_bg2);
+        ui_draw_text_centered(LS_W / 2, cy - 22, "!", 46, c_warn);
+        if (rtitle[0]) ui_draw_text_centered(LS_W / 2, 292, rtitle, 34, c_txt);
+        if (rtext[0]) ui_draw_text_centered(LS_W / 2, 348, rtext, 20, c_dim);
+        ui_draw_text_centered(LS_W / 2, 438, "轻触屏幕关闭闹钟提醒", 18, c_warn);
+        return;
+    }
+
+    /* 左侧番茄钟圆环 + 当前时间 */
+    int cx = 190, cy = 250, r = 116;
+    ui_fill_circle(cx, cy, r, RGB565(30, 52, 82));
+    ui_fill_circle(cx, cy, r - 4, c_accent);
+    ui_fill_circle(cx, cy, r - 22, c_card);
+    ui_fill_circle(cx + 28, cy - 30, 28, RGB565(34, 58, 90));
+    time_t nowt = time(NULL);
+    struct tm tmv;
+    localtime_r(&nowt, &tmv);
+    char hm[8], datebuf[48];
+    snprintf(hm, sizeof(hm), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+    static const char *wd_cn[7] = { "周日", "周一", "周二", "周三", "周四", "周五", "周六" };
+    snprintf(datebuf, sizeof(datebuf), "%d月%d日 %s", tmv.tm_mon + 1, tmv.tm_mday, wd_cn[tmv.tm_wday % 7]);
+    ui_draw_text_centered(cx, cy - 34, hm, 52, c_txt);
+    ui_draw_text_centered(cx, cy + 34, datebuf, 16, c_dim);
+    ui_draw_text_centered(cx, 394, "专注每一段时间", 16, c_mint);
+
+    /* 右侧定时列表 */
+    ui_round_panel(350, 116, 414, 306, 18, c_card, c_line);
+    ui_draw_text(374, 132, "即将到来", 20, c_accent);
+    ui_fill_rect(374, 162, 366, 1, c_line);
+    int shown = 0;
+    for (int i = 0; i < 5; i++) {
+        if (!lines[i][0]) continue;
+        int y = 178 + shown * 44;
+        ui_fill_rect(374, y + 34, 366, 1, RGB565(32, 48, 72));
+        ui_fill_circle(384, y + 15, 5, (shown == 0) ? c_warn : c_accent);
+        ui_draw_text_clip(400, y + 2, lines[i], 18, shown == 0 ? c_txt : c_dim, 330);
+        shown++;
+    }
+    if (!shown) {
+        ui_draw_text_centered(557, 250, "暂无闹钟或提醒", 22, c_dim);
+        ui_draw_text_centered(557, 288, "可通过语音或网页添加", 16, RGB565(105, 128, 158));
+    }
+    ui_draw_text(40, 440, "语音：设一个明天七点的闹钟 / 倒计时十分钟 / 提醒我...", 14, RGB565(104, 124, 152));
+}
+
+static void render_alarm_ui(void)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) {
+        int back = g_clock_front ^ 1;
+        fb_select_page(back);
+        render_alarm_page();
+        fb_write_pan_page(back);
+        g_clock_front = back;
+        return;
+    }
+    fb_select_page(0);
+    render_alarm_page();
+    memcpy((uint8_t *)g_fb + PAGE_BYTES, g_fb, PAGE_BYTES);
+}
+
+static int enter_alarm(void)
+{
+    if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
+        if (fb_open() != 0) return -1;
+        memcpy(g_fb_backup, g_fb, FB_MAP_BYTES);
+        int pid = find_pid_by_comm("launcher");
+        if (pid <= 0) return -1;
+        int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
+        if (wd >= 0 && wd < 15000) return -2;
+        grab_inputs(1);
+        int dummy = 0;
+        drain_inputs(&dummy);
+        if (dummy) {
+            drain_inputs(&dummy);
+            grab_inputs(0);
+            return -1;
+        }
+        if (kill(pid, SIGSTOP) != 0) {
+            grab_inputs(0);
+            return -1;
+        }
+        wait_launcher_stopped(pid, 200);
+        g_launcher_pid = pid;
+        g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
+        if (g_saved_brightness <= 0) g_saved_brightness = 400;
+        write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
+        write_sysfs_int(BL_POWER, 0);
+        g_clock_front = fb_read_pan_page();
+        if (g_clock_front < 0) g_clock_front = 0;
+    } else if (g_state != ST_CLOCK && g_state != ST_SETTINGS && g_state != ST_MESSAGE && g_state != ST_CHAT) {
+        return -1;
+    }
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE) {
+        /* already have clock/launcher paused context */
+    }
+    g_state = ST_ALARM;
+    g_alarm_ui_ms = mono_ms();
+    g_abs_tap_armed = 0;
+    g_abs_tap_ready = 0;
+    g_tap_pending = 0;
+    render_alarm_ui();
+    log_msg("enter ALARM");
     return 0;
 }
 
@@ -5086,6 +5283,7 @@ static const char *state_id_name(state_t st)
     case ST_SETTINGS: return "settings";
     case ST_MESSAGE: return "message";
     case ST_CHAT: return "chat";
+    case ST_ALARM: return "alarm";
     case ST_SCREEN_OFF: return "screen_off";
     case ST_NORMAL:
     default: return "normal";
@@ -5392,6 +5590,53 @@ static void web_handle_client(int cfd)
     }
     if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/settings/open")) {
         g_settings_request = 1;
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if (!strcmp(method, "POST") && !strcmp(target, "/api/alarm/show")) {
+        g_alarm_title[0] = '\0';
+        g_alarm_text[0] = '\0';
+        if (body && body_len > 0) {
+            const char *p = strstr(body, "\"title\"");
+            if (p) {
+                p = strchr(p + 7, ':');
+                if (p) {
+                    p++;
+                    while (*p == ' ' || *p == '\t' || *p == '\"') p++;
+                    int i = 0;
+                    while (*p && *p != '\"' && *p != ',' && *p != '}' && i < (int)sizeof(g_alarm_title) - 1)
+                        g_alarm_title[i++] = *p++;
+                    g_alarm_title[i] = '\0';
+                }
+            }
+            p = strstr(body, "\"text\"");
+            if (p) {
+                p = strchr(p + 6, ':');
+                if (p) {
+                    p++;
+                    while (*p == ' ' || *p == '\t' || *p == '\"') p++;
+                    int i = 0;
+                    while (*p && *p != '\"' && *p != ',' && *p != '}' && i < (int)sizeof(g_alarm_text) - 1)
+                        g_alarm_text[i++] = *p++;
+                    g_alarm_text[i] = '\0';
+                }
+            }
+        }
+        g_alarm_hide_request = 0;
+        g_alarm_request = 1;
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if ((!strcmp(method, "GET") || !strcmp(method, "POST")) && !strcmp(target, "/api/alarm/open")) {
+        g_alarm_title[0] = '\0';
+        g_alarm_text[0] = '\0';
+        g_alarm_hide_request = 0;
+        g_alarm_request = 1;
+        web_send_json(cfd, "200 OK", "{\"ok\":true}");
+        return;
+    }
+    if (!strcmp(method, "POST") && !strcmp(target, "/api/alarm/hide")) {
+        g_alarm_hide_request = 1;
         web_send_json(cfd, "200 OK", "{\"ok\":true}");
         return;
     }
@@ -5715,6 +5960,21 @@ int main(int argc, char **argv)
             }
         }
         int sair_active = !g_sair_idle;
+        /* 关机动画期间禁止自动回时钟/亮屏/弹出预览，避免关机动画后再次出现时钟界面 */
+        if (access("/tmp/xiaozhi_poweroff.lock", F_OK) == 0) {
+            g_web_show_request = 0;
+            g_settings_request = 0;
+            g_sleep_request = 0;
+            g_alarm_request = 0;
+            g_sim_wake = 0;
+            if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM) {
+                leave_clock(0, 0, "poweroff-lock");
+            }
+            if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
+                wait_for_events(80);
+                continue;
+            }
+        }
         if (g_sleep_active) {
             if (g_web_show_request) {
                 g_web_show_request = 0;
@@ -5729,6 +5989,24 @@ int main(int argc, char **argv)
             g_sim_wake = 0;
         }
 
+        if (g_alarm_request) {
+            if (g_sleep_active) sleep_mode_leave("alarm");
+            if (g_sair_idle && !sair_active) {
+                g_alarm_request = 0;
+                if (enter_alarm() == 0) {
+                    load_config();
+                    continue;
+                }
+            }
+        }
+        if (g_alarm_hide_request) {
+            g_alarm_hide_request = 0;
+            if (g_state == ST_ALARM) {
+                leave_clock(0, 0, "alarm-hide");
+                load_config();
+                continue;
+            }
+        }
         if (g_settings_request && g_sair_idle && !sair_active) {
             if (g_state == ST_CLOCK) {
                 g_settings_request = 0;
@@ -6026,6 +6304,41 @@ int main(int argc, char **argv)
                 int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
                 if (wd >= 0 && wd < WD_EXIT_MS) {
                     leave_clock(1, 1, "message-guard");
+                    load_config();
+                    continue;
+                }
+            }
+            wait_for_events(100);
+        } else if (g_state == ST_ALARM) {
+            if (g_alarm_hide_request) {
+                g_alarm_hide_request = 0;
+                leave_clock(0, 0, "alarm-hide");
+                load_config();
+                continue;
+            }
+            if (g_tap_pending || input_event || key_input || sair_active || g_sim_wake) {
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                g_sim_wake = 0;
+                int was_ring = (access("/tmp/alarm_ringing", F_OK) == 0);
+                if (was_ring) {
+                    int dfd = open("/tmp/alarm_dismiss", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    if (dfd >= 0) close(dfd);
+                }
+                const char *why = sair_active ? "voice" : (input_event || key_input ? "input" : "tap");
+                log_msg("alarm dismiss (%s, ring=%d)", why, was_ring);
+                leave_clock(0, 0, "alarm-dismiss");
+                load_config();
+                continue;
+            }
+            if (now - g_alarm_ui_ms >= 500) {
+                g_alarm_ui_ms = now;
+                render_alarm_ui();
+            }
+            {
+                int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
+                if (wd >= 0 && wd < WD_EXIT_MS) {
+                    leave_clock(1, 1, "alarm-guard");
                     load_config();
                     continue;
                 }

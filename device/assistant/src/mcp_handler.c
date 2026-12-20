@@ -24,6 +24,10 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <linux/input.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
 #include "platform_power.h"
 #include "use_limit.h"
 #include "display_ctrl.h"
@@ -302,6 +306,150 @@ int mcp_handler_try_voice_command(mcp_handler_t *mcp, const char *word)
     return 0;
 }
 
+/* 调用本机 xwebd 插件网关（闹钟插件），返回响应体到 out */
+static int local_plugin_http(const char *method, const char *path, const char *body, char *out, int outsz)
+{
+    if (out && outsz > 0) out[0] = '\0';
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct timeval tv = {3, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(8080);
+    sa.sin_addr.s_addr = htonl(0x7f000001u);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) { close(fd); return -1; }
+    int blen = body ? (int)strlen(body) : 0;
+    char head[256];
+    int hn = snprintf(head, sizeof(head),
+                      "%s %s HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n",
+                      method, path, blen);
+    if (hn > 0) (void)write(fd, head, (size_t)hn);
+    if (body && blen > 0) (void)write(fd, body, (size_t)blen);
+    char buf[2048];
+    int total = 0;
+    while (total < (int)sizeof(buf) - 1) {
+        int n = (int)read(fd, buf + total, sizeof(buf) - 1 - (size_t)total);
+        if (n <= 0) break;
+        total += n;
+    }
+    buf[total] = '\0';
+    close(fd);
+    char *sep = strstr(buf, "\r\n\r\n");
+    char *bodyp = sep ? sep + 4 : buf;
+    if (out && outsz > 0) snprintf(out, (size_t)outsz, "%s", bodyp);
+    if (strncmp(buf, "HTTP/1.", 7) == 0 && !strstr(buf, " 200 ")) return -2;
+    return 0;
+}
+
+static int alarm_tool_add(const char *args, size_t alen, char *result, int result_size)
+{
+    char kind[24] = "", title[96] = "", timebuf[16] = "", datebuf[32] = "", daysbuf[32] = "";
+    char esc_title[220];
+    int64_t minutes = 0, seconds = 0;
+    (void)json_object_get_str(args, alen, "kind", kind, sizeof(kind));
+    if (!kind[0]) (void)json_object_get_str(args, alen, "type", kind, sizeof(kind));
+    (void)json_object_get_str(args, alen, "title", title, sizeof(title));
+    (void)json_object_get_str(args, alen, "time", timebuf, sizeof(timebuf));
+    (void)json_object_get_str(args, alen, "date", datebuf, sizeof(datebuf));
+    int64_t v = 0;
+    if (json_object_get_int64(args, alen, "days", &v) == 1) snprintf(daysbuf, sizeof(daysbuf), "%lld", (long long)v);
+    else if (json_object_get_str(args, alen, "days", daysbuf, sizeof(daysbuf)) != 1)
+        (void)json_object_get_str(args, alen, "weekdays", daysbuf, sizeof(daysbuf));
+    if (json_object_get_int64(args, alen, "minutes", &v) == 1) minutes = v;
+    if (json_object_get_int64(args, alen, "seconds", &v) == 1) seconds = v;
+    if (!kind[0]) kind[0] ? 0 : snprintf(kind, sizeof(kind), minutes > 0 || seconds > 0 ? "countdown" : "alarm");
+    json_escape_into(esc_title, sizeof(esc_title), title);
+    char body[640];
+    int n = snprintf(body, sizeof(body),
+                     "{\"kind\":\"%s\",\"title\":\"%s\",\"time\":\"%s\",\"date\":\"%s\"",
+                     kind, esc_title, timebuf, datebuf);
+    if (daysbuf[0]) n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"days\":\"%s\"", daysbuf);
+    if (minutes > 0) n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"minutes\":%lld", (long long)minutes);
+    if (seconds > 0) n += snprintf(body + n, sizeof(body) - (size_t)n, ",\"seconds\":%lld", (long long)seconds);
+    snprintf(body + n, sizeof(body) - (size_t)n, "}");
+    char resp[512];
+    int r = local_plugin_http("POST", "/api/plugin/alarm/add", body, resp, sizeof(resp));
+    if (r == 0 && strstr(resp, "\"ok\":true")) {
+        snprintf(result, result_size, "ok, 已添加定时：%s", title[0] ? title : kind);
+        return 0;
+    }
+    snprintf(result, result_size, "添加失败：%s", resp[0] ? resp : "alarm plugin unavailable");
+    return -1;
+}
+
+static int alarm_tool_list(char *result, int result_size)
+{
+    char resp[1500];
+    int r = local_plugin_http("GET", "/api/plugin/alarm/list", NULL, resp, sizeof(resp));
+    if (r != 0) {
+        snprintf(result, result_size, "闹钟插件不可用");
+        return -1;
+    }
+    int count = 0;
+    const char *p = resp;
+    while ((p = strstr(p, "\"id\":")) != NULL) { count++; p += 5; }
+    int o = snprintf(result, result_size, "共%d个定时：", count);
+    p = resp;
+    int shown = 0;
+    while ((p = strstr(p, "\"title\":\"")) != NULL && shown < 4 && o < result_size - 48) {
+        p += 9;
+        char t[64];
+        int i = 0;
+        while (*p && *p != '"' && i < 63) t[i++] = *p++;
+        t[i] = '\0';
+        o += snprintf(result + o, (size_t)(result_size - o), "%s%s", shown ? "、" : "", t);
+        shown++;
+        p += i;
+    }
+    return 0;
+}
+
+static int alarm_tool_cancel(const char *args, size_t alen, char *result, int result_size)
+{
+    char title[96] = "";
+    int64_t id = -1;
+    (void)json_object_get_str(args, alen, "title", title, sizeof(title));
+    if (json_object_get_int64(args, alen, "id", &id) != 1) id = -1;
+    if (id < 0 && title[0]) {
+        char resp[1500];
+        if (local_plugin_http("GET", "/api/plugin/alarm/list", NULL, resp, sizeof(resp)) != 0) {
+            snprintf(result, result_size, "无法读取闹钟列表");
+            return -1;
+        }
+        const char *p = resp;
+        while ((p = strstr(p, "\"title\":\"")) != NULL) {
+            p += 9;
+            char t[96];
+            int i = 0;
+            while (*p && *p != '"' && i < 95) t[i++] = *p++;
+            t[i] = '\0';
+            if (strstr(t, title)) {
+                const char *q = p;
+                while (q > resp + 8) {
+                    q--;
+                    if (strncmp(q, "\"id\":", 5) == 0) { id = atoll(q + 5); break; }
+                }
+                break;
+            }
+        }
+    }
+    if (id < 0) {
+        snprintf(result, result_size, "未找到要取消的闹钟/提醒");
+        return -1;
+    }
+    char body[64], resp[256];
+    snprintf(body, sizeof(body), "{\"id\":%lld}", (long long)id);
+    if (local_plugin_http("POST", "/api/plugin/alarm/delete", body, resp, sizeof(resp)) == 0 && strstr(resp, "\"ok\":true")) {
+        snprintf(result, result_size, "已取消定时（id=%lld）", (long long)id);
+        return 0;
+    }
+    snprintf(result, result_size, "取消失败：%s", resp[0] ? resp : "plugin error");
+    return -1;
+}
+
 static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json, size_t args_len, char *result, int result_size)
 {
     /* 获取设备状态：音量、亮度、充电状态、电池、CPU负载、内存 */
@@ -393,7 +541,7 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
         return 0;
     }
 
-    /* 关机 */
+    /* 关机: 仅明确说「关机」时触发（描述已收紧，禁止把睡觉/晚安/再见映射为关机） */
     if (strcmp(name, "self.poweroff") == 0)
     {
         /* Q4/R-03: 走原生 MSG_SHORTCUT_POWER 动画关机链(P3/M1 §8), 弃 system("poweroff")
@@ -402,8 +550,18 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
          * "小主人我快没电了"(Package.dat/tts_10.mp3, 5.8s), 关机时会
          * 误播低电提醒(2026-08-30 实机实测) */
         snprintf(result, result_size, "powering off");
-        PLOG_I("MCP", "收到关机请求");
+        PLOG_I("MCP", "收到明确关机请求");
         platform_power_shutdown_elegant();
+        return 0;
+    }
+
+    /* 休眠/待机: 我要睡了、晚安、再见、拜拜、不玩了等 -> 只息屏待机，不关机 */
+    if (strcmp(name, "self.sleep_now") == 0)
+    {
+        int r = display_ctrl_manual_off();
+        snprintf(result, result_size,
+                 r == 0 ? "ok, entering sleep mode; screen off" : "already in sleep/screen-off");
+        PLOG_I("MCP", "sleep_now: ret=%d (manual screen off, no poweroff)", r);
         return 0;
     }
 
@@ -500,6 +658,22 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
         return 0;
     }
 
+    /* 闹钟 / 倒计时 / 提醒 / 节日提醒（调用本机 xwebd alarm 插件） */
+    if (strcmp(name, "self.alarm_add") == 0)
+        return alarm_tool_add(args_json, (size_t)args_len, result, result_size);
+    if (strcmp(name, "self.alarm_list") == 0)
+        return alarm_tool_list(result, result_size);
+    if (strcmp(name, "self.alarm_cancel") == 0 || strcmp(name, "self.alarm_delete") == 0)
+        return alarm_tool_cancel(args_json, (size_t)args_len, result, result_size);
+    if (strcmp(name, "self.alarm_dismiss") == 0 || strcmp(name, "self.alarm_stop") == 0)
+    {
+        char resp[128];
+        local_plugin_http("POST", "/api/plugin/alarm/dismiss", "{}", resp, sizeof(resp));
+        snprintf(result, result_size, "已停止闹钟响铃");
+        PLOG_I("MCP", "alarm_dismiss");
+        return 0;
+    }
+
     /* 会话域息屏秒数设置（§八③, 形如 "self.screen_off_set 30"） */
     if (strncmp(name, "self.screen_off_set ", 20) == 0)
     {
@@ -592,12 +766,17 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
                  "5.self.clean_junk - Clean temp files and drop caches; "
                  "6.self.get_mcp_tools - List all MCP tools; "
                  "7.self.reboot - Restart device, ONLY for explicit 重启/重新启动 requests (user only); "
-                 "8.self.poweroff - Power off / shut down, for 关机/关闭/不玩了 requests, native shutdown animation (user only); "
-                 "9.self.limit_info - Ask today's usage time (今日已用/上限/剩余); "
-                 "10.self.limit_delay N - Extend usage time N minutes when daily limit reached (再延长N分钟); "
-                 "11.self.screen_off_set N - Set screen-off idle seconds (0=off); "
-                 "12.self.screen_off_now - Turn off screen immediately, voice chat continues; "
-                 "13.self.screen_on_now - Turn screen back on. 亮屏/打开屏幕");
+                 "8.self.poweroff - Power off ONLY for explicit 关机/立即关机/关掉设备/关闭电源 requests; NEVER for 睡觉/晚安/再见/拜拜/那我不玩了 (user only); "
+                 "9.self.sleep_now - Sleep/standby/screen off for 我要睡了/睡觉/晚安/再见/拜拜/不玩了/待机/休眠/息屏; DOES NOT power off; "
+                 "10.self.limit_info - Ask today's usage time (今日已用/上限/剩余); "
+                 "11.self.limit_delay N - Extend usage time N minutes when daily limit reached (再延长N分钟); "
+                 "12.self.screen_off_set N - Set screen-off idle seconds (0=off); "
+                 "13.self.screen_off_now - Turn off screen immediately, voice chat continues; "
+                 "14.self.screen_on_now - Turn screen back on. 亮屏/打开屏幕; "
+                 "15.self.alarm_add - Add alarm/countdown/reminder/annual reminder (闹钟/倒计时/提醒/节日); "
+                 "16.self.alarm_list - List alarms and reminders; "
+                 "17.self.alarm_cancel - Cancel alarm/reminder by id or title; "
+                 "18.self.alarm_dismiss - Stop current ringing alarm");
         return 0;
     }
 
@@ -705,8 +884,13 @@ void mcp_handler_process_message(mcp_handler_t *mcp, const char *json, size_t le
                                  "{\"name\":\"self.limit_info\",\"description\":\"Query today's usage time: used/limit/remaining minutes. 今天用了多久/还剩多久.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.limit_delay\",\"description\":\"Extend usage N minutes, needs parent enable. 延长时间/再玩N分钟. Append minutes: self.limit_delay 10\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.screen_off_now\",\"description\":\"Turn off screen now, voice chat continues. 关屏幕/息屏. Touch wakes screen.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.sleep_now\",\"description\":\"Enter sleep/standby/screen off and end chat politely. Use for 我要睡了/睡觉/晚安/休息/再见/拜拜/不玩了/待机/休眠. Does NOT power off (never use poweroff for these).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.screen_on_now\",\"description\":\"Turn the screen back on after it was turned off. Use when user says 亮屏/打开屏幕/把屏幕点亮.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                                 "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation, for 关机/关闭/不玩了/睡觉. NOT for 重启 (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}}"
+                                 "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation ONLY when user explicitly says ??/????/????/????. NEVER call for ??/????/??/??/??/???/??/??/?? (call self.sleep_now). NOT for ?? (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}},"
+                                 "{\"name\":\"self.alarm_add\",\"description\":\"Add alarm, countdown or reminder. ???/???/??. kind=alarm|countdown|reminder|annual; alarm needs time HH:MM and optional date YYYY-MM-DD or days (daily/work/weekend/once); countdown needs minutes; reminder needs date+time; annual needs date MM-DD and time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"time\":{\"type\":\"string\"},\"date\":{\"type\":\"string\"},\"days\":{\"type\":\"string\"},\"minutes\":{\"type\":\"integer\"},\"seconds\":{\"type\":\"integer\"}}},\"annotations\":{\"audience\":[\"user\"]}},"
+                                 "{\"name\":\"self.alarm_list\",\"description\":\"List all alarms, countdowns and reminders. ????/??\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.alarm_cancel\",\"description\":\"Cancel/delete an alarm or reminder by id or title. ??/??????\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"}}}},"
+                                 "{\"name\":\"self.alarm_dismiss\",\"description\":\"Stop the currently ringing alarm. ????/???\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
                                  "]}}}",
                                  (long long)id);
                 if (n < 0 || n >= (int)sizeof(json))

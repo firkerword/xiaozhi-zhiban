@@ -351,6 +351,7 @@ def main():
             (ROOT / "device" / "battery_reminder" / "prebuilt" / "batt_prompt", UPGRADE + "/batt_prompt", 755),
             (ROOT / "device" / "battery_reminder" / "battery_low.wav", UPGRADE + "/battery_low.wav", 644),
             (ROOT / "device" / "battery_reminder" / "battery_full.wav", UPGRADE + "/battery_full.wav", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm.wav", UPGRADE + "/alarm.wav", 644),
             (ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3",
              UPGRADE + "/use_limit_exhausted.mp3", 644),
         ]
@@ -476,10 +477,12 @@ def main():
             (ROOT / "plugins" / "builtin" / "xwplug-files", UPGRADE + "/plugins/xwplug-files"),
             (ROOT / "plugins" / "builtin" / "xwplug-lights", UPGRADE + "/plugins/xwplug-lights"),
             (ROOT / "plugins" / "builtin" / "xwplug-procs", UPGRADE + "/plugins/xwplug-procs"),
+            (ROOT / "plugins" / "builtin" / "xwplug-alarm", UPGRADE + "/plugins/xwplug-alarm"),
             (ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg", UPGRADE + "/plugins/xwplug-wakecfg"),
             (ROOT / "plugins" / "eyes-karen" / "xwplug-eyes", UPGRADE + "/plugins/xwplug-eyes"),
         ]
         updated_plugins = []
+        new_installed_plugins = []
         for local_p, remote_p in plugin_bins:
             if not local_p.exists():
                 continue
@@ -488,6 +491,20 @@ def main():
                 if upload_if_changed(local_p, remote_p, 755):
                     pname = os.path.basename(remote_p)[len("xwplug-"):]
                     updated_plugins.append(pname)
+            elif os.path.basename(remote_p) == "xwplug-alarm":
+                # New builtin plugin: install once on upgrade; if user later uninstalls it,
+                # the marker keeps it uninstalled.
+                rc_m, out_m = tr.run("test -f /var/upgrade/.alarm_plugin_initialized && echo ok")
+                if rc_m == 0 and "ok" in out_m:
+                    continue
+                if args.dry_run:
+                    log("will install new builtin plugin: alarm")
+                    continue
+                if upload_if_changed(local_p, remote_p, 755):
+                    tr.run("touch /var/upgrade/.alarm_plugin_initialized")
+                    new_installed_plugins.append("alarm")
+        if new_installed_plugins and not args.dry_run:
+            log("new builtin plugin uploaded: %s (auto-start within a few seconds)" % ",".join(new_installed_plugins))
         if not args.dry_run:
             for pname in updated_plugins:
                 try:

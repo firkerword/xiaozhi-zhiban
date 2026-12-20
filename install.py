@@ -817,6 +817,9 @@ def main():
         wp = batt_dir / wav_name
         if wp.exists():
             upload_file(transport, wp, UPGRADE + "/" + wav_name, 644, args.dry_run)
+    alarm_wav = ROOT / "device" / "alarm_reminder" / "alarm.wav"
+    if alarm_wav.exists():
+        upload_file(transport, alarm_wav, UPGRADE + "/alarm.wav", 644, args.dry_run)
 
     # 3. wakecfg
     wk = ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg"

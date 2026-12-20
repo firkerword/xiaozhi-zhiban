@@ -31,17 +31,17 @@ DIS3=/var/upgrade/menu_plugin3.disabled
 if [ -f "$DIS3" ]; then
   :
 elif [ -f "$OK3SHOW" ] && [ -f "$OK3STYLE" ]; then
-  mount --bind "$D/show_clock.so" /usr/lib/after_sales.so 2>/dev/null
+  mount --bind "$D/alarm_open.so" /usr/lib/after_sales.so 2>/dev/null
   mount --bind "$D/next_style.so" /usr/lib/enshrine.so 2>/dev/null
   mount --bind "$D/launcher_zh_CN.stage3.str" /usr/local/resource/launcher/s800480_style_1/launcher_zh_CN.str 2>/dev/null
-  echo "$(date) stage3 applied (ok, no sleep entry)" >> "$LOG"
+  echo "$(date) stage3 applied (ok, alarm entry)" >> "$LOG"
 elif [ -f "$TRY3" ]; then
   echo "$(date) stage3 rollback: not all entries confirmed" >> "$LOG"
   rm -f "$TRY3"
   touch "$DIS3"
 else
   touch "$TRY3"
-  mount --bind "$D/show_clock.so" /usr/lib/after_sales.so 2>/dev/null
+  mount --bind "$D/alarm_open.so" /usr/lib/after_sales.so 2>/dev/null
   mount --bind "$D/next_style.so" /usr/lib/enshrine.so 2>/dev/null
   mount --bind "$D/launcher_zh_CN.stage3.str" /usr/local/resource/launcher/s800480_style_1/launcher_zh_CN.str 2>/dev/null
   echo "$(date) stage3 applied (first try)" >> "$LOG"

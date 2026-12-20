@@ -1,0 +1,819 @@
+/**
+ * @file xwplug_alarm.c
+ * @brief 闹钟/倒计时/定时提醒/日程提醒/节日提醒插件
+ *
+ * 端点(经 /api/plugin/alarm/<sub> 访问):
+ *   GET  /list      -> 定时列表
+ *   POST /add       -> 新增定时
+ *   POST /update    -> 修改定时
+ *   POST /delete    -> 删除定时
+ *   POST /toggle    -> 启用/停用
+ *   POST /dismiss   -> 关闭当前响铃
+ *
+ * 数据持久化: /var/upgrade/alarm_items.txt
+ * 运行态摘要: /tmp/alarm_ui.txt (供 xclock 闹钟界面读取)
+ */
+#include "xwplug_common.h"
+#include <fcntl.h>
+#include <time.h>
+#include <ctype.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <sys/file.h>
+#include <sys/time.h>
+#include <sys/wait.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+
+/* 轻量 JSON 字段提取（仅顶层 key，够插件 API 使用） */
+typedef struct {
+    const char *start;
+    size_t len;
+} json_val_t;
+
+static int jget_obj(const char *obj, size_t len, const char *key, json_val_t *out)
+{
+    if (!obj || !key || !out) return 0;
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    size_t plen = strlen(pat);
+    const char *end = obj + len;
+    const char *p = obj;
+    while (p + plen <= end) {
+        const char *q = p;
+        while (q + plen <= end && strncmp(q, pat, plen) != 0) q++;
+        if (q + plen > end) return 0;
+        const char *r = q + plen;
+        while (r < end && (*r == ' ' || *r == '\t' || *r == '\r' || *r == '\n')) r++;
+        if (r < end && *r == ':') {
+            r++;
+            while (r < end && (*r == ' ' || *r == '\t' || *r == '\r' || *r == '\n')) r++;
+            if (r >= end) return 0;
+            if (*r == '"') {
+                r++;
+                const char *s = r;
+                while (r < end && *r != '"') {
+                    if (*r == '\\' && r + 1 < end) r++;
+                    r++;
+                }
+                out->start = s;
+                out->len = (size_t)(r - s);
+                return 1;
+            }
+            const char *s = r;
+            while (r < end && *r != ',' && *r != '}' && *r != ']' && *r != ' ' && *r != '\r' && *r != '\n') r++;
+            out->start = s;
+            out->len = (size_t)(r - s);
+            return 1;
+        }
+        p = q + plen;
+    }
+    return 0;
+}
+
+static int jval_str(const json_val_t *v, char *out, int osz)
+{
+    if (!v || !out || osz <= 0) return 0;
+    size_t n = v->len;
+    if (n > (size_t)osz - 1) n = (size_t)osz - 1;
+    memcpy(out, v->start, n);
+    out[n] = '\0';
+    return 1;
+}
+
+static int jval_int(const json_val_t *v, int64_t *out)
+{
+    if (!v || !out) return 0;
+    char buf[32];
+    int n = (int)(v->len < sizeof(buf) - 1 ? v->len : sizeof(buf) - 1);
+    memcpy(buf, v->start, (size_t)n);
+    buf[n] = '\0';
+    char *ep = NULL;
+    long long val = strtoll(buf, &ep, 10);
+    if (ep == buf) return 0;
+    *out = (int64_t)val;
+    return 1;
+}
+
+static int json_object_get_str(const char *obj, size_t len, const char *key, char *out, int osz)
+{
+    json_val_t v;
+    if (!jget_obj(obj, len, key, &v)) return 0;
+    return jval_str(&v, out, osz) ? 1 : 0;
+}
+
+static int json_object_get_int64(const char *obj, size_t len, const char *key, int64_t *out)
+{
+    json_val_t v;
+    if (!jget_obj(obj, len, key, &v)) return 0;
+    return jval_int(&v, out);
+}
+
+static int json_object_get(const char *obj, size_t len, const char *key, json_val_t *out)
+{
+    return jget_obj(obj, len, key, out) ? 1 : 0;
+}
+
+static int json_val_to_str(const json_val_t *v, char *out, int osz)
+{
+    return jval_str(v, out, osz) ? 1 : 0;
+}
+
+static int json_val_to_int64(const json_val_t *v, int64_t *out)
+{
+    return jval_int(v, out);
+}
+
+#define ALARM_NAME "alarm"
+#define ITEMS_PATH "/var/upgrade/alarm_items.txt"
+#define LOCK_PATH  "/var/upgrade/.alarm.lock"
+#define UI_PATH    "/tmp/alarm_ui.txt"
+#define DISMISS_FLAG "/tmp/alarm_dismiss"
+#define LOG_PATH   "/var/upgrade/alarm.log"
+#define MAX_ITEMS  32
+#define CHIME_BIN  "/var/upgrade/batt_prompt"
+#define CHIME_WAV  "/var/upgrade/alarm.wav"
+
+typedef struct {
+    int id;
+    char kind[16];      /* alarm / countdown / reminder / annual */
+    char title[80];
+    char time[8];       /* HH:MM */
+    char date[16];      /* YYYY-MM-DD (reminder) or MM-DD (annual) */
+    int days;           /* bit0=Sun ... bit6=Sat; 0=once */
+    long epoch;         /* countdown/reminder/one-shot alarm target */
+    int enabled;
+    long last_fire;
+    long created;
+} alarm_item_t;
+
+static void alarm_log(const char *msg)
+{
+    int fd = open(LOG_PATH, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd < 0) return;
+    char line[256];
+    int n = snprintf(line, sizeof(line), "%ld %s\n", (long)time(NULL), msg);
+    if (n > 0) write(fd, line, n);
+    close(fd);
+}
+
+static int lock_open(void)
+{
+    int fd = open(LOCK_PATH, O_CREAT | O_RDWR, 0644);
+    if (fd >= 0) flock(fd, LOCK_EX);
+    return fd;
+}
+
+static void lock_close(int fd)
+{
+    if (fd >= 0) { flock(fd, LOCK_UN); close(fd); }
+}
+
+static int load_items(alarm_item_t *arr, int max)
+{
+    FILE *f = fopen(ITEMS_PATH, "r");
+    if (!f) return 0;
+    char line[512];
+    int n = 0;
+    while (n < max && fgets(line, sizeof(line), f)) {
+        size_t ln = strlen(line);
+        while (ln > 0 && (line[ln - 1] == '\n' || line[ln - 1] == '\r')) line[--ln] = '\0';
+        if (!line[0]) continue;
+        char *fields[10];
+        char *p = line;
+        int fi = 0;
+        while (fi < 10) {
+            fields[fi++] = p;
+            char *bar = strchr(p, '|');
+            if (bar) { *bar = '\0'; p = bar + 1; }
+            else { p = p + strlen(p); if (fi < 10) break; }
+        }
+        if (fi != 10) continue;
+        alarm_item_t it;
+        memset(&it, 0, sizeof(it));
+        it.id = atoi(fields[0]);
+        snprintf(it.kind, sizeof(it.kind), "%s", fields[1]);
+        snprintf(it.title, sizeof(it.title), "%s", fields[2]);
+        snprintf(it.time, sizeof(it.time), "%s", fields[3]);
+        snprintf(it.date, sizeof(it.date), "%s", fields[4]);
+        it.days = atoi(fields[5]);
+        it.epoch = atol(fields[6]);
+        it.enabled = atoi(fields[7]);
+        it.last_fire = atol(fields[8]);
+        it.created = atol(fields[9]);
+        arr[n++] = it;
+    }
+    fclose(f);
+    return n;
+}
+
+static int save_items(const alarm_item_t *arr, int n)
+{
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", ITEMS_PATH);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return -1;
+    for (int i = 0; i < n; i++) {
+        fprintf(f, "%d|%s|%s|%s|%s|%d|%ld|%d|%ld|%ld\n",
+                arr[i].id, arr[i].kind, arr[i].title, arr[i].time, arr[i].date,
+                arr[i].days, arr[i].epoch, arr[i].enabled, arr[i].last_fire, arr[i].created);
+    }
+    fclose(f);
+    return rename(tmp, ITEMS_PATH);
+}
+
+static void clean_text(const char *src, char *dst, int size)
+{
+    int j = 0;
+    if (!src) { dst[0] = '\0'; return; }
+    while (*src && j < size - 1) {
+        unsigned char c = (unsigned char)*src++;
+        if (c == '|' || c == '\r' || c == '\n' || c == '\t' || c == '"' || c == '\\') continue;
+        if (c < 0x20) continue;
+        dst[j++] = (char)c;
+    }
+    dst[j] = '\0';
+    while (j > 0 && dst[j - 1] == ' ') dst[--j] = '\0';
+}
+
+static int parse_hm(const char *s, char out[8])
+{
+    if (!s) return -1;
+    while (*s == ' ') s++;
+    int h = -1, m = -1;
+    if (sscanf(s, "%d:%d", &h, &m) == 2 || sscanf(s, "%2d%2d", &h, &m) == 2) {
+        if (h < 0 || h > 23 || m < 0 || m > 59) return -1;
+        snprintf(out, 8, "%02d:%02d", h, m);
+        return 0;
+    }
+    return -1;
+}
+
+static int parse_days_value(const char *s)
+{
+    if (!s || !s[0]) return -1;
+    if (!strcasecmp(s, "daily") || !strcmp(s, "每天") || !strcmp(s, "每天")) return 127;
+    if (!strcasecmp(s, "work") || !strcmp(s, "工作日")) return 62;
+    if (!strcasecmp(s, "weekend") || !strcmp(s, "周末")) return 65;
+    if (!strcasecmp(s, "once") || !strcmp(s, "一次")) return 0;
+    if (isdigit((unsigned char)s[0]) && !strchr(s, ',')) return atoi(s);
+    int mask = 0;
+    const char *p = s;
+    while (*p) {
+        while (*p == ',' || *p == ' ' || *p == ';') p++;
+        if (!*p) break;
+        if (strncasecmp(p, "sun", 3) == 0) { mask |= 1; p += 3; }
+        else if (strncasecmp(p, "mon", 3) == 0) { mask |= 2; p += 3; }
+        else if (strncasecmp(p, "tue", 3) == 0) { mask |= 4; p += 3; }
+        else if (strncasecmp(p, "wed", 3) == 0) { mask |= 8; p += 3; }
+        else if (strncasecmp(p, "thu", 3) == 0) { mask |= 16; p += 3; }
+        else if (strncasecmp(p, "fri", 3) == 0) { mask |= 32; p += 3; }
+        else if (strncasecmp(p, "sat", 3) == 0) { mask |= 64; p += 3; }
+        else if (isdigit((unsigned char)*p)) {
+            int v = atoi(p);
+            if (v >= 1 && v <= 7) mask |= (1 << (v % 7));
+            while (isdigit((unsigned char)*p)) p++;
+        } else {
+            p++;
+        }
+    }
+    return mask;
+}
+
+static int parse_date_ymd(const char *s, int *y, int *mo, int *d)
+{
+    if (!s) return -1;
+    if (sscanf(s, "%d-%d-%d", y, mo, d) != 3) {
+        if (sscanf(s, "%d/%d/%d", y, mo, d) != 3) return -1;
+    }
+    if (*y < 2000 || *y > 2099 || *mo < 1 || *mo > 12 || *d < 1 || *d > 31) return -1;
+    return 0;
+}
+
+static int parse_date_md(const char *s, int *mo, int *d)
+{
+    if (!s) return -1;
+    if (sscanf(s, "%d-%d", mo, d) != 2) {
+        if (sscanf(s, "%d/%d", mo, d) != 2) return -1;
+    }
+    if (*mo < 1 || *mo > 12 || *d < 1 || *d > 31) return -1;
+    return 0;
+}
+
+static long make_epoch(int y, int mo, int d, const char *hm)
+{
+    struct tm tmv;
+    memset(&tmv, 0, sizeof(tmv));
+    int h = 0, mi = 0;
+    sscanf(hm, "%d:%d", &h, &mi);
+    tmv.tm_year = y - 1900;
+    tmv.tm_mon = mo - 1;
+    tmv.tm_mday = d;
+    tmv.tm_hour = h;
+    tmv.tm_min = mi;
+    tmv.tm_sec = 0;
+    tmv.tm_isdst = -1;
+    time_t t = mktime(&tmv);
+    return (long)t;
+}
+
+static void json_esc(const char *src, char *dst, int size)
+{
+    int j = 0;
+    if (!src) { dst[0] = '\0'; return; }
+    for (int i = 0; src[i] && j < size - 2; i++) {
+        unsigned char c = (unsigned char)src[i];
+        if (c == '"' || c == '\\') { dst[j++] = '\\'; dst[j++] = (char)c; }
+        else if (c == '\n') { dst[j++] = '\\'; dst[j++] = 'n'; }
+        else if (c == '\r') { dst[j++] = '\\'; dst[j++] = 'r'; }
+        else if (c < 0x20) { dst[j++] = ' '; }
+        else dst[j++] = (char)c;
+    }
+    dst[j] = '\0';
+}
+
+static const char *body_str(const char *body, int blen, const char *key, char *out, int osz)
+{
+    out[0] = '\0';
+    if (json_object_get_str(body, (size_t)blen, key, out, osz) != 1) out[0] = '\0';
+    return out;
+}
+
+static int body_has(const char *body, int blen, const char *key, json_val_t *out)
+{
+    return json_object_get(body, (size_t)blen, key, out) == 1;
+}
+
+static void default_title(alarm_item_t *it)
+{
+    if (it->title[0]) return;
+    if (strcmp(it->kind, "countdown") == 0) snprintf(it->title, sizeof(it->title), "倒计时");
+    else if (strcmp(it->kind, "reminder") == 0) snprintf(it->title, sizeof(it->title), "定时提醒");
+    else if (strcmp(it->kind, "annual") == 0) snprintf(it->title, sizeof(it->title), "节日提醒");
+    else snprintf(it->title, sizeof(it->title), "闹钟");
+}
+
+static int apply_fields(alarm_item_t *it, const char *body, int blen, int is_new, char *err, int errsz)
+{
+    char buf[128];
+    json_val_t v;
+    long now = (long)time(NULL);
+
+    if (body_has(body, blen, "kind", &v) || is_new) {
+        if (body_has(body, blen, "kind", &v)) {
+            if (json_val_to_str(&v, buf, sizeof(buf)) != 1) buf[0] = '\0';
+        } else buf[0] = '\0';
+        if (!buf[0]) snprintf(buf, sizeof(buf), "alarm");
+        if (!strcasecmp(buf, "clock") || !strcasecmp(buf, "alarm") || !strcasecmp(buf, "闹钟")) snprintf(it->kind, sizeof(it->kind), "alarm");
+        else if (!strcasecmp(buf, "timer") || !strcasecmp(buf, "countdown") || !strcasecmp(buf, "倒计时")) snprintf(it->kind, sizeof(it->kind), "countdown");
+        else if (!strcasecmp(buf, "schedule") || !strcasecmp(buf, "reminder") || !strcasecmp(buf, "提醒")) snprintf(it->kind, sizeof(it->kind), "reminder");
+        else if (!strcasecmp(buf, "annual") || !strcasecmp(buf, "holiday") || !strcasecmp(buf, "festival") || !strcasecmp(buf, "节日")) snprintf(it->kind, sizeof(it->kind), "annual");
+        else { snprintf(err, errsz, "invalid kind"); return -1; }
+        if (is_new) {
+            it->enabled = 1;
+            it->created = now;
+            it->last_fire = 0;
+            it->days = 127;
+            it->epoch = 0;
+            it->time[0] = '\0';
+            it->date[0] = '\0';
+            it->title[0] = '\0';
+        }
+    }
+
+    if (body_has(body, blen, "title", &v)) {
+        if (json_val_to_str(&v, buf, sizeof(buf)) == 1) clean_text(buf, it->title, sizeof(it->title));
+    }
+
+    if (strcmp(it->kind, "countdown") == 0) {
+        int minutes = 0, seconds = 0;
+        if (body_has(body, blen, "minutes", &v)) { int64_t n = 0; if (json_val_to_int64(&v, &n) == 1) minutes = (int)n; }
+        if (body_has(body, blen, "seconds", &v)) { int64_t n = 0; if (json_val_to_int64(&v, &n) == 1) seconds = (int)n; }
+        if (minutes <= 0 && seconds <= 0) {
+            if (!body_has(body, blen, "minutes", &v) && !is_new) { /* keep old epoch on update */ }
+            else { snprintf(err, errsz, "minutes or seconds required"); return -1; }
+        } else {
+            long dur = (long)minutes * 60L + seconds;
+            if (dur <= 0 || dur > 7L * 86400L) { snprintf(err, errsz, "countdown out of range"); return -1; }
+            it->epoch = now + dur;
+        }
+        if (it->epoch <= 0) { snprintf(err, errsz, "countdown target invalid"); return -1; }
+        it->days = 0;
+    } else if (strcmp(it->kind, "annual") == 0) {
+        char datebuf[32] = "", timebuf[16] = "";
+        if (body_has(body, blen, "date", &v) && json_val_to_str(&v, buf, sizeof(buf)) == 1) clean_text(buf, datebuf, sizeof(datebuf));
+        if (body_has(body, blen, "time", &v) && json_val_to_str(&v, buf, sizeof(buf)) == 1) clean_text(buf, timebuf, sizeof(timebuf));
+        if (!datebuf[0]) snprintf(datebuf, sizeof(datebuf), "%s", it->date);
+        if (!timebuf[0]) snprintf(timebuf, sizeof(timebuf), "%s", it->time);
+        int mo = 0, d = 0, y = 0;
+        if (parse_date_ymd(datebuf, &y, &mo, &d) == 0) {
+            /* YYYY-MM-DD -> MM-DD */
+        } else if (parse_date_md(datebuf, &mo, &d) != 0) {
+            snprintf(err, errsz, "date must be MM-DD"); return -1;
+        }
+        char hm[8];
+        if (parse_hm(timebuf, hm) != 0) { snprintf(err, errsz, "time must be HH:MM"); return -1; }
+        snprintf(it->date, sizeof(it->date), "%02d-%02d", mo, d);
+        snprintf(it->time, sizeof(it->time), "%s", hm);
+        it->days = 0;
+        it->epoch = 0;
+    } else {
+        /* alarm / reminder */
+        char datebuf[32] = "", timebuf[16] = "";
+        if (body_has(body, blen, "date", &v) && json_val_to_str(&v, buf, sizeof(buf)) == 1) clean_text(buf, datebuf, sizeof(datebuf));
+        if (body_has(body, blen, "time", &v) && json_val_to_str(&v, buf, sizeof(buf)) == 1) clean_text(buf, timebuf, sizeof(timebuf));
+        if (!datebuf[0]) snprintf(datebuf, sizeof(datebuf), "%s", it->date);
+        if (!timebuf[0]) snprintf(timebuf, sizeof(timebuf), "%s", it->time);
+        char hm[8];
+        if (parse_hm(timebuf, hm) != 0) { snprintf(err, errsz, "time must be HH:MM"); return -1; }
+        snprintf(it->time, sizeof(it->time), "%s", hm);
+
+        if (strcmp(it->kind, "reminder") == 0) {
+            int y = 0, mo = 0, d = 0;
+            time_t nowt = time(NULL);
+            struct tm tmv;
+            localtime_r(&nowt, &tmv);
+            if (datebuf[0]) {
+                if (parse_date_ymd(datebuf, &y, &mo, &d) != 0) { snprintf(err, errsz, "date must be YYYY-MM-DD"); return -1; }
+            } else {
+                y = tmv.tm_year + 1900; mo = tmv.tm_mon + 1; d = tmv.tm_mday;
+            }
+            snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d", y, mo, d);
+            long ep = make_epoch(y, mo, d, hm);
+            if (ep <= nowt && !datebuf[0]) {
+                /* 未给日期且时间已过: 自动顺延到明天 */
+                ep += 86400L;
+                time_t t2 = (time_t)ep;
+                localtime_r(&t2, &tmv);
+                snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d", tmv.tm_year + 1900, tmv.tm_mon + 1, tmv.tm_mday);
+            }
+            it->epoch = ep;
+            it->days = 0;
+        } else {
+            int has_days = body_has(body, blen, "days", &v);
+            int days_val = -1;
+            if (has_days) {
+                int64_t n = 0;
+                if (json_val_to_int64(&v, &n) == 1) {
+                    days_val = (int)n;
+                } else if (json_val_to_str(&v, buf, sizeof(buf)) == 1) {
+                    days_val = parse_days_value(buf);
+                }
+            }
+            if (body_has(body, blen, "weekdays", &v)) {
+                if (json_val_to_str(&v, buf, sizeof(buf)) == 1) { int dv = parse_days_value(buf); if (dv >= 0) days_val = dv; }
+            }
+            if (datebuf[0]) {
+                int y = 0, mo = 0, d = 0;
+                if (parse_date_ymd(datebuf, &y, &mo, &d) != 0) { snprintf(err, errsz, "date must be YYYY-MM-DD"); return -1; }
+                snprintf(it->date, sizeof(it->date), "%04d-%02d-%02d", y, mo, d);
+                it->epoch = make_epoch(y, mo, d, hm);
+                it->days = 0;
+            } else {
+                it->date[0] = '\0';
+                it->epoch = 0;
+                if (days_val >= 0) it->days = days_val & 127;
+                else if (is_new) it->days = 127;
+            }
+        }
+    }
+    default_title(it);
+    return 0;
+}
+
+/* ---- 本地 HTTP 调用 xclock 闹钟界面 ---- */
+static int local_post_9090(const char *path, const char *json_body)
+{
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct timeval tv = {2, 0};
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons(8090);
+    sa.sin_addr.s_addr = htonl(0x7f000001u);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) { close(fd); return -1; }
+    char req[1024];
+    int blen = json_body ? (int)strlen(json_body) : 0;
+    int n = snprintf(req, sizeof(req),
+                     "POST %s HTTP/1.0\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s",
+                     path, blen, json_body ? json_body : "");
+    if (n > 0) write(fd, req, (size_t)n);
+    char buf[128];
+    (void)read(fd, buf, sizeof(buf));
+    close(fd);
+    return 0;
+}
+
+static void play_chime(void)
+{
+    if (access(CHIME_BIN, X_OK) != 0 || access(CHIME_WAV, R_OK) != 0) return;
+    pid_t p = fork();
+    if (p != 0) return;
+    pid_t p2 = fork();
+    if (p2 == 0) {
+        int nullfd = open("/dev/null", O_RDWR);
+        if (nullfd >= 0) { dup2(nullfd, 1); dup2(nullfd, 2); close(nullfd); }
+        execl(CHIME_BIN, "batt_prompt", "file", CHIME_WAV, (char *)NULL);
+        _exit(127);
+    }
+    _exit(0);
+}
+
+/* ---- 后台定时检查子进程 ---- */
+static void alarm_child(void)
+{
+    prctl(PR_SET_NAME, "xwplug-alarm-t");
+    prctl(PR_SET_PDEATHSIG, SIGKILL);
+    if (getppid() == 1) _exit(0);
+
+    long ring_until = 0;
+    long next_chime = 0;
+    char ring_title[96] = "", ring_text[128] = "";
+    alarm_item_t items[MAX_ITEMS];
+
+    while (1) {
+        long now = (long)time(NULL);
+        time_t tt = (time_t)now;
+        struct tm tmv;
+        localtime_r(&tt, &tmv);
+        char hm_now[8];
+        snprintf(hm_now, sizeof(hm_now), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
+
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        int changed = 0;
+        char fire_title[96] = "", fire_text[128] = "";
+        for (int i = 0; i < n; i++) {
+            alarm_item_t *it = &items[i];
+            if (!it->enabled) continue;
+            int fire = 0;
+            if (strcmp(it->kind, "countdown") == 0 || strcmp(it->kind, "reminder") == 0) {
+                if (it->epoch > 0 && now >= it->epoch && now - it->last_fire >= 5) fire = 1;
+            } else if (strcmp(it->kind, "alarm") == 0) {
+                if (it->epoch > 0) {
+                    if (now >= it->epoch && now - it->last_fire >= 5) fire = 1;
+                } else if (strcmp(it->time, hm_now) == 0) {
+                    int wd_ok = (it->days == 0) || (it->days & (1 << tmv.tm_wday));
+                    if (wd_ok && now - it->last_fire >= 60) fire = 1;
+                }
+            } else if (strcmp(it->kind, "annual") == 0) {
+                char md[8];
+                snprintf(md, sizeof(md), "%02d-%02d", tmv.tm_mon + 1, tmv.tm_mday);
+                if (strcmp(it->date, md) == 0 && strcmp(it->time, hm_now) == 0 && now - it->last_fire >= 3600)
+                    fire = 1;
+            }
+            if (fire) {
+                it->last_fire = now;
+                if (strcmp(it->kind, "countdown") == 0 || strcmp(it->kind, "reminder") == 0 ||
+                    (strcmp(it->kind, "alarm") == 0 && (it->days == 0 || it->epoch > 0))) {
+                    it->enabled = 0;
+                }
+                changed = 1;
+                snprintf(fire_title, sizeof(fire_title), "%s", it->title);
+                const char *kind_cn = "闹钟";
+                if (strcmp(it->kind, "countdown") == 0) kind_cn = "倒计时结束";
+                else if (strcmp(it->kind, "reminder") == 0) kind_cn = "定时提醒";
+                else if (strcmp(it->kind, "annual") == 0) kind_cn = "节日提醒";
+                if (strcmp(it->kind, "alarm") == 0) {
+                    if (it->time[0]) snprintf(fire_text, sizeof(fire_text), "%s · %s", kind_cn, it->time);
+                    else snprintf(fire_text, sizeof(fire_text), "%s", kind_cn);
+                } else {
+                    snprintf(fire_text, sizeof(fire_text), "%s", kind_cn);
+                }
+                alarm_log(fire_text);
+            }
+        }
+        if (changed) save_items(items, n);
+        lock_close(lk);
+
+        if (fire_title[0]) {
+            unlink(DISMISS_FLAG);
+            int rfd = open("/tmp/alarm_ringing", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (rfd >= 0) close(rfd);
+            snprintf(ring_title, sizeof(ring_title), "%s", fire_title);
+            snprintf(ring_text, sizeof(ring_text), "%s", fire_text);
+            ring_until = now + 60;
+            next_chime = now;
+            char esc_title[200], esc_text[260], showj[640];
+            json_esc(ring_title, esc_title, sizeof(esc_title));
+            json_esc(ring_text, esc_text, sizeof(esc_text));
+            snprintf(showj, sizeof(showj),
+                     "{\"title\":\"闹钟提醒\",\"text\":\"%s\",\"sub\":\"%s\"}", esc_title, esc_text);
+            local_post_9090("/api/alarm/show", showj);
+        }
+
+        if (ring_until > 0) {
+            if (access(DISMISS_FLAG, F_OK) == 0 || now > ring_until) {
+                unlink(DISMISS_FLAG);
+                unlink("/tmp/alarm_ringing");
+                ring_until = 0;
+                local_post_9090("/api/alarm/hide", "{}");
+                ring_title[0] = '\0';
+                ring_text[0] = '\0';
+            } else if (now >= next_chime) {
+                play_chime();
+                next_chime = now + 4;
+            }
+        }
+
+        /* 写 UI 摘要文件（/tmp tmpfs, 1s 刷新无闪存磨损） */
+        FILE *uf = fopen(UI_PATH, "w");
+        if (uf) {
+            fprintf(uf, "ring=%d\n", ring_until > 0 ? 1 : 0);
+            fprintf(uf, "ring_title=%s\n", ring_title);
+            fprintf(uf, "ring_text=%s\n", ring_text);
+            int line_no = 0;
+            for (int i = 0; i < n && line_no < 5; i++) {
+                alarm_item_t *it = &items[i];
+                if (!it->enabled) continue;
+                char desc[160] = "";
+                if (strcmp(it->kind, "alarm") == 0) {
+                    if (it->epoch > 0) {
+                        time_t ft = (time_t)it->epoch;
+                        struct tm ftm;
+                        localtime_r(&ft, &ftm);
+                        snprintf(desc, sizeof(desc), "%02d-%02d %02d:%02d %s", ftm.tm_mon + 1, ftm.tm_mday, ftm.tm_hour, ftm.tm_min, it->title);
+                    } else {
+                        const char *d = "每天";
+                        if (it->days == 62) d = "工作日";
+                        else if (it->days == 65) d = "周末";
+                        else if (it->days == 0) d = "一次";
+                        else if (it->days > 0 && it->days != 127) d = "自定义";
+                        snprintf(desc, sizeof(desc), "%s %s %s", d, it->time, it->title);
+                    }
+                } else if (strcmp(it->kind, "countdown") == 0) {
+                    long rem = it->epoch - now;
+                    if (rem < 0) rem = 0;
+                    snprintf(desc, sizeof(desc), "倒计时 %02ld:%02ld %s", rem / 60, rem % 60, it->title);
+                } else if (strcmp(it->kind, "reminder") == 0) {
+                    snprintf(desc, sizeof(desc), "%s %s %s", it->date, it->time, it->title);
+                } else {
+                    snprintf(desc, sizeof(desc), "每年 %s %s %s", it->date, it->time, it->title);
+                }
+                fprintf(uf, "line%d=%s\n", line_no + 1, desc);
+                line_no++;
+            }
+            for (int k = line_no + 1; k <= 5; k++) fprintf(uf, "line%d=\n", k);
+            fclose(uf);
+        }
+
+        sleep(1);
+    }
+}
+
+int plug_init(void)
+{
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm_child();
+        _exit(0);
+    }
+    return 0;
+}
+
+/* ---- 请求处理 ---- */
+static void put_item_json(const alarm_item_t *it, char *out, int outsz)
+{
+    char t[160];
+    json_esc(it->title, t, sizeof(t));
+    snprintf(out, outsz,
+             "{\"id\":%d,\"kind\":\"%s\",\"title\":\"%s\",\"time\":\"%s\",\"date\":\"%s\","
+             "\"days\":%d,\"epoch\":%ld,\"enabled\":%d,\"last_fire\":%ld}",
+             it->id, it->kind, t, it->time, it->date, it->days, it->epoch,
+             it->enabled, it->last_fire);
+}
+
+int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
+{
+    if (strcmp(req->path, "/list") == 0 && strcmp(req->method, "GET") == 0) {
+        alarm_item_t items[MAX_ITEMS];
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        lock_close(lk);
+        int pos = snprintf(resp, resp_size, "{\"ok\":true,\"now\":%ld,\"items\":[", (long)time(NULL));
+        for (int i = 0; i < n && pos < resp_size - 200; i++) {
+            char one[384];
+            put_item_json(&items[i], one, sizeof(one));
+            if (i) APPEND_PRINTF(resp, pos, resp_size, ",");
+            APPEND_PRINTF(resp, pos, resp_size, "%s", one);
+        }
+        APPEND_PRINTF(resp, pos, resp_size, "]}");
+        return 200;
+    }
+
+    if ((strcmp(req->path, "/add") == 0 || strcmp(req->path, "/update") == 0) && strcmp(req->method, "POST") == 0) {
+        int is_update = (strcmp(req->path, "/update") == 0);
+        alarm_item_t items[MAX_ITEMS];
+        char err[64] = "";
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        int idx = -1;
+        int target_id = -1;
+        if (is_update) {
+            json_val_t v;
+            if (json_object_get(req->body, (size_t)req->body_len, "id", &v) == 1) {
+                int64_t idv = -1;
+                if (json_val_to_int64(&v, &idv) == 1) target_id = (int)idv;
+            }
+            for (int i = 0; i < n; i++) if (items[i].id == target_id) { idx = i; break; }
+            if (idx < 0) { lock_close(lk); snprintf(resp, resp_size, "{\"error\":\"item not found\"}"); return 404; }
+        } else {
+            if (n >= MAX_ITEMS) { lock_close(lk); snprintf(resp, resp_size, "{\"error\":\"too many items\"}"); return 400; }
+            int max_id = 0;
+            for (int i = 0; i < n; i++) if (items[i].id > max_id) max_id = items[i].id;
+            idx = n++;
+            memset(&items[idx], 0, sizeof(items[idx]));
+            items[idx].id = max_id + 1;
+        }
+        if (apply_fields(&items[idx], req->body, req->body_len, !is_update, err, sizeof(err)) != 0) {
+            lock_close(lk);
+            snprintf(resp, resp_size, "{\"error\":\"%s\"}", err[0] ? err : "invalid fields");
+            return 400;
+        }
+        if (is_update) {
+            /* enabled 可选 */
+            json_val_t ev;
+            if (json_object_get(req->body, (size_t)req->body_len, "enabled", &ev) == 1) {
+                int64_t nv = 1;
+                if (json_val_to_int64(&ev, &nv) == 1) items[idx].enabled = nv ? 1 : 0;
+            }
+        }
+        int rc = save_items(items, n);
+        lock_close(lk);
+        if (rc != 0) { snprintf(resp, resp_size, "{\"error\":\"save failed\"}"); return 500; }
+        char one[384];
+        put_item_json(&items[idx], one, sizeof(one));
+        snprintf(resp, resp_size, "{\"ok\":true,\"item\":%s}", one);
+        return 200;
+    }
+
+    if (strcmp(req->path, "/delete") == 0 && strcmp(req->method, "POST") == 0) {
+        json_val_t v;
+        int target = -1;
+        if (json_object_get(req->body, (size_t)req->body_len, "id", &v) == 1) {
+            int64_t iv = -1; if (json_val_to_int64(&v, &iv) == 1) target = (int)iv;
+        }
+        alarm_item_t items[MAX_ITEMS];
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        int out_n = 0, found = 0;
+        for (int i = 0; i < n; i++) {
+            if (items[i].id == target) { found = 1; continue; }
+            items[out_n++] = items[i];
+        }
+        if (found) save_items(items, out_n);
+        lock_close(lk);
+        if (!found) { snprintf(resp, resp_size, "{\"error\":\"item not found\"}"); return 404; }
+        snprintf(resp, resp_size, "{\"ok\":true,\"deleted\":%d}", target);
+        return 200;
+    }
+
+    if (strcmp(req->path, "/toggle") == 0 && strcmp(req->method, "POST") == 0) {
+        json_val_t v;
+        int target = -1, enable = -1;
+        if (json_object_get(req->body, (size_t)req->body_len, "id", &v) == 1) {
+            int64_t iv = -1; if (json_val_to_int64(&v, &iv) == 1) target = (int)iv;
+        }
+        if (json_object_get(req->body, (size_t)req->body_len, "enabled", &v) == 1) {
+            int64_t iv = 1; if (json_val_to_int64(&v, &iv) == 1) enable = iv ? 1 : 0;
+        }
+        alarm_item_t items[MAX_ITEMS];
+        int lk = lock_open();
+        int n = load_items(items, MAX_ITEMS);
+        int idx = -1;
+        for (int i = 0; i < n; i++) if (items[i].id == target) { idx = i; break; }
+        if (idx < 0) { lock_close(lk); snprintf(resp, resp_size, "{\"error\":\"item not found\"}"); return 404; }
+        items[idx].enabled = (enable >= 0) ? enable : !items[idx].enabled;
+        if (items[idx].enabled && strcmp(items[idx].kind, "countdown") == 0 && items[idx].epoch <= (long)time(NULL)) {
+            items[idx].epoch = (long)time(NULL) + 25 * 60;
+        }
+        save_items(items, n);
+        lock_close(lk);
+        char one[384];
+        put_item_json(&items[idx], one, sizeof(one));
+        snprintf(resp, resp_size, "{\"ok\":true,\"item\":%s}", one);
+        return 200;
+    }
+
+    if (strcmp(req->path, "/dismiss") == 0 && strcmp(req->method, "POST") == 0) {
+        int fd = open(DISMISS_FLAG, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) close(fd);
+        snprintf(resp, resp_size, "{\"ok\":true}");
+        return 200;
+    }
+
+    if (strcmp(req->path, "/status") == 0 && strcmp(req->method, "GET") == 0) {
+        int ringing = (access(DISMISS_FLAG, F_OK) != 0 && access("/tmp/alarm_ringing", F_OK) == 0) ? 1 : 0;
+        snprintf(resp, resp_size, "{\"ok\":true,\"ringing\":%s}", ringing ? "true" : "false");
+        return 200;
+    }
+
+    snprintf(resp, resp_size, "{\"error\":\"not found\",\"path\":\"%s\"}", req->path);
+    return 404;
+}
+
+XWPLUG_MAIN(ALARM_NAME)
