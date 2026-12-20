@@ -1846,18 +1846,32 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         '<a href="/api/files/download?path='+encodeURIComponent(full)+'" target="_blank" rel="noopener">'+esc(f.name)+'</a>';
       return '<tr><td style="font-weight:650;word-break:break-all">'+nameCell+'</td><td class="num">'+(f.is_dir?'目录':esc(fmtSize(f.size)))+'</td><td class="num">'+esc(fmtTime(f.mtime))+'</td><td class="num">'+(f.is_dir?'':'<button class="btn sm danger" data-del="'+esc(full)+'" type="button">删除</button>')+'</td></tr>';
     }).join('');
-    box.innerHTML = '<div class="card-head"><h2>设备文件</h2><span class="hint">/var/upgrade 可写空间</span></div>' +
-      '<div class="actions" style="margin-bottom:12px"><input id="filePath" class="input" type="text" value="'+esc(state.filesPath)+'" style="flex:1 1 240px"><button class="btn sm primary" id="fileGo" type="button">前往</button><button class="btn sm" id="fileUp" type="button">上一级</button><button class="btn sm" id="fileRefresh" type="button">刷新</button></div>' +
+    var spaceHint = (r.free_kb != null) ? ('可用 ' + fmtSize((r.free_kb || 0) * 1024) + ' / 总计 ' + fmtSize((r.total_kb || 0) * 1024)) : '/var/upgrade 可写空间';
+    if(r.truncated) spaceHint += ' · 文件列表已截断';
+    box.innerHTML = '<div class="card-head"><h2>设备文件</h2><span class="hint">' + esc(spaceHint) + '</span></div>' +
+      '<div class="actions" style="margin-bottom:12px"><input id="filePath" class="input" type="text" value="'+esc(state.filesPath)+'" style="flex:1 1 240px"><button class="btn sm primary" id="fileGo" type="button">前往</button><button class="btn sm" id="fileUp" type="button">上一级</button><button class="btn sm" id="fileRefresh" type="button">刷新</button><button class="btn sm" id="fileCleanup" type="button">清理垃圾文件</button></div>' +
       '<div class="actions" style="margin-bottom:12px"><input id="fileInput" type="file" style="font-size:12px;color:var(--dim)"><button class="btn sm" id="fileUpload" type="button">上传到当前目录</button></div>' +
       '<div class="table-wrap"><table><thead><tr><th>名称</th><th style="text-align:right">大小</th><th style="text-align:right">修改时间</th><th style="text-align:right">操作</th></tr></thead><tbody>' +
       (rows || '<tr><td colspan="4" style="text-align:center;color:var(--dim);padding:18px">空目录</td></tr>') + '</tbody></table></div>';
     bind('fileGo', function(){ state.filesPath = ($('filePath').value||'').trim() || '/var/upgrade'; loadFiles(); });
     bind('fileUp', function(){ var p=state.filesPath.replace(/\/+$/,''), i=p.lastIndexOf('/'); state.filesPath = i>0 ? p.slice(0,i) : '/'; loadFiles(); });
     bind('fileRefresh', function(){ loadFiles(); });
+    bind('fileCleanup', async function(){
+      if(!confirm('确定清理设备垃圾文件？将清理旧版残留/临时文件，并裁剪超大日志。')) return;
+      var btn = $('fileCleanup'); btnBusy(btn, true, '清理中…');
+      try{
+        var cr = await getJson('/api/files/cleanup', jsonOpts('POST', {}));
+        var bytes = Math.max(0, Number(cr.cleaned_bytes) || 0);
+        var freed = bytes >= 1048576 ? (bytes / 1048576).toFixed(2) + ' MB' : (bytes / 1024).toFixed(1) + ' KB';
+        toast('清理完成，释放 ' + freed);
+        loadFiles();
+      }catch(e){ btnBusy(btn, false, '清理垃圾文件'); toast('清理失败：' + e.message); }
+    });
     bind('fileUpload', async function(){
       var inp = $('fileInput'), btn = $('fileUpload');
       if(!inp || !inp.files || !inp.files.length){ toast('请先选择文件'); return; }
       var file = inp.files[0];
+      if(files.some(function(f){ return !f.is_dir && f.name === file.name; }) && !confirm('当前目录已存在同名文件「' + file.name + '」，确定覆盖吗？')) return;
       var dir = state.filesPath.replace(/\/+$/,'');
       var rel = dir === '/var/upgrade' ? file.name : (dir.indexOf('/var/upgrade/') === 0 ? dir.slice('/var/upgrade/'.length) + '/' + file.name : file.name);
       btnBusy(btn, true, '上传中…');
@@ -1944,17 +1958,28 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         }
         return '<tr><td style="font-weight:650">'+esc(p.name||'--')+'</td><td class="num">'+esc(p.pid||'--')+'</td><td class="num">'+(p.rss?esc(fmtSize((p.rss||0)*1024)):'--')+'</td><td>'+(p.running?pill('运行中','ok'):pill('未运行','muted'))+'</td><td>'+esc(p.category||'--')+'</td><td>'+esc(p.desc||'--')+'</td><td><div class="actions" style="gap:5px;flex-wrap:nowrap">'+btns+'</div></td></tr>';
       }).join('');
-      box.innerHTML = '<div class="card-head"><h2>设备进程</h2><div class="actions"><span class="hint">按内存占用排序 · ' + procs.length + ' 个 · 可控进程支持启动/停止/重启</span><button class="btn sm" id="procRefresh" type="button">刷新</button></div></div>' +
+      var memHint = '';
+      if(d.mem_total_kb){
+        var usedKb = Math.max(0, Number(d.mem_total_kb) - Number(d.mem_available_kb || d.mem_free_kb || 0));
+        memHint = ' · 内存 ' + fmtSize(usedKb * 1024) + ' / ' + fmtSize(Number(d.mem_total_kb) * 1024);
+      }
+      box.innerHTML = '<div class="card-head"><h2>设备进程</h2><div class="actions"><span class="hint">按内存占用排序 · ' + procs.length + ' 个' + memHint + ' · 可控进程支持启动/停止/重启</span><button class="btn sm" id="procRefresh" type="button">刷新</button></div></div>' +
         '<div class="table-wrap"><table style="min-width:880px"><thead><tr><th>进程</th><th style="text-align:right">PID</th><th style="text-align:right">内存</th><th>状态</th><th>分类</th><th>说明</th><th>操作</th></tr></thead><tbody>' +
         (rows || '<tr><td colspan="7" style="text-align:center;color:var(--dim);padding:18px">暂无数据</td></tr>') + '</tbody></table></div>';
       bind('procRefresh', function(){ loadProcesses(); });
       box.querySelectorAll('[data-proc]').forEach(function(b){ b.addEventListener('click', async function(){
         var action = b.getAttribute('data-proc'), name = b.getAttribute('data-name'), cat = b.getAttribute('data-cat');
         var actLabel = action === 'stop' ? '停止' : (action === 'restart' ? '重启' : '启动');
-        var warn = (action !== 'start' && (cat === '核心' || cat === '系统')) ? '\n\n该进程属于核心/系统进程，操作可能影响设备功能，请再次确认。' : '';
+        var isCritical = (action !== 'start' && (cat === '核心' || cat === '系统'));
+        var warn = isCritical ? '\n\n该进程属于核心/系统进程，操作可能影响设备功能，请再次确认。' : '';
         if(!confirm('确定' + actLabel + '进程「' + name + '」？' + warn)) return;
+        if(isCritical && !confirm('再次确认：' + actLabel + '核心/系统进程「' + name + '」？')) return;
         var oldText = b.textContent; btnBusy(b, true, '处理中…');
-        try{ await getJson('/api/processes/control', jsonOpts('POST', {name:name, action:action})); toast('已发送' + actLabel + '指令'); loadProcesses(); }
+        try{
+          var cr = await getJson('/api/processes/control', jsonOpts('POST', {name:name, action:action}));
+          if(cr && cr.ok === false) throw new Error((cr.error || ('rc=' + cr.rc)));
+          toast('已发送' + actLabel + '指令'); loadProcesses();
+        }
         catch(e){ btnBusy(b, false, oldText); toast('操作失败：'+e.message); }
       });});
     }catch(e){ box.innerHTML = '<div class="card-head"><h2>设备进程</h2></div><div class="err">读取失败：' + esc(e.message) + '</div>'; }

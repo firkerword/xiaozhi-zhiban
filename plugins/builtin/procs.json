@@ -1,11 +1,11 @@
 {
   "id": "procs",
   "name": "进程管理",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "type": "xwplug",
   "description": "设备进程清单查看与启停控制（内置插件）",
   "plugin_name": "procs",
   "plugin_binary": "builtin/xwplug-procs",
-  "plugin_size": 55108,
-  "plugin_sha256": "830672b12fc68dc11d0ca523331da4a37352a0ed98a34da2b17654e0376c9ba8"
+  "plugin_size": 55816,
+  "plugin_sha256": "f89fe5f472ad48260d22c06347fc4309e470821e1d959f6ea1201f0babd021cd"
 }

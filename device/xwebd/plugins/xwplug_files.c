@@ -18,6 +18,8 @@
 #include <limits.h>
 #include <fcntl.h>
 #include <time.h>
+#include <strings.h>
+#include <sys/vfs.h>
 
 #define FILES_BASE_DIR    "/var/upgrade"
 #define FILES_BASE_DIR_LEN (sizeof(FILES_BASE_DIR) - 1)
@@ -142,6 +144,21 @@ static int query_get(const char *query, const char *key, char *out, int out_size
 
 /* ---- 各端点 ---- */
 
+typedef struct {
+    char name[256];
+    long size;
+    long mtime;
+    int is_dir;
+} file_entry_t;
+
+static int file_entry_cmp(const void *a, const void *b)
+{
+    const file_entry_t *x = (const file_entry_t *)a;
+    const file_entry_t *y = (const file_entry_t *)b;
+    if (x->is_dir != y->is_dir) return y->is_dir - x->is_dir;
+    return strcasecmp(x->name, y->name);
+}
+
 static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
 {
     char path_val[PATH_MAX] = "";
@@ -159,35 +176,51 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         return 404;
     }
 
-    char esc_path[PATH_MAX];
-    json_escape(resolved, esc_path, sizeof(esc_path));
-
-    int len = 0;
-    APPEND_PRINTF(resp, len, resp_size, "{\"path\":\"%s\",\"files\":[", esc_path);
-
+    enum { MAX_LIST = 240 };
+    file_entry_t *entries = (file_entry_t *)malloc(sizeof(file_entry_t) * MAX_LIST);
+    if (!entries) { closedir(dir); snprintf(resp, resp_size, "{\"error\":\"out of memory\"}"); return 500; }
+    int count = 0, truncated = 0;
     struct dirent *ent;
-    int first = 1;
     while ((ent = readdir(dir)) != NULL) {
         if (!strcmp(ent->d_name, ".") || !strcmp(ent->d_name, "..")) continue;
-
+        if (count >= MAX_LIST) { truncated = 1; break; }
         char full_path[PATH_MAX];
         snprintf(full_path, sizeof(full_path), "%s/%s", resolved, ent->d_name);
         struct stat st;
         if (stat(full_path, &st) != 0) continue;
-
-        if (!first) APPEND_PRINTF(resp, len, resp_size, ",");
-        first = 0;
-
-        char esc_name[512];
-        json_escape(ent->d_name, esc_name, sizeof(esc_name));
-        APPEND_PRINTF(resp, len, resp_size,
-            "{\"name\":\"%s\",\"size\":%ld,\"is_dir\":%s,\"mtime\":%ld}",
-            esc_name, (long)st.st_size, S_ISDIR(st.st_mode) ? "true" : "false", (long)st.st_mtime);
-
-        if (len >= resp_size - 256) break; /* 防溢出截断(与内置同策略) */
+        file_entry_t *fe = &entries[count++];
+        snprintf(fe->name, sizeof(fe->name), "%s", ent->d_name);
+        fe->size = (long)st.st_size;
+        fe->mtime = (long)st.st_mtime;
+        fe->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
     }
     closedir(dir);
+    qsort(entries, (size_t)count, sizeof(file_entry_t), file_entry_cmp);
+
+    unsigned long long total_kb = 0, free_kb = 0;
+    struct statfs sfs;
+    if (statfs(resolved, &sfs) == 0) {
+        unsigned long long bs = (unsigned long long)sfs.f_bsize;
+        total_kb = (unsigned long long)sfs.f_blocks * bs / 1024ull;
+        free_kb = (unsigned long long)sfs.f_bavail * bs / 1024ull;
+    }
+
+    char esc_path[PATH_MAX];
+    json_escape(resolved, esc_path, sizeof(esc_path));
+    int len = 0;
+    APPEND_PRINTF(resp, len, resp_size,
+                  "{\"path\":\"%s\",\"total_kb\":%llu,\"free_kb\":%llu,\"truncated\":%s,\"files\":[",
+                  esc_path, total_kb, free_kb, truncated ? "true" : "false");
+    for (int i = 0; i < count; i++) {
+        if (len >= resp_size - 384) { truncated = 1; break; }
+        char esc_name[512];
+        json_escape(entries[i].name, esc_name, sizeof(esc_name));
+        APPEND_PRINTF(resp, len, resp_size, "%s{\"name\":\"%s\",\"size\":%ld,\"is_dir\":%s,\"mtime\":%ld}",
+            i ? "," : "", esc_name, entries[i].size,
+            entries[i].is_dir ? "true" : "false", entries[i].mtime);
+    }
     APPEND_PRINTF(resp, len, resp_size, "]}");
+    free(entries);
     return 200;
 }
 

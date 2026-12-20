@@ -13,6 +13,7 @@
 #include "xwplug_common.h"
 #include <sys/wait.h>
 #include <dirent.h>
+#include <limits.h>
 
 typedef struct {
     const char *name;
@@ -97,8 +98,21 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
     }
     closedir(d);
 
+    long mem_total = 0, mem_free = 0, mem_avail = 0;
+    FILE *mf = fopen("/proc/meminfo", "r");
+    if (mf) {
+        char ml[160];
+        while (fgets(ml, sizeof(ml), mf)) {
+            if (strncmp(ml, "MemTotal:", 9) == 0) mem_total = atol(ml + 9);
+            else if (strncmp(ml, "MemFree:", 8) == 0) mem_free = atol(ml + 8);
+            else if (strncmp(ml, "MemAvailable:", 13) == 0) mem_avail = atol(ml + 13);
+        }
+        fclose(mf);
+    }
     int pos = 0;
-    APPEND_PRINTF(resp, pos, resp_size, "{\"processes\":[");
+    APPEND_PRINTF(resp, pos, resp_size,
+                  "{\"mem_total_kb\":%ld,\"mem_free_kb\":%ld,\"mem_available_kb\":%ld,\"processes\":[",
+                  mem_total, mem_free, mem_avail);
     int first = 1;
     for (int i = 0; k_known[i].name; i++) {
         const char *pname = k_known[i].name;
@@ -130,6 +144,16 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
     return 200;
 }
 
+static const char *find_exec_path(const char *name, char *out, int outsz)
+{
+    static const char *prefixes[] = { "/var/upgrade/", "/usr/bin/", "/usr/sbin/", "/bin/", "/sbin/", NULL };
+    for (int i = 0; prefixes[i]; i++) {
+        snprintf(out, (size_t)outsz, "%s%s", prefixes[i], name);
+        if (access(out, X_OK) == 0) return out;
+    }
+    return NULL;
+}
+
 static int ep_control(const xwplug_req_t *req, char *resp, int resp_size)
 {
     char name[64] = "";
@@ -146,24 +170,32 @@ static int ep_control(const xwplug_req_t *req, char *resp, int resp_size)
     if (!info->controllable) { snprintf(resp, resp_size, "{\"error\":\"Process not controllable\"}"); return 403; }
 
     if (strcmp(action, "stop") == 0) {
-        char cmd[128];
-        snprintf(cmd, sizeof(cmd), "killall %s 2>/dev/null", name);
-        int rc = system(cmd);
-        snprintf(resp, resp_size, "{\"ok\":true,\"action\":\"stop\",\"name\":\"%s\",\"rc\":%d}", name, rc);
+        char cmd[160];
+        snprintf(cmd, sizeof(cmd), "killall %s 2>/dev/null || kill $(pidof %s) 2>/dev/null", name, name);
+        int code = system(cmd);
+        int erc = WIFEXITED(code) ? WEXITSTATUS(code) : -1;
+        snprintf(resp, resp_size, "{\"ok\":%s,\"action\":\"stop\",\"name\":\"%s\",\"rc\":%d}",
+                 erc == 0 ? "true" : "false", name, erc);
         return 200;
     }
     if (strcmp(action, "start") == 0 || strcmp(action, "restart") == 0) {
+        char path[PATH_MAX];
+        if (!find_exec_path(name, path, sizeof(path))) {
+            snprintf(resp, resp_size, "{\"error\":\"executable not found\",\"name\":\"%s\"}", name);
+            return 404;
+        }
         if (strcmp(action, "restart") == 0) {
-            char cmd[128];
-            snprintf(cmd, sizeof(cmd), "killall %s 2>/dev/null", name);
+            char cmd[160];
+            snprintf(cmd, sizeof(cmd), "killall %s 2>/dev/null || kill $(pidof %s) 2>/dev/null", name, name);
             system(cmd);
             usleep(500000);
         }
-        char cmd[128];
-        snprintf(cmd, sizeof(cmd), "/usr/bin/%s &", name);
-        int rc = system(cmd);
-        snprintf(resp, resp_size, "{\"ok\":%s,\"action\":\"%s\",\"name\":\"%s\",\"rc\":%d}",
-                 rc == 0 ? "true" : "false", action, name, rc);
+        char cmd[PATH_MAX + 64];
+        snprintf(cmd, sizeof(cmd), "%s >/dev/null 2>&1 &", path);
+        int code = system(cmd);
+        int erc = WIFEXITED(code) ? WEXITSTATUS(code) : -1;
+        snprintf(resp, resp_size, "{\"ok\":%s,\"action\":\"%s\",\"name\":\"%s\",\"path\":\"%s\",\"rc\":%d}",
+                 erc == 0 ? "true" : "false", action, name, path, erc);
         return 200;
     }
     snprintf(resp, resp_size, "{\"error\":\"Invalid action\"}");
