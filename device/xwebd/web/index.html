@@ -717,7 +717,12 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           '<button class="btn sm" data-alarm-edit="' + it.id + '" type="button">编辑</button>' +
           '<button class="btn sm danger" data-alarm-del="' + it.id + '" type="button">删除</button></div></div>';
       }).join('');
+      var acfg = (doc && doc.config) || {};
+      var voiceOn = acfg.voice_enable !== 0;
+      var chimeOn = acfg.chime_enable !== 0;
       return '<div class="detail plugin-settings alarm-panel">' +
+        '<div class="set-row"><span>语音播报（闹钟/倒计时/提醒到点语音提示）</span><input id="plgAlarmVoice" class="switch" type="checkbox"' + (voiceOn ? ' checked' : '') + '></div>' +
+        '<div class="set-row"><span>响铃提示音</span><input id="plgAlarmChime" class="switch" type="checkbox"' + (chimeOn ? ' checked' : '') + '></div>' +
         '<div class="set-grid alarm-form">' +
           '<label class="field">类型<select id="plgAlarmKind"><option value="alarm">闹钟</option><option value="countdown">倒计时</option><option value="reminder">定时提醒</option><option value="annual">节日提醒</option></select></label>' +
           '<label class="field">名称<input id="plgAlarmTitle" type="text" placeholder="例如 起床 / 喝水 / 国庆节"></label>' +
@@ -877,6 +882,18 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       }
       kindSel.addEventListener('change', syncAlarmFields);
       syncAlarmFields();
+      function bindAlarmCfg(id, key, label){
+        var el = $(id); if(!el) return;
+        el.addEventListener('change', async function(){
+          var body = {}; body[key] = el.checked ? 1 : 0;
+          try{
+            await getJson('/api/plugin/alarm/config', jsonOpts('POST', body));
+            toast((el.checked ? '已开启' : '已关闭') + label);
+          }catch(e){ el.checked = !el.checked; toast('设置失败：' + e.message); }
+        });
+      }
+      bindAlarmCfg('plgAlarmVoice', 'voice_enable', '闹钟语音播报');
+      bindAlarmCfg('plgAlarmChime', 'chime_enable', '响铃提示音');
       bind('plgAlarmReset', resetAlarmForm);
       bind('plgAlarmPomo', async function(){
         try{

@@ -508,19 +508,34 @@ static int local_post_9090(const char *path, const char *json_body)
     return 0;
 }
 
-static void play_chime(void)
+static void play_audio_file(const char *path)
 {
-    if (access(CHIME_BIN, X_OK) != 0 || access(CHIME_WAV, R_OK) != 0) return;
+    if (!path || !path[0]) return;
+    if (access(CHIME_BIN, X_OK) != 0 || access(path, R_OK) != 0) return;
     pid_t p = fork();
     if (p != 0) return;
     pid_t p2 = fork();
     if (p2 == 0) {
         int nullfd = open("/dev/null", O_RDWR);
         if (nullfd >= 0) { dup2(nullfd, 1); dup2(nullfd, 2); close(nullfd); }
-        execl(CHIME_BIN, "batt_prompt", "file", CHIME_WAV, (char *)NULL);
+        execl(CHIME_BIN, "batt_prompt", "file", path, (char *)NULL);
         _exit(127);
     }
     _exit(0);
+}
+
+static void play_chime(void)
+{
+    play_audio_file(CHIME_WAV);
+}
+
+static void play_voice_for_kind(const char *kind)
+{
+    const char *p = "/var/upgrade/alarm_voice_alarm.wav";
+    if (kind && strcmp(kind, "countdown") == 0) p = "/var/upgrade/alarm_voice_countdown.wav";
+    else if (kind && strcmp(kind, "reminder") == 0) p = "/var/upgrade/alarm_voice_reminder.wav";
+    else if (kind && strcmp(kind, "annual") == 0) p = "/var/upgrade/alarm_voice_annual.wav";
+    play_audio_file(p);
 }
 
 /* ---- 后台定时检查子进程 ---- */
@@ -546,7 +561,7 @@ static void alarm_child(void)
         int lk = lock_open();
         int n = load_items(items, MAX_ITEMS);
         int changed = 0;
-        char fire_title[96] = "", fire_text[128] = "";
+        char fire_title[96] = "", fire_text[128] = "", fire_kind[16] = "";
         for (int i = 0; i < n; i++) {
             alarm_item_t *it = &items[i];
             if (!it->enabled) continue;
@@ -573,6 +588,7 @@ static void alarm_child(void)
                     it->enabled = 0;
                 }
                 changed = 1;
+                snprintf(fire_kind, sizeof(fire_kind), "%s", it->kind);
                 snprintf(fire_title, sizeof(fire_title), "%s", it->title);
                 const char *kind_cn = "闹钟";
                 if (strcmp(it->kind, "countdown") == 0) kind_cn = "倒计时结束";
@@ -604,6 +620,17 @@ static void alarm_child(void)
             snprintf(showj, sizeof(showj),
                      "{\"title\":\"闹钟提醒\",\"text\":\"%s\",\"sub\":\"%s\"}", esc_title, esc_text);
             local_post_9090("/api/alarm/show", showj);
+            int voice_en = xwplug_conf_get("alarm", "voice_enable", 1);
+            int chime_en = xwplug_conf_get("alarm", "chime_enable", 1);
+            if (voice_en) {
+                play_voice_for_kind(fire_kind);
+                next_chime = now + (chime_en ? 3 : 0);
+            } else if (chime_en) {
+                play_chime();
+                next_chime = now + 4;
+            } else {
+                next_chime = now + 4;
+            }
         }
 
         if (ring_until > 0) {
@@ -615,7 +642,8 @@ static void alarm_child(void)
                 ring_title[0] = '\0';
                 ring_text[0] = '\0';
             } else if (now >= next_chime) {
-                play_chime();
+                if (xwplug_conf_get("alarm", "chime_enable", 1))
+                    play_chime();
                 next_chime = now + 4;
             }
         }
@@ -694,7 +722,11 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         int lk = lock_open();
         int n = load_items(items, MAX_ITEMS);
         lock_close(lk);
-        int pos = snprintf(resp, resp_size, "{\"ok\":true,\"now\":%ld,\"items\":[", (long)time(NULL));
+        int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
+        int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
+        int pos = snprintf(resp, resp_size,
+                           "{\"ok\":true,\"now\":%ld,\"config\":{\"voice_enable\":%d,\"chime_enable\":%d},\"items\":[",
+                           (long)time(NULL), voice_en, chime_en);
         for (int i = 0; i < n && pos < resp_size - 200; i++) {
             char one[384];
             put_item_json(&items[i], one, sizeof(one));
@@ -796,6 +828,30 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
         char one[384];
         put_item_json(&items[idx], one, sizeof(one));
         snprintf(resp, resp_size, "{\"ok\":true,\"item\":%s}", one);
+        return 200;
+    }
+
+    if (strcmp(req->path, "/config") == 0 && strcmp(req->method, "GET") == 0) {
+        int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
+        int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
+        snprintf(resp, resp_size, "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d}", voice_en, chime_en);
+        return 200;
+    }
+    if (strcmp(req->path, "/config") == 0 && strcmp(req->method, "POST") == 0) {
+        json_val_t v;
+        if (json_object_get(req->body, (size_t)req->body_len, "voice_enable", &v) == 1) {
+            int64_t n = 1;
+            if (json_val_to_int64(&v, &n) == 1)
+                xwplug_conf_set("alarm", "voice_enable", n ? 1 : 0);
+        }
+        if (json_object_get(req->body, (size_t)req->body_len, "chime_enable", &v) == 1) {
+            int64_t n = 1;
+            if (json_val_to_int64(&v, &n) == 1)
+                xwplug_conf_set("alarm", "chime_enable", n ? 1 : 0);
+        }
+        int voice_en = xwplug_conf_get("alarm", "voice_enable", 1) ? 1 : 0;
+        int chime_en = xwplug_conf_get("alarm", "chime_enable", 1) ? 1 : 0;
+        snprintf(resp, resp_size, "{\"ok\":true,\"voice_enable\":%d,\"chime_enable\":%d}", voice_en, chime_en);
         return 200;
     }
 

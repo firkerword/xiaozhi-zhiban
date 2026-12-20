@@ -121,14 +121,14 @@
     {
       "id": "alarm",
       "name": "????",
-      "version": "1.0.0",
+      "version": "1.0.1",
       "type": "xwplug",
       "description": "????????????????????????????????????????",
       "manifest": "builtin/alarm.json",
       "file": "builtin/xwplug-alarm",
       "plugin_name": "alarm",
-      "size": 71100,
-      "sha256": "4e6dbc278ecd0de22fc7f60f5c9cff6e3b8416185553b56dbbeae96bf0e26a28"
+      "size": 73600,
+      "sha256": "a6bafc290f89ff69ba0ca4409d4d1e1e78b99f68617c0882546bbf0612a4a76c"
     }
   ]
 }

@@ -352,6 +352,10 @@ def main():
             (ROOT / "device" / "battery_reminder" / "battery_low.wav", UPGRADE + "/battery_low.wav", 644),
             (ROOT / "device" / "battery_reminder" / "battery_full.wav", UPGRADE + "/battery_full.wav", 644),
             (ROOT / "device" / "alarm_reminder" / "alarm.wav", UPGRADE + "/alarm.wav", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_voice_alarm.wav", UPGRADE + "/alarm_voice_alarm.wav", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_voice_countdown.wav", UPGRADE + "/alarm_voice_countdown.wav", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_voice_reminder.wav", UPGRADE + "/alarm_voice_reminder.wav", 644),
+            (ROOT / "device" / "alarm_reminder" / "alarm_voice_annual.wav", UPGRADE + "/alarm_voice_annual.wav", 644),
             (ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3",
              UPGRADE + "/use_limit_exhausted.mp3", 644),
         ]
