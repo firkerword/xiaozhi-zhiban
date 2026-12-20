@@ -1084,9 +1084,13 @@ static void alarm_child(void)
                     snprintf(desc, sizeof(desc), "每年 %s %s %s", showd, it->time, it->title);
                 }
                 fprintf(uf, "line%d=%s\n", line_no + 1, desc);
+                fprintf(uf, "line_id%d=%d\n", line_no + 1, it->id);
                 line_no++;
             }
-            for (int k = line_no + 1; k <= 6; k++) fprintf(uf, "line%d=\n", k);
+            for (int k = line_no + 1; k <= 6; k++) {
+                fprintf(uf, "line%d=\n", k);
+                fprintf(uf, "line_id%d=0\n", k);
+            }
             int focus = -1, first_cd = -1;
             for (int i = 0; i < n; i++) {
                 if (!items[i].enabled || strcmp(items[i].kind, "countdown") != 0) continue;

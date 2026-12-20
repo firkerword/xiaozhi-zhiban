@@ -380,29 +380,111 @@ static int alarm_tool_add(const char *args, size_t alen, char *result, int resul
     return -1;
 }
 
+static const char *alarm_kind_cn(const char *kind)
+{
+    if (strcmp(kind, "countdown") == 0) return "倒计时";
+    if (strcmp(kind, "reminder") == 0) return "定时提醒";
+    if (strcmp(kind, "annual") == 0) return "节日提醒";
+    return "闹钟";
+}
+
+static int alarm_json_get_items(char *resp, int resp_size, const char *path,
+                                json_val_t *root, json_val_t *items, int *total)
+{
+    if (local_plugin_http("GET", path, NULL, resp, resp_size) != 0)
+        return -1;
+    size_t len = strlen(resp);
+    if (json_parse_value(resp, len, root) != 0 || root->type != JSON_OBJECT)
+        return -1;
+    if (json_object_get(root->start, root->len, "items", items) != 1 || items->type != JSON_ARRAY)
+        return -1;
+    int n = 0;
+    for (int i = 0; i < 64; i++) {
+        json_val_t it;
+        if (json_array_get(items->start, items->len, i, &it) != 1) break;
+        n++;
+    }
+    *total = n;
+    return 0;
+}
+
 static int alarm_tool_list(char *result, int result_size)
 {
-    char resp[1500];
-    int r = local_plugin_http("GET", "/api/plugin/alarm/list", NULL, resp, sizeof(resp));
-    if (r != 0) {
-        snprintf(result, result_size, "闹钟插件不可用");
+    char resp[4096];
+    json_val_t root, items;
+    int total = 0;
+    if (alarm_json_get_items(resp, sizeof(resp), "/api/plugin/alarm/list", &root, &items, &total) != 0) {
+        snprintf(result, result_size, "闹钟插件不可用或列表读取失败");
         return -1;
     }
-    int count = 0;
-    const char *p = resp;
-    while ((p = strstr(p, "\"id\":")) != NULL) { count++; p += 5; }
-    int o = snprintf(result, result_size, "共%d个定时：", count);
-    p = resp;
-    int shown = 0;
-    while ((p = strstr(p, "\"title\":\"")) != NULL && shown < 4 && o < result_size - 48) {
-        p += 9;
-        char t[64];
-        int i = 0;
-        while (*p && *p != '"' && i < 63) t[i++] = *p++;
-        t[i] = '\0';
-        o += snprintf(result + o, (size_t)(result_size - o), "%s%s", shown ? "、" : "", t);
-        shown++;
-        p += i;
+    int o = snprintf(result, result_size, "共%d个定时（取消前请用 id 指明具体哪一条）：", total);
+    if (o < 0) o = 0;
+    if (o >= result_size) o = result_size - 1;
+    for (int i = 0; i < total && i < 10; i++) {
+        json_val_t it;
+        if (json_array_get(items.start, items.len, i, &it) != 1) break;
+        int64_t id = 0, enabled = 0, days = 0, tm_mode = 0, tm_running = 0, tm_paused = 0;
+        char kind[24] = "alarm", title[96] = "", time[12] = "", date[24] = "";
+        json_object_get_int64(it.start, it.len, "id", &id);
+        json_object_get_str(it.start, it.len, "kind", kind, sizeof(kind));
+        json_object_get_str(it.start, it.len, "title", title, sizeof(title));
+        json_object_get_str(it.start, it.len, "time", time, sizeof(time));
+        json_object_get_str(it.start, it.len, "date", date, sizeof(date));
+        json_object_get_int64(it.start, it.len, "enabled", &enabled);
+        json_object_get_int64(it.start, it.len, "days", &days);
+        json_object_get_int64(it.start, it.len, "timer_mode", &tm_mode);
+        json_object_get_int64(it.start, it.len, "timer_running", &tm_running);
+        json_object_get_int64(it.start, it.len, "timer_paused", &tm_paused);
+        char one[256];
+        int n = 0;
+        if (strcmp(kind, "countdown") == 0) {
+            if (tm_mode == 1) {
+                n = snprintf(one, sizeof(one), "id=%lld 正计时「%s」%s",
+                             (long long)id, title[0] ? title : "正计时",
+                             tm_running ? "进行中" : "已暂停");
+            } else {
+                long rem = (long)tm_paused;
+                n = snprintf(one, sizeof(one), "id=%lld 倒计时「%s」%s 剩余%ld分%ld秒",
+                             (long long)id, title[0] ? title : "倒计时",
+                             enabled ? (tm_running ? "运行中" : "已暂停") : "已结束",
+                             rem / 60, rem % 60);
+            }
+        } else if (strcmp(kind, "reminder") == 0) {
+            n = snprintf(one, sizeof(one), "id=%lld 定时提醒 %s %s「%s」%s",
+                         (long long)id, date, time, title[0] ? title : "提醒",
+                         enabled ? "已启用" : "已停用");
+        } else if (strcmp(kind, "annual") == 0) {
+            n = snprintf(one, sizeof(one), "id=%lld 节日提醒 %s %s「%s」%s",
+                         (long long)id, date, time, title[0] ? title : "节日",
+                         enabled ? "已启用" : "已停用");
+        } else {
+            const char *day_txt = (days == 127) ? "每天" : (days == 62 ? "工作日" :
+                                  (days == 65 ? "周末" : (days == 0 ? "一次" : "指定星期")));
+            n = snprintf(one, sizeof(one), "id=%lld 闹钟 %s %s「%s」%s",
+                         (long long)id, date[0] ? date : day_txt, time,
+                         title[0] ? title : "闹钟", enabled ? "已启用" : "已停用");
+        }
+        if (n < 0) continue;
+        if (o + n + 8 >= result_size) {
+            snprintf(result + o, (size_t)(result_size - o), "…");
+            break;
+        }
+        o += snprintf(result + o, (size_t)(result_size - o), "%s%s", i ? "；" : "", one);
+    }
+    return 0;
+}
+
+static int alarm_title_is_generic(const char *title)
+{
+    if (!title || !title[0]) return 1;
+    if (strlen(title) <= 1) return 1;
+    static const char *generic[] = {
+        "闹钟", "定时", "提醒", "定时提醒", "倒计时", "节日提醒", "全部", "所有",
+        "全部定时", "所有定时", "全部闹钟", "所有闹钟", "all", "alarm", "alarms",
+        "timer", "timers", "reminder", "reminders", NULL
+    };
+    for (int i = 0; generic[i]; i++) {
+        if (strcasecmp(title, generic[i]) == 0) return 1;
     }
     return 0;
 }
@@ -413,37 +495,78 @@ static int alarm_tool_cancel(const char *args, size_t alen, char *result, int re
     int64_t id = -1;
     (void)json_object_get_str(args, alen, "title", title, sizeof(title));
     if (json_object_get_int64(args, alen, "id", &id) != 1) id = -1;
-    if (id < 0 && title[0]) {
-        char resp[1500];
-        if (local_plugin_http("GET", "/api/plugin/alarm/list", NULL, resp, sizeof(resp)) != 0) {
-            snprintf(result, result_size, "无法读取闹钟列表");
+
+    char matched_desc[192] = "";
+    if (id < 0) {
+        if (!title[0]) {
+            snprintf(result, result_size,
+                     "请说明要取消哪一条定时；请先查询闹钟列表并确认具体 id 或名称，不要一次删除全部");
             return -1;
         }
-        const char *p = resp;
-        while ((p = strstr(p, "\"title\":\"")) != NULL) {
-            p += 9;
-            char t[96];
-            int i = 0;
-            while (*p && *p != '"' && i < 95) t[i++] = *p++;
-            t[i] = '\0';
-            if (strstr(t, title)) {
-                const char *q = p;
-                while (q > resp + 8) {
-                    q--;
-                    if (strncmp(q, "\"id\":", 5) == 0) { id = atoll(q + 5); break; }
-                }
-                break;
+        char resp[4096];
+        json_val_t root, items;
+        int total = 0;
+        if (alarm_json_get_items(resp, sizeof(resp), "/api/plugin/alarm/list", &root, &items, &total) != 0) {
+            snprintf(result, result_size, "无法读取闹钟列表，取消前请确认");
+            return -1;
+        }
+        if (alarm_title_is_generic(title)) {
+            snprintf(result, result_size,
+                     "「%s」不够具体，已取消操作以防误删全部定时；请先列出定时并确认要取消的 id/名称", title);
+            return -1;
+        }
+        int matches = 0;
+        long long mid = -1;
+        char candidates[640] = "";
+        int co = 0;
+        for (int i = 0; i < total; i++) {
+            json_val_t it;
+            if (json_array_get(items.start, items.len, i, &it) != 1) break;
+            int64_t iid = -1;
+            char kind[24] = "alarm", t[96] = "", time[12] = "", date[24] = "";
+            json_object_get_int64(it.start, it.len, "id", &iid);
+            json_object_get_str(it.start, it.len, "kind", kind, sizeof(kind));
+            json_object_get_str(it.start, it.len, "title", t, sizeof(t));
+            json_object_get_str(it.start, it.len, "time", time, sizeof(time));
+            json_object_get_str(it.start, it.len, "date", date, sizeof(date));
+            int match = (strstr(t, title) != NULL) || (strstr(title, t) != NULL && strlen(t) >= 2) ||
+                        (time[0] && strcmp(time, title) == 0);
+            if (!match) continue;
+            matches++;
+            char one[160];
+            snprintf(one, sizeof(one), "id=%lld %s %s%s「%s」",
+                     (long long)iid, alarm_kind_cn(kind),
+                     date[0] ? date : "", time, t[0] ? t : "未命名");
+            if (matches == 1) {
+                mid = (long long)iid;
+                snprintf(matched_desc, sizeof(matched_desc), "%s", one);
+            }
+            if (matches <= 4 && co < (int)sizeof(candidates) - 160) {
+                co += snprintf(candidates + co, sizeof(candidates) - (size_t)co,
+                               "%s%s", matches > 1 ? "；" : "", one);
             }
         }
+        if (matches == 0) {
+            snprintf(result, result_size, "未找到匹配「%s」的定时；请先查询闹钟列表确认", title);
+            return -1;
+        }
+        if (matches > 1) {
+            snprintf(result, result_size,
+                     "找到%d条匹配「%s」的定时：%s。已取消操作，请确认要取消哪一条（提供 id 或更完整的名称）",
+                     matches, title, candidates);
+            return -1;
+        }
+        id = mid;
     }
-    if (id < 0) {
-        snprintf(result, result_size, "未找到要取消的闹钟/提醒");
-        return -1;
-    }
+
     char body[64], resp[256];
     snprintf(body, sizeof(body), "{\"id\":%lld}", (long long)id);
-    if (local_plugin_http("POST", "/api/plugin/alarm/delete", body, resp, sizeof(resp)) == 0 && strstr(resp, "\"ok\":true")) {
-        snprintf(result, result_size, "已取消定时（id=%lld）", (long long)id);
+    if (local_plugin_http("POST", "/api/plugin/alarm/delete", body, resp, sizeof(resp)) == 0 &&
+        strstr(resp, "\"ok\":true")) {
+        if (matched_desc[0])
+            snprintf(result, result_size, "已取消定时：%s", matched_desc);
+        else
+            snprintf(result, result_size, "已取消定时（id=%lld）", (long long)id);
         return 0;
     }
     snprintf(result, result_size, "取消失败：%s", resp[0] ? resp : "plugin error");
@@ -888,8 +1011,8 @@ void mcp_handler_process_message(mcp_handler_t *mcp, const char *json, size_t le
                                  "{\"name\":\"self.screen_on_now\",\"description\":\"Turn the screen back on after it was turned off. Use when user says 亮屏/打开屏幕/把屏幕点亮.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation ONLY when user explicitly says ??/????/????/????. NEVER call for ??/????/??/??/??/???/??/??/?? (call self.sleep_now). NOT for ?? (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}},"
                                  "{\"name\":\"self.alarm_add\",\"description\":\"Add alarm, countdown or reminder. ???/???/??. kind=alarm|countdown|reminder|annual; alarm needs time HH:MM and optional date YYYY-MM-DD or days (daily/work/weekend/once); countdown needs minutes; reminder needs date+time; annual needs date MM-DD and time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"time\":{\"type\":\"string\"},\"date\":{\"type\":\"string\"},\"days\":{\"type\":\"string\"},\"minutes\":{\"type\":\"integer\"},\"seconds\":{\"type\":\"integer\"}}},\"annotations\":{\"audience\":[\"user\"]}},"
-                                 "{\"name\":\"self.alarm_list\",\"description\":\"List all alarms, countdowns and reminders. ????/??\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                                 "{\"name\":\"self.alarm_cancel\",\"description\":\"Cancel/delete an alarm or reminder by id or title. ??/??????\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"}}}},"
+                                 "{\"name\":\"self.alarm_list\",\"description\":\"List all alarms, countdowns and reminders with exact id, kind, time/date, title and enabled state. Always call this before cancelling to identify the exact item. 查看闹钟/定时列表\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.alarm_cancel\",\"description\":\"Cancel exactly ONE alarm/countdown/reminder by id (preferred, from self.alarm_list) or a specific unique title. NEVER delete all items. If user did not specify which item, or multiple items match, call self.alarm_list first, show matching items with id/time/title and ask user to confirm which one before cancelling. Never guess. 取消单个定时\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"}}}},"
                                  "{\"name\":\"self.alarm_dismiss\",\"description\":\"Stop the currently ringing alarm. ????/???\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
                                  "]}}}",
                                  (long long)id);

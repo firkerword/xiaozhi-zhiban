@@ -6,6 +6,6 @@
   "description": "语音与网页设置闹钟、倒计时、定时提醒、日程提醒、节日提醒；到点响铃、可选语音播报并显示提醒/番茄闹钟界面",
   "plugin_name": "alarm",
   "plugin_binary": "builtin/xwplug-alarm",
-  "plugin_size": 79820,
-  "plugin_sha256": "312c66a5dc05f60cad5ed6858014771b24e4d9fb4054f4132727b5fea1bae807"
+  "plugin_size": 79892,
+  "plugin_sha256": "d30ebf546b48d5c82b49ee1725172a2550f10cf891be9d76f27c1716c46b7e9f"
 }

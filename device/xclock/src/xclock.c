@@ -4110,6 +4110,8 @@ static uint64_t g_alarm_touch_guard_ms = 0;
 static int g_alarm_minutes = 25;
 static int g_pomo_state = 0;   /* 0=空闲 1=运行中 2=已暂停 */
 static int g_pomo_mode = 0;    /* 0=倒计时 1=正计时 */
+static int g_alarm_row_ids[6] = {0,0,0,0,0,0};
+static int g_alarm_row_count = 0;
 #define ALARM_BTN_START_X 44
 #define ALARM_BTN_START_Y 346
 #define ALARM_BTN_START_W 154
@@ -4139,7 +4141,8 @@ static void alarm_local_post(const char *path)
 }
 
 static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rxsz,
-                          char lines[6][160], long *pomo_rem, long *pomo_elapsed,
+                          char lines[6][160], int line_ids[6],
+                          long *pomo_rem, long *pomo_elapsed,
                           int *pomo_mode, int *pomo_state, char *pomo_title, int ptsz)
 {
     *ring = 0;
@@ -4150,7 +4153,7 @@ static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rx
     rtitle[0] = '\0';
     rtext[0] = '\0';
     pomo_title[0] = '\0';
-    for (int i = 0; i < 6; i++) lines[i][0] = '\0';
+    for (int i = 0; i < 6; i++) { lines[i][0] = '\0'; line_ids[i] = 0; }
     FILE *f = fopen("/tmp/alarm_ui.txt", "r");
     if (!f) return;
     char line[200];
@@ -4165,6 +4168,11 @@ static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rx
         else if (strncmp(line, "pomo_mode=", 10) == 0) *pomo_mode = atoi(line + 10);
         else if (strncmp(line, "pomo_state=", 11) == 0) *pomo_state = atoi(line + 11);
         else if (strncmp(line, "pomo_title=", 11) == 0) snprintf(pomo_title, (size_t)ptsz, "%s", line + 11);
+        else if (strncmp(line, "line_id", 7) == 0) {
+            int idx = atoi(line + 7) - 1;
+            char *eq = strchr(line, '=');
+            if (idx >= 0 && idx < 6 && eq) line_ids[idx] = atoi(eq + 1);
+        }
         else if (strncmp(line, "line", 4) == 0) {
             int idx = atoi(line + 4) - 1;
             char *eq = strchr(line, '=');
@@ -4213,7 +4221,8 @@ static void render_alarm_page(void)
     long pomo_rem = 0, pomo_elapsed = 0;
     int pomo_mode = 0, pomo_state = 0;
     char rtitle[96], rtext[192], lines[6][160], pomo_title[80];
-    alarm_ui_load(&ring, rtitle, sizeof(rtitle), rtext, sizeof(rtext), lines,
+    int line_ids[6];
+    alarm_ui_load(&ring, rtitle, sizeof(rtitle), rtext, sizeof(rtext), lines, line_ids,
                   &pomo_rem, &pomo_elapsed, &pomo_mode, &pomo_state,
                   pomo_title, sizeof(pomo_title));
 
@@ -4229,7 +4238,7 @@ static void render_alarm_page(void)
     ui_fill_circle(42, 44, 10, c_pink);
     ui_fill_circle(42, 40, 4, c_top);
     ui_draw_text(70, 18, ring ? "小智闹钟提醒" : "小智闹钟", 25, c_ink);
-    ui_draw_text(70, 51, ring ? "时间到了，轻触屏幕关闭提醒" : "番茄专注 · 已定时内容 · 轻触空白处返回", 13, c_dim);
+    ui_draw_text(70, 51, ring ? "时间到了，轻触屏幕关闭提醒" : "番茄专注 · 已定时内容 · 点顶部栏返回", 13, c_dim);
 
     if (ring) {
         g_pomo_state = 0;
@@ -4320,15 +4329,23 @@ static void render_alarm_page(void)
     uint16_t dots[5] = { c_pink, c_mint, c_blue, c_yellow, c_purple };
     uint16_t dot_bg[5] = { c_pink_soft, c_mint_soft, c_blue_soft, c_yellow_soft, RGB565(234, 228, 255) };
     int shown = 0;
+    g_alarm_row_count = 0;
     for (int i = 0; i < 6; i++) {
         if (!lines[i][0]) continue;
         int y = 154 + shown * 46;
         ui_round_panel(420, y, 340, 40, 12, (shown == 0) ? dot_bg[0] : c_row, c_line);
         ui_fill_circle(440, y + 20, 8, dot_bg[shown % 5]);
         ui_fill_circle(440, y + 20, 4, dots[shown % 5]);
-        ui_draw_text_clip(458, y + 10, lines[i], 17, c_ink, 288);
+        ui_draw_text_clip(458, y + 10, lines[i], 17, c_ink, 236);
+        /* 每行右侧删除按钮（点击后单独删除该定时） */
+        if (line_ids[i] > 0) {
+            ui_round_panel(704, y + 5, 42, 30, 10, c_pink_soft, c_pink);
+            ui_draw_text_centered(725, y + 12, "删", 14, c_ink);
+        }
+        g_alarm_row_ids[shown] = line_ids[i];
         shown++;
     }
+    g_alarm_row_count = shown;
     if (!shown) {
         ui_fill_circle(590, 222, 36, c_blue_soft);
         ui_fill_circle(590, 222, 13, c_blue);
@@ -4341,7 +4358,7 @@ static void render_alarm_page(void)
     }
     {
         char hint[64];
-        snprintf(hint, sizeof(hint), "已显示 %d 项 · 轻触空白处返回", shown);
+        snprintf(hint, sizeof(hint), "已显示 %d 项 · 点顶部栏返回", shown);
         ui_draw_text_centered(590, 432, hint, 13, c_dim);
     }
 }
@@ -6570,6 +6587,37 @@ int main(int argc, char **argv)
                     render_alarm_ui();
                     continue;
                 }
+                if (!ringing) {
+                    int del_handled = 0;
+                    for (int ri = 0; ri < g_alarm_row_count; ri++) {
+                        int ry = 154 + ri * 46;
+                        if (g_alarm_row_ids[ri] > 0 &&
+                            tx >= 698 && tx < 754 && ty >= ry + 2 && ty < ry + 42) {
+                            char jb[48];
+                            snprintf(jb, sizeof(jb), "{\"id\":%d}", g_alarm_row_ids[ri]);
+                            alarm_local_post_body("/api/plugin/alarm/delete", jb);
+                            log_msg("alarm touch: delete id=%d", g_alarm_row_ids[ri]);
+                            g_alarm_row_ids[ri] = 0;
+                            del_handled = 1;
+                            usleep(250000);
+                            g_alarm_touch_guard_ms = mono_ms() + 450;
+                            g_alarm_ui_ms = 0;
+                            render_alarm_ui();
+                            break;
+                        }
+                    }
+                    if (del_handled) continue;
+                    if (ty >= 0 && ty <= 80) {
+                        log_msg("alarm exit by top bar (x=%d y=%d)", tx, ty);
+                        leave_alarm_screen("alarm-exit");
+                        load_config();
+                        continue;
+                    }
+                    /* 闹钟/番茄页仅顶部栏退出，空白处点击不再误退出 */
+                    g_alarm_touch_guard_ms = mono_ms() + 250;
+                    log_msg("alarm touch ignored outside top bar (x=%d y=%d)", tx, ty);
+                    continue;
+                }
                 if (ringing) {
                     int dfd = open("/tmp/alarm_dismiss", O_WRONLY | O_CREAT | O_TRUNC, 0644);
                     if (dfd >= 0) close(dfd);
@@ -6590,6 +6638,18 @@ int main(int argc, char **argv)
                 g_abs_tap_ready = 0;
                 g_sim_wake = 0;
                 int was_ring = (access("/tmp/alarm_ringing", F_OK) == 0);
+                if (!was_ring && input_event && !key_input && !sair_active && !g_sim_wake) {
+                    if (g_touch_y >= 0 && g_touch_y <= 80) {
+                        log_msg("alarm exit by top bar input (x=%d y=%d)", g_touch_x, g_touch_y);
+                        leave_alarm_screen("alarm-exit");
+                        load_config();
+                        continue;
+                    }
+                    log_msg("alarm input ignored outside top bar (x=%d y=%d)", g_touch_x, g_touch_y);
+                    g_abs_tap_armed = 0;
+                    wait_for_events(30);
+                    continue;
+                }
                 if (was_ring) {
                     int dfd = open("/tmp/alarm_dismiss", O_WRONLY | O_CREAT | O_TRUNC, 0644);
                     if (dfd >= 0) close(dfd);
