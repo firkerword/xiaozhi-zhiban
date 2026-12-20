@@ -70,6 +70,15 @@ button,input,select,textarea{font-family:inherit}
 .plugin-help{width:18px;height:18px;border-radius:50%;border:1px solid var(--line);background:transparent;color:var(--dim);font-size:11px;font-weight:800;padding:0;display:inline-flex;align-items:center;justify-content:center;cursor:help;line-height:1;flex:0 0 auto;font-family:inherit}
 .plugin-help:hover,.plugin-help:focus{color:var(--txt);border-color:var(--accent);outline:none}
 .plugin-tip{position:fixed;z-index:9999;max-width:260px;padding:8px 10px;border-radius:10px;background:#1f2937;color:#fff;font-size:11.5px;line-height:1.55;box-shadow:0 8px 24px rgba(0,0,0,.3);pointer-events:none;display:none;white-space:pre-line}
+.plugin-fold{margin-top:2px;border-top:1px dashed var(--line2);padding-top:6px}
+.plugin-fold>summary{cursor:pointer;list-style:none;display:flex;align-items:center;gap:6px;font-size:12px;font-weight:700;color:var(--dim);padding:3px 0;user-select:none}
+.plugin-fold>summary::-webkit-details-marker{display:none}
+.plugin-fold>summary::before{content:'▸';font-size:11px;color:var(--mute);transition:transform .15s}
+.plugin-fold[open]>summary::before{transform:rotate(90deg)}
+.plugin-fold[open]>summary{color:var(--txt)}
+.plugin-fold>.detail,.plugin-fold>.plugin-detail{margin-top:6px}
+.plugin-sort-bar{display:flex;align-items:center;gap:6px;margin-bottom:2px}
+.plugin-sort-bar .btn{padding:3px 8px;font-size:11.5px}
 .tags{display:flex;flex-wrap:wrap;gap:5px}
 .pactions{display:flex;gap:7px;flex-wrap:wrap;margin-top:auto;padding-top:4px}
 .detail{background:var(--detail-bg);border:1px solid var(--line2);border-radius:10px;padding:8px 10px;font-size:12px;color:var(--dim);line-height:1.6}
@@ -399,7 +408,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
   }
   var state = { tab:'status', filesPath:'/var/upgrade', logSource:'1', repo:null, busy:false, demoTimer:null, demoBusy:false,
                 updateCheck:null, updateChecking:false, updateError:'', updateBusy:false, updateCheckedAt:0, updateConfig:null,
-                netTesting:false, netResult:'', assistantTimer:null };
+                netTesting:false, netResult:'', assistantTimer:null, pluginSort:false };
   var PLUGIN_META = {
     battery:['电池守护','电池采样记录、电压/电流估算与低电关机守护'],
     demo:['框架演示','插件框架演示与崩溃隔离测试'],
@@ -442,6 +451,17 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     document.addEventListener('click', function(e){ var el = e.target && e.target.closest ? e.target.closest('.plugin-help') : null; if(el){ e.preventDefault(); e.stopPropagation(); if(active === el) hide(); else show(el); } else if(active){ hide(); } });
     window.addEventListener('scroll', hide, true);
   })();
+  var PLUGIN_ORDER_KEY = 'xwebd_plugin_order_v1';
+  function loadPluginOrder(){ try{ var a = JSON.parse(localStorage.getItem(PLUGIN_ORDER_KEY) || '[]'); return Array.isArray(a) ? a : []; }catch(e){ return []; } }
+  function savePluginOrder(arr){ try{ localStorage.setItem(PLUGIN_ORDER_KEY, JSON.stringify(arr)); }catch(e){} }
+  function applyPluginOrder(list){
+    var order = loadPluginOrder(); if(!order.length) return list.slice();
+    return list.slice().sort(function(a,b){
+      var ia = order.indexOf(a.name), ib = order.indexOf(b.name);
+      if(ia < 0) ia = 9999; if(ib < 0) ib = 9999;
+      return ia - ib;
+    });
+  }
   function pill(t,c){ return '<span class="pill '+c+'">'+esc(t)+'</span>'; }
   function fmtSize(n){ n=Number(n||0); if(n<1024) return n+' B'; if(n<1048576) return (n/1024).toFixed(1)+' KB'; return (n/1048576).toFixed(1)+' MB'; }
   function fmtUp(s){ s=Number(s||0); var d=Math.floor(s/86400),h=Math.floor((s%86400)/3600),m=Math.floor((s%3600)/60); return d?d+'天 '+h+'小时':(h?h+'小时 '+m+'分':m+'分钟'); }
@@ -744,7 +764,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         getJson('/api/plugin/usb/mode').catch(function(){ return null; }),
         getJson('/api/plugin/alarm/list').catch(function(){ return null; })
       ]);
-      installed = rs[0].plugins || []; eyes = rs[1];
+      installed = applyPluginOrder(rs[0].plugins || []); eyes = rs[1];
       svcs = rs[2] || {}; bl = rs[3] || {}; wake = rs[4] || {}; batt = rs[5] || {}; bcfg = rs[6] || {}; usbMode = rs[7] || null; alarmDoc = rs[8] || null;
       applyPluginTabs(installed.map(function(p){ return p.name; }));
     }catch(e){ instBox.innerHTML = '<div class="err">读取插件失败：' + esc(e.message) + '</div>'; return; }
@@ -820,7 +840,9 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       '</div>';
     }
     var eyesPlugin = installedMap['eyes'] || null;
-    var html = '<div class="card-head"><h2>已安装插件</h2><span class="hint">xwebd 插件网关 · 共 ' + installed.length + ' 个</span></div>';
+    var html = '<div class="card-head"><h2>已安装插件</h2><div class="actions"><span class="hint">' +
+      (state.pluginSort ? '使用 ↑ ↓ 调整位置，顺序保存在本机浏览器' : ('xwebd 插件网关 · 共 ' + installed.length + ' 个')) +
+      '</span><button class="btn sm' + (state.pluginSort ? ' primary' : '') + '" id="plgSortToggle" type="button">' + (state.pluginSort ? '完成排序' : '调整顺序') + '</button></div></div>';
     if(eyesPlugin){
       var emeta = PLUGIN_META.eyes || ['表情包管理',''];
       var curStyle = (eyes && eyes.style) || '';
@@ -844,7 +866,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       html += '<div class="plugin-card eyes-card">' +
         '<div class="eyes-head"><h3>'+esc(emeta[0])+' <span class="pid">eyes</span> '+pluginStatus(eyesPlugin)+'<button type="button" class="plugin-help" data-plugin-tip="'+esc(emeta[1])+'" aria-label="插件说明">?</button></h3>' +
         '<span class="hint">当前风格：<b>'+esc(curName)+'</b>'+(eyes ? (' · 已挂载 '+esc(eyes.mounted != null ? eyes.mounted : '--')+' 个文件'+(eyes.merged?' · 目录合并生效':'')) : '')+'</span></div>' +
-        (eyes ? '<div class="eyes-pack-row">'+packHtml+'</div>' : '<div class="hint">表情包状态读取失败，可刷新页面或重启设备后重试</div>') +
+        (eyes ? '<details class="plugin-fold"><summary>表情风格切换</summary><div class="eyes-pack-row">'+packHtml+'</div></details>' : '<div class="hint">表情包状态读取失败，可刷新页面或重启设备后重试</div>') +
         '<div class="pactions"><button class="btn sm danger" data-plugin-remove="eyes" type="button">卸载</button></div></div>';
     }
     var restInstalled = installed.filter(function(p){ return p.name !== 'eyes'; });
@@ -860,51 +882,51 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           var persistOn = Number(bl.enable || 0) === 1;
           var ledOn = !!(svcs.led && svcs.led.enabled);
           var keyOn = !!(svcs.key_backlight && svcs.key_backlight.enabled === true);
-          extra = '<div class="detail plugin-settings">' +
+          extra = '<details class="plugin-fold"><summary>灯控设置</summary><div class="detail plugin-settings">' +
             '<div class="set-row"><span>屏幕亮度</span><input id="plgBlSlider" type="range" min="1" max="100" step="1" value="'+blPct+'"><output id="plgBlOut">'+blPct+'%</output></div>' +
             '<div class="set-row"><span>持久生效</span><input id="plgBlPersist" class="switch" type="checkbox"'+(persistOn?' checked':'')+'></div>' +
             '<div class="set-row"><span>呼吸头灯</span><input id="plgLed" class="switch" type="checkbox"'+(ledOn?' checked':'')+'></div>' +
             '<div class="set-row" title="最高级总开关：关闭后任何场景（唤醒/时钟/亮屏）都不会点亮按键背灯；开启后由息屏/唤醒自动控制"><span>按键背灯（总开关）</span><input id="plgKeyBl" class="switch" type="checkbox"'+(keyOn?' checked':'')+'></div>' +
-            '</div>';
+            '</div></details>';
         }
         if(p.name === 'usb'){
           if(usbMode && usbMode.mode){
             var usbModeMap = {adb:'ADB 调试', mass_adb:'存储+ADB', charge:'仅充电', disabled:'已关闭'};
             var usbLunSupported = usbMode.lun_supported === true;
             var usbLunOn = usbMode.lun_enabled === true;
-            extra = '<div class="detail plugin-settings">' +
+            extra = '<details class="plugin-fold"><summary>USB 模式设置</summary><div class="detail plugin-settings">' +
               '<div class="set-row"><span>当前模式</span><b>'+esc(usbModeMap[usbMode.mode] || usbMode.mode)+'</b></div>' +
               '<div class="set-row"><span>USB 功能</span><b>'+esc(usbMode.functions || '--')+'</b></div>' +
               (usbLunSupported ? '<div class="set-row"><span>USB 存储卡</span><input id="plgUsbLun" class="switch" type="checkbox"'+(usbLunOn?' checked':'')+'></div>' : '<div class="set-row"><span>USB 存储卡</span><b>当前设备不支持</b></div>') +
-              '</div>';
+              '</div></details>';
           }else{
-            extra = '<div class="detail"><span class="hint">无法读取 USB 模式（当前固件无 USB 节点或插件未就绪）</span></div>';
+            extra = '<details class="plugin-fold"><summary>USB 模式设置</summary><div class="detail"><span class="hint">无法读取 USB 模式（当前固件无 USB 节点或插件未就绪）</span></div></details>';
           }
         }
         if(p.name === 'alarm'){
-          extra += renderAlarmSection(alarmDoc);
+          extra += '<details class="plugin-fold"><summary>闹钟与定时设置</summary>' + renderAlarmSection(alarmDoc) + '</details>';
         }
         if(p.name === 'wakecfg' && wake && wake.main_word !== undefined){
-          extra += '<div class="detail plugin-settings">' + wakeFormHtml('plgWake', wake) + '</div>';
+          extra += '<details class="plugin-fold"><summary>唤醒词设置</summary><div class="detail plugin-settings">' + wakeFormHtml('plgWake', wake) + '</div></details>';
         }
         if(p.name === 'battery' && batt && batt.voltage_uv > 0){
           var v = (Number(batt.voltage_uv)/1000000).toFixed(2) + ' V';
           var cur = (Math.abs(Number(batt.current_ua||0))/1000).toFixed(0) + ' mA';
           var fullPromptOn = Number(bcfg.full_prompt_enable != null ? bcfg.full_prompt_enable : 1) !== 0;
-          extra += '<div class="detail plugin-settings">' +
+          extra += '<details class="plugin-fold"><summary>电池与提示音设置</summary><div class="detail plugin-settings">' +
             '<div class="set-row"><span>电池电压</span><b>'+esc(v)+'</b></div>' +
             '<div class="set-row"><span>电流</span><b>'+esc(cur)+'</b></div>' +
             '<div class="set-row"><span>电量</span><b>'+esc(batt.capacity != null ? batt.capacity : '--')+'%'+(batt.charging?' · 充电中':'')+'</b></div>' +
             (batt.est_full_mah > 0 ? '<div class="set-row"><span>估算容量</span><b>'+esc(batt.est_full_mah)+' mAh</b></div>' : '') +
             '<div class="set-row"><span>满电提示音</span><input id="plgBattFullPrompt" class="switch" type="checkbox"'+(fullPromptOn?' checked':'')+'></div>' +
-            '</div>';
+            '</div></details>';
         }
         var extraBtns = '';
         if(p.name === 'demo'){
           extraBtns += '<button class="btn sm" data-demo-safe="1" type="button">安全检测</button><button class="btn sm primary" data-demo-test="1" type="button">完整自检</button>';
-          extra += '<div class="detail plugin-settings" id="demoTestPanel">' +
+          extra += '<details class="plugin-fold"><summary>框架自检</summary><div class="detail plugin-settings" id="demoTestPanel">' +
             '<div class="hint" style="display:flex;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums"><span id="demoTestState" style="color:var(--dim)">尚未检测</span><span id="demoTestTime">--:--:--</span></div>' +
-            '<div class="demo-diag"><div class="diag-items" id="demoDiagList"></div></div></div>';
+            '<div class="demo-diag"><div class="diag-items" id="demoDiagList"></div></div></div></details>';
         }
         if(p.name === 'usb') extraBtns += '<button class="btn sm primary" data-usb-reselect="1" type="button">重选模式</button>';
         if(p.name === 'files') extraBtns += '<button class="btn sm primary" data-open-tab="files" type="button">进入</button>';
@@ -912,12 +934,25 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         var tipText = meta[1] || '设备插件';
         if(p.name === 'demo') tipText += '。安全检测只检查在线/ping/echo；完整自检会让 demo 插件崩溃一次验证自动恢复（仅重启 demo，不影响其他插件和设置）。';
         if(p.name === 'wakecfg') tipText += '。唤醒词使用小写拼音（空格分词），修改后需重启设备生效；不确定时点「恢复默认」。';
-        return '<div class="plugin-card"><h3>'+esc(meta[0])+' <span class="pid">'+esc(p.name)+'</span> '+st+'<button type="button" class="plugin-help" data-plugin-tip="'+esc(tipText)+'" aria-label="插件说明">?</button></h3>' +
+        var sortBar = state.pluginSort ? ('<div class="plugin-sort-bar"><button class="btn sm" data-plugin-move="up" data-plugin-name="'+esc(p.name)+'" type="button">↑ 上移</button><button class="btn sm" data-plugin-move="down" data-plugin-name="'+esc(p.name)+'" type="button">↓ 下移</button></div>') : '';
+        return '<div class="plugin-card" data-plugin-card="'+esc(p.name)+'">' + sortBar + '<h3>'+esc(meta[0])+' <span class="pid">'+esc(p.name)+'</span> '+st+'<button type="button" class="plugin-help" data-plugin-tip="'+esc(tipText)+'" aria-label="插件说明">?</button></h3>' +
           '<div class="tags">'+(p.pid?'<span class="pill muted">PID '+esc(p.pid)+'</span>':'')+(p.mem_kb?'<span class="pill muted">'+esc(p.mem_kb)+' KB</span>':'')+(p.restarts?'<span class="pill warn">重启 '+esc(p.restarts)+' 次</span>':'')+'</div>' + extra +
           '<div class="pactions">'+extraBtns+'<button class="btn sm danger" data-plugin-remove="'+esc(p.name)+'" type="button">卸载</button></div></div>';
       }).join('') + '</div>';
     }
     instBox.innerHTML = html;
+    bind('plgSortToggle', function(){ state.pluginSort = !state.pluginSort; loadPlugins(); });
+    instBox.querySelectorAll('[data-plugin-move]').forEach(function(b){ b.addEventListener('click', function(){
+      var name = b.getAttribute('data-plugin-move'), dir = b.getAttribute('data-plugin-move');
+      var names = restInstalled.map(function(x){ return x.name; });
+      var i = names.indexOf(name);
+      if(i < 0) return;
+      var j = (b.getAttribute('data-plugin-move') === 'up') ? i - 1 : i + 1;
+      if(j < 0 || j >= names.length) return;
+      var tmp = names[i]; names[i] = names[j]; names[j] = tmp;
+      savePluginOrder(names);
+      loadPlugins();
+    });});
     instBox.querySelectorAll('[data-plugin-remove]').forEach(function(b){ b.addEventListener('click', async function(){
       var name = b.getAttribute('data-plugin-remove'); if(!confirm('确定卸载插件「'+name+'」？')) return;
       btnBusy(b, true, '卸载中…');
@@ -1235,10 +1270,11 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         state.demoBusy = true;
         try{ await runSafe(false); }catch(e){}finally{ state.demoBusy = false; }
       }
-      if(instBox.querySelector('[data-demo-test]')) instBox.querySelectorAll('[data-demo-test]').forEach(function(b){ b.addEventListener('click', function(){ if(state.demoBusy) return; runAll(); }); });
+      function openDemoFold(){ var pn = $('demoTestPanel'); var fd = pn && pn.closest ? pn.closest('details') : null; if(fd) fd.open = true; }
+      if(instBox.querySelector('[data-demo-test]')) instBox.querySelectorAll('[data-demo-test]').forEach(function(b){ b.addEventListener('click', function(){ if(state.demoBusy) return; openDemoFold(); runAll(); }); });
       instBox.querySelectorAll('[data-demo-safe]').forEach(function(b){ b.addEventListener('click', async function(){
         if(state.demoBusy) return;
-        state.demoBusy = true; btnBusy(b, true, '检测中…');
+        state.demoBusy = true; openDemoFold(); btnBusy(b, true, '检测中…');
         try{ await runSafe(true); }catch(e){}
         finally{ state.demoBusy = false; btnBusy(b, false, '安全检测'); }
       });});
