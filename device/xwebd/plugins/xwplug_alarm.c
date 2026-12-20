@@ -655,7 +655,7 @@ static void alarm_child(void)
             fprintf(uf, "ring_title=%s\n", ring_title);
             fprintf(uf, "ring_text=%s\n", ring_text);
             int line_no = 0;
-            for (int i = 0; i < n && line_no < 5; i++) {
+            for (int i = 0; i < n && line_no < 6; i++) {
                 alarm_item_t *it = &items[i];
                 if (!it->enabled) continue;
                 char desc[160] = "";
@@ -685,7 +685,7 @@ static void alarm_child(void)
                 fprintf(uf, "line%d=%s\n", line_no + 1, desc);
                 line_no++;
             }
-            for (int k = line_no + 1; k <= 5; k++) fprintf(uf, "line%d=\n", k);
+            for (int k = line_no + 1; k <= 6; k++) fprintf(uf, "line%d=\n", k);
             int focus = -1, first_cd = -1;
             for (int i = 0; i < n; i++) {
                 if (!items[i].enabled || strcmp(items[i].kind, "countdown") != 0) continue;
@@ -874,6 +874,14 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
     if (strcmp(req->path, "/pomo/start") == 0 && strcmp(req->method, "POST") == 0) {
         alarm_item_t items[MAX_ITEMS];
         long now = (long)time(NULL);
+        int minutes = 25;
+        json_val_t mv;
+        if (json_object_get(req->body, (size_t)req->body_len, "minutes", &mv) == 1) {
+            int64_t mn = 0;
+            if (json_val_to_int64(&mv, &mn) == 1) minutes = (int)mn;
+        }
+        if (minutes < 5) minutes = 5;
+        if (minutes > 180) minutes = 180;
         int lk = lock_open();
         int n = load_items(items, MAX_ITEMS);
         int idx = -1, max_id = 0;
@@ -891,12 +899,13 @@ int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)
             items[idx].days = 0;
             items[idx].created = now;
         }
-        items[idx].epoch = now + 25 * 60;
+        items[idx].epoch = now + (long)minutes * 60;
         items[idx].enabled = 1;
         items[idx].last_fire = 0;
         save_items(items, n);
         lock_close(lk);
-        snprintf(resp, resp_size, "{\"ok\":true,\"id\":%d,\"seconds\":1500}", items[idx].id);
+        snprintf(resp, resp_size, "{\"ok\":true,\"id\":%d,\"seconds\":%d,\"minutes\":%d}",
+                 items[idx].id, minutes * 60, minutes);
         return 200;
     }
     if (strcmp(req->path, "/pomo/reset") == 0 && strcmp(req->method, "POST") == 0) {

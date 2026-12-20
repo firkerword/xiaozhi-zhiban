@@ -4061,30 +4061,45 @@ static int g_alarm_hide_request = 0;
 static char g_alarm_title[96] = "";
 static char g_alarm_text[192] = "";
 static uint64_t g_alarm_ui_ms = 0;
-#define ALARM_BTN_START_X 40
-#define ALARM_BTN_START_Y 344
-#define ALARM_BTN_START_W 300
-#define ALARM_BTN_START_H 52
-#define ALARM_BTN_RESET_X 105
-#define ALARM_BTN_RESET_Y 404
-#define ALARM_BTN_RESET_W 200
-#define ALARM_BTN_RESET_H 44
+static uint64_t g_alarm_touch_guard_ms = 0;
+static int g_alarm_minutes = 25;
+#define ALARM_BTN_START_X 44
+#define ALARM_BTN_START_Y 346
+#define ALARM_BTN_START_W 154
+#define ALARM_BTN_START_H 48
+#define ALARM_BTN_RESET_X 212
+#define ALARM_BTN_RESET_Y 346
+#define ALARM_BTN_RESET_W 154
+#define ALARM_BTN_RESET_H 48
+#define ALARM_BTN_MINUS_X 48
+#define ALARM_BTN_MINUS_Y 194
+#define ALARM_BTN_MINUS_W 44
+#define ALARM_BTN_MINUS_H 44
+#define ALARM_BTN_PLUS_X 318
+#define ALARM_BTN_PLUS_Y 194
+#define ALARM_BTN_PLUS_W 44
+#define ALARM_BTN_PLUS_H 44
+
+static void alarm_local_post_body(const char *path, const char *body)
+{
+    char out[320];
+    chat_http_request("http://127.0.0.1:8080", "POST", path, body ? body : "{}", out, sizeof(out));
+}
 
 static void alarm_local_post(const char *path)
 {
-    char out[320];
-    chat_http_request("http://127.0.0.1:8080", "POST", path, "{}", out, sizeof(out));
+    alarm_local_post_body(path, "{}");
 }
 
 static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rxsz,
-                          char lines[5][160], long *pomo_rem, char *pomo_title, int ptsz)
+                          char lines[6][160], long *pomo_rem, char *pomo_title, int ptsz)
 {
     *ring = 0;
     *pomo_rem = 0;
     rtitle[0] = '\0';
     rtext[0] = '\0';
     pomo_title[0] = '\0';
-    for (int i = 0; i < 5; i++) lines[i][0] = '\0';
+    for (int i = 0; i < 6; i++) lines[i][0] = '\0';
     FILE *f = fopen("/tmp/alarm_ui.txt", "r");
     if (!f) return;
     char line[200];
@@ -4099,7 +4114,7 @@ static void alarm_ui_load(int *ring, char *rtitle, int rtsz, char *rtext, int rx
         else if (strncmp(line, "line", 4) == 0) {
             int idx = atoi(line + 4) - 1;
             char *eq = strchr(line, '=');
-            if (idx >= 0 && idx < 5 && eq) snprintf(lines[idx], 160, "%s", eq + 1);
+            if (idx >= 0 && idx < 6 && eq) snprintf(lines[idx], 160, "%s", eq + 1);
         }
     }
     fclose(f);
@@ -4123,67 +4138,66 @@ static void ui_draw_text_clip(int x, int y, const char *s, int size, uint16_t co
 static void render_alarm_page(void)
 {
     if (!g_page) return;
-    /* 明亮糖果色主题：奶油粉 / 薄荷绿 / 天空蓝 / 柠檬黄 / 香芋紫 */
-    uint16_t c_bg = RGB565(255, 247, 251);
+    uint16_t c_bg = RGB565(255, 247, 252);
     uint16_t c_top = RGB565(255, 255, 255);
-    uint16_t c_ink = RGB565(45, 56, 88);
-    uint16_t c_dim = RGB565(122, 136, 166);
-    uint16_t c_pink = RGB565(255, 132, 174);
-    uint16_t c_pink_soft = RGB565(255, 214, 230);
-    uint16_t c_mint = RGB565(80, 205, 180);
-    uint16_t c_mint_soft = RGB565(206, 246, 236);
-    uint16_t c_blue = RGB565(118, 180, 252);
-    uint16_t c_blue_soft = RGB565(214, 234, 255);
-    uint16_t c_yellow = RGB565(255, 198, 92);
-    uint16_t c_yellow_soft = RGB565(255, 238, 196);
-    uint16_t c_purple = RGB565(165, 145, 250);
+    uint16_t c_ink = RGB565(52, 62, 92);
+    uint16_t c_dim = RGB565(132, 145, 172);
+    uint16_t c_pink = RGB565(255, 128, 170);
+    uint16_t c_pink_soft = RGB565(255, 224, 236);
+    uint16_t c_mint = RGB565(72, 202, 178);
+    uint16_t c_mint_soft = RGB565(214, 248, 240);
+    uint16_t c_blue = RGB565(115, 178, 252);
+    uint16_t c_blue_soft = RGB565(222, 238, 255);
+    uint16_t c_yellow = RGB565(255, 196, 92);
+    uint16_t c_yellow_soft = RGB565(255, 241, 208);
+    uint16_t c_purple = RGB565(164, 144, 248);
     uint16_t c_card = RGB565(255, 255, 255);
-    uint16_t c_line = RGB565(230, 236, 246);
+    uint16_t c_line = RGB565(232, 238, 247);
+    uint16_t c_row = RGB565(248, 250, 255);
 
     int ring = 0;
     long pomo_rem = 0;
-    char rtitle[96], rtext[192], lines[5][160], pomo_title[80];
+    char rtitle[96], rtext[192], lines[6][160], pomo_title[80];
     alarm_ui_load(&ring, rtitle, sizeof(rtitle), rtext, sizeof(rtext), lines,
                   &pomo_rem, pomo_title, sizeof(pomo_title));
 
     ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
-    /* 糖果色顶部彩条 */
     ui_fill_rect(0, 0, 200, 6, c_pink);
     ui_fill_rect(200, 0, 200, 6, c_yellow);
     ui_fill_rect(400, 0, 200, 6, c_mint);
     ui_fill_rect(600, 0, 200, 6, c_blue);
 
-    ui_fill_rect(0, 6, LS_W, 78, c_top);
-    ui_fill_rect(0, 84, LS_W, 1, c_line);
-    ui_fill_circle(46, 48, 17, c_pink_soft);
-    ui_fill_circle(46, 48, 11, c_pink);
-    ui_fill_circle(46, 44, 4, RGB565(255, 255, 255));
-    ui_draw_text(76, 20, ring ? "小智闹钟提醒" : "番茄闹钟", 27, c_ink);
-    ui_draw_text(76, 56, ring ? "时间到了，轻触屏幕关闭提醒" : "轻触空白处返回 · 按钮可启动/归零专注计时", 14, c_dim);
+    ui_fill_rect(0, 6, LS_W, 72, c_top);
+    ui_fill_rect(0, 78, LS_W, 1, c_line);
+    ui_fill_circle(42, 44, 16, c_pink_soft);
+    ui_fill_circle(42, 44, 10, c_pink);
+    ui_fill_circle(42, 40, 4, c_top);
+    ui_draw_text(70, 18, ring ? "小智闹钟提醒" : "小智闹钟", 25, c_ink);
+    ui_draw_text(70, 51, ring ? "时间到了，轻触屏幕关闭提醒" : "番茄专注 · 已定时内容 · 轻触空白处返回", 13, c_dim);
 
     if (ring) {
-        ui_round_panel(68, 112, 664, 294, 24, c_card, c_pink_soft);
-        ui_fill_circle(LS_W / 2, 198, 52, c_yellow_soft);
-        ui_fill_circle(LS_W / 2, 198, 38, c_yellow);
-        ui_draw_text_centered(LS_W / 2, 178, "!", 40, c_ink);
-        if (rtitle[0]) ui_draw_text_centered(LS_W / 2, 272, rtitle, 32, c_ink);
-        if (rtext[0]) ui_draw_text_centered(LS_W / 2, 322, rtext, 19, c_dim);
-        ui_round_panel(278, 362, 244, 38, 19, c_pink_soft, c_pink);
-        ui_draw_text_centered(LS_W / 2, 371, "轻触屏幕关闭闹钟提醒", 17, c_ink);
+        ui_round_panel(64, 110, 672, 300, 26, c_card, c_pink_soft);
+        ui_fill_circle(LS_W / 2, 192, 52, c_yellow_soft);
+        ui_fill_circle(LS_W / 2, 192, 38, c_yellow);
+        ui_draw_text_centered(LS_W / 2, 172, "!", 40, c_ink);
+        if (rtitle[0]) ui_draw_text_centered(LS_W / 2, 264, rtitle, 31, c_ink);
+        if (rtext[0]) ui_draw_text_centered(LS_W / 2, 314, rtext, 18, c_dim);
+        ui_round_panel(278, 358, 244, 38, 19, c_pink_soft, c_pink);
+        ui_draw_text_centered(LS_W / 2, 367, "轻触屏幕关闭闹钟提醒", 17, c_ink);
         return;
     }
 
-    /* 装饰小圆点 */
-    ui_fill_circle(760, 126, 9, c_pink_soft);
-    ui_fill_circle(774, 154, 5, c_yellow_soft);
-    ui_fill_circle(24, 420, 8, c_mint_soft);
+    ui_fill_circle(766, 110, 8, c_pink_soft);
+    ui_fill_circle(778, 136, 4, c_yellow_soft);
+    ui_fill_circle(20, 438, 7, c_mint_soft);
 
-    /* 左侧：番茄专注大圆环 */
-    int cx = 190, cy = 210;
+    /* 左侧卡片：番茄专注 */
+    ui_round_panel(24, 92, 362, 366, 24, c_card, c_line);
+    int cx = 205, cy = 212;
     int active = (pomo_rem > 0);
-    ui_fill_circle(cx, cy, 116, active ? c_pink_soft : c_blue_soft);
-    ui_fill_circle(cx, cy, 105, active ? c_pink : c_blue);
-    ui_fill_circle(cx, cy, 96, c_card);
+    ui_fill_circle(cx, cy, 94, active ? c_pink_soft : c_blue_soft);
+    ui_fill_circle(cx, cy, 86, active ? c_pink : c_blue);
+    ui_fill_circle(cx, cy, 78, c_card);
     char timebuf[24];
     if (active) {
         if (pomo_rem >= 3600)
@@ -4191,49 +4205,66 @@ static void render_alarm_page(void)
         else
             snprintf(timebuf, sizeof(timebuf), "%02ld:%02ld", pomo_rem / 60, pomo_rem % 60);
     } else {
-        snprintf(timebuf, sizeof(timebuf), "25:00");
+        snprintf(timebuf, sizeof(timebuf), "%02d:00", g_alarm_minutes);
     }
-    ui_draw_text_centered(cx, cy - 56, active ? "专注中" : "番茄专注", 17, active ? c_pink : c_blue);
-    ui_draw_text_centered(cx, cy - 26, timebuf, active && pomo_rem >= 3600 ? 34 : 48, c_ink);
-    /* 居中副标题 */
+    ui_draw_text_centered(cx, cy - 44, active ? "专注中" : "番茄专注", 16, active ? c_pink : c_blue);
+    ui_draw_text_centered(cx, cy - 18, timebuf, (active && pomo_rem >= 3600) ? 28 : 42, c_ink);
     {
-        char sub2[64];
-        snprintf(sub2, sizeof(sub2), "%s", active ? (pomo_title[0] ? pomo_title : "倒计时进行中") : "开始 25 分钟专注");
-        int sw = ui_text_width(sub2, 15);
-        ui_draw_text(cx - sw / 2, cy + 34, sub2, 15, c_dim);
+        char sub[80];
+        if (active) snprintf(sub, sizeof(sub), "%s", pomo_title[0] ? pomo_title : "倒计时进行中");
+        else snprintf(sub, sizeof(sub), "共 %d 分钟", g_alarm_minutes);
+        int sw = ui_text_width(sub, 14);
+        ui_draw_text(cx - sw / 2, cy + 32, sub, 14, c_dim);
     }
+    /* 圆形 -5 / +5 按钮 */
+    ui_round_panel(ALARM_BTN_MINUS_X, ALARM_BTN_MINUS_Y, ALARM_BTN_MINUS_W, ALARM_BTN_MINUS_H, 20, c_blue_soft, c_blue);
+    ui_draw_text_centered(ALARM_BTN_MINUS_X + ALARM_BTN_MINUS_W / 2, ALARM_BTN_MINUS_Y + 10, "-", 23, c_ink);
+    ui_round_panel(ALARM_BTN_PLUS_X, ALARM_BTN_PLUS_Y, ALARM_BTN_PLUS_W, ALARM_BTN_PLUS_H, 20, c_yellow_soft, c_yellow);
+    ui_draw_text_centered(ALARM_BTN_PLUS_X + ALARM_BTN_PLUS_W / 2, ALARM_BTN_PLUS_Y + 10, "+", 23, c_ink);
+    /* 两个等宽按钮 */
+    ui_round_panel(ALARM_BTN_START_X, ALARM_BTN_START_Y, ALARM_BTN_START_W, ALARM_BTN_START_H, 15,
+                   active ? c_yellow_soft : c_mint_soft, active ? c_yellow : c_mint);
+    {
+        char sb[32];
+        snprintf(sb, sizeof(sb), active ? "重新开始" : "开始专注");
+        ui_draw_text_centered(ALARM_BTN_START_X + ALARM_BTN_START_W / 2, ALARM_BTN_START_Y + 13, sb, 18, c_ink);
+    }
+    ui_round_panel(ALARM_BTN_RESET_X, ALARM_BTN_RESET_Y, ALARM_BTN_RESET_W, ALARM_BTN_RESET_H, 15,
+                   c_pink_soft, c_pink);
+    ui_draw_text_centered(ALARM_BTN_RESET_X + ALARM_BTN_RESET_W / 2, ALARM_BTN_RESET_Y + 13, "归零", 18, c_ink);
+    ui_draw_text_centered(201, 412, "轻触 - / + 调整时长（每次 5 分钟），再点开始", 13, c_dim);
 
-    /* 糖果色按钮：开始专注 / 归零 */
-    ui_round_panel(ALARM_BTN_START_X, ALARM_BTN_START_Y, ALARM_BTN_START_W, ALARM_BTN_START_H,
-                   16, c_mint_soft, c_mint);
-    ui_draw_text_centered(ALARM_BTN_START_X + ALARM_BTN_START_W / 2, ALARM_BTN_START_Y + 14,
-                          active ? "重新开始 25 分钟" : "开始专注 25 分钟", 19, c_ink);
-    ui_round_panel(ALARM_BTN_RESET_X, ALARM_BTN_RESET_Y, ALARM_BTN_RESET_W, ALARM_BTN_RESET_H,
-                   14, c_pink_soft, c_pink);
-    ui_draw_text_centered(ALARM_BTN_RESET_X + ALARM_BTN_RESET_W / 2, ALARM_BTN_RESET_Y + 11, "归零", 18, c_ink);
-
-    /* 右侧：即将到来 */
-    ui_round_panel(392, 100, 382, 368, 22, c_card, c_line);
-    ui_fill_circle(420, 128, 6, c_pink);
-    ui_draw_text(436, 114, "即将到来", 21, c_ink);
-    ui_fill_rect(416, 150, 334, 1, c_line);
+    /* 右侧卡片：已定时内容 */
+    ui_round_panel(404, 92, 372, 366, 24, c_card, c_line);
+    ui_fill_circle(432, 121, 6, c_pink);
+    ui_draw_text(448, 107, "已定时内容", 20, c_ink);
+    ui_fill_rect(428, 145, 324, 1, c_line);
     uint16_t dots[5] = { c_pink, c_mint, c_blue, c_yellow, c_purple };
-    uint16_t dot_bg[5] = { c_pink_soft, c_mint_soft, c_blue_soft, c_yellow_soft, RGB565(232, 224, 255) };
+    uint16_t dot_bg[5] = { c_pink_soft, c_mint_soft, c_blue_soft, c_yellow_soft, RGB565(234, 228, 255) };
     int shown = 0;
-    for (int i = 0; i < 5; i++) {
+    for (int i = 0; i < 6; i++) {
         if (!lines[i][0]) continue;
-        int y = 164 + shown * 52;
-        ui_round_panel(410, y, 346, 44, 13, (shown == 0) ? dot_bg[0] : RGB565(247, 250, 255), c_line);
-        ui_fill_circle(430, y + 22, 8, dot_bg[shown % 5]);
-        ui_fill_circle(430, y + 22, 4, dots[shown % 5]);
-        ui_draw_text_clip(448, y + 11, lines[i], 18, c_ink, 294);
+        int y = 154 + shown * 46;
+        ui_round_panel(420, y, 340, 40, 12, (shown == 0) ? dot_bg[0] : c_row, c_line);
+        ui_fill_circle(440, y + 20, 8, dot_bg[shown % 5]);
+        ui_fill_circle(440, y + 20, 4, dots[shown % 5]);
+        ui_draw_text_clip(458, y + 10, lines[i], 17, c_ink, 288);
         shown++;
     }
     if (!shown) {
-        ui_fill_circle(583, 226, 34, c_blue_soft);
-        ui_fill_circle(583, 226, 12, c_blue);
-        ui_draw_text_centered(583, 274, "暂无闹钟或提醒", 21, c_ink);
-        ui_draw_text_centered(583, 308, "用语音或网页添加定时内容", 15, c_dim);
+        ui_fill_circle(590, 222, 36, c_blue_soft);
+        ui_fill_circle(590, 222, 13, c_blue);
+        ui_draw_text_centered(590, 270, "还没有定时内容", 20, c_ink);
+        ui_draw_text_centered(590, 302, "用语音或网页添加闹钟/提醒", 14, c_dim);
+    } else if (shown < 4) {
+        ui_round_panel(420, 364, 340, 52, 14, c_yellow_soft, c_yellow);
+        ui_draw_text_centered(590, 374, "语音也可以添加", 15, c_ink);
+        ui_draw_text_centered(590, 396, "例如：设一个明天早上七点的闹钟", 12, c_dim);
+    }
+    {
+        char hint[64];
+        snprintf(hint, sizeof(hint), "已显示 %d 项 · 轻触空白处返回", shown);
+        ui_draw_text_centered(590, 432, hint, 13, c_dim);
     }
 }
 
@@ -4290,6 +4321,7 @@ static int enter_alarm(void)
     }
     g_state = ST_ALARM;
     g_alarm_ui_ms = mono_ms();
+    g_alarm_touch_guard_ms = mono_ms() + 250;
     g_abs_tap_armed = 0;
     g_abs_tap_ready = 0;
     g_tap_pending = 0;
@@ -6385,13 +6417,38 @@ int main(int argc, char **argv)
                 g_tap_pending = 0;
                 int ringing = (access("/tmp/alarm_ringing", F_OK) == 0);
                 if (!ringing &&
-                    tx >= ALARM_BTN_START_X && tx < ALARM_BTN_START_X + ALARM_BTN_START_W &&
-                    ty >= ALARM_BTN_START_Y && ty < ALARM_BTN_START_Y + ALARM_BTN_START_H) {
-                    alarm_local_post("/api/plugin/alarm/pomo/start");
-                    usleep(180000);
+                    tx >= ALARM_BTN_MINUS_X && tx < ALARM_BTN_MINUS_X + ALARM_BTN_MINUS_W &&
+                    ty >= ALARM_BTN_MINUS_Y && ty < ALARM_BTN_MINUS_Y + ALARM_BTN_MINUS_H) {
+                    g_alarm_minutes -= 5;
+                    if (g_alarm_minutes < 5) g_alarm_minutes = 5;
+                    g_alarm_touch_guard_ms = mono_ms() + 450;
                     g_alarm_ui_ms = 0;
                     render_alarm_ui();
-                    log_msg("alarm touch: start pomodoro 25min");
+                    log_msg("alarm touch: minutes -5 -> %d", g_alarm_minutes);
+                    continue;
+                }
+                if (!ringing &&
+                    tx >= ALARM_BTN_PLUS_X && tx < ALARM_BTN_PLUS_X + ALARM_BTN_PLUS_W &&
+                    ty >= ALARM_BTN_PLUS_Y && ty < ALARM_BTN_PLUS_Y + ALARM_BTN_PLUS_H) {
+                    g_alarm_minutes += 5;
+                    if (g_alarm_minutes > 120) g_alarm_minutes = 120;
+                    g_alarm_touch_guard_ms = mono_ms() + 450;
+                    g_alarm_ui_ms = 0;
+                    render_alarm_ui();
+                    log_msg("alarm touch: minutes +5 -> %d", g_alarm_minutes);
+                    continue;
+                }
+                if (!ringing &&
+                    tx >= ALARM_BTN_START_X && tx < ALARM_BTN_START_X + ALARM_BTN_START_W &&
+                    ty >= ALARM_BTN_START_Y && ty < ALARM_BTN_START_Y + ALARM_BTN_START_H) {
+                    char jb[48];
+                    snprintf(jb, sizeof(jb), "{\"minutes\":%d}", g_alarm_minutes);
+                    alarm_local_post_body("/api/plugin/alarm/pomo/start", jb);
+                    usleep(180000);
+                    g_alarm_touch_guard_ms = mono_ms() + 450;
+                    g_alarm_ui_ms = 0;
+                    render_alarm_ui();
+                    log_msg("alarm touch: start pomodoro %dmin", g_alarm_minutes);
                     continue;
                 }
                 if (!ringing &&
@@ -6399,6 +6456,7 @@ int main(int argc, char **argv)
                     ty >= ALARM_BTN_RESET_Y && ty < ALARM_BTN_RESET_Y + ALARM_BTN_RESET_H) {
                     alarm_local_post("/api/plugin/alarm/pomo/reset");
                     usleep(150000);
+                    g_alarm_touch_guard_ms = mono_ms() + 450;
                     g_alarm_ui_ms = 0;
                     render_alarm_ui();
                     log_msg("alarm touch: reset countdown");
@@ -6411,6 +6469,12 @@ int main(int argc, char **argv)
                 log_msg("alarm dismiss (tap x=%d y=%d ring=%d)", tx, ty, ringing);
                 leave_clock(0, 0, "alarm-dismiss");
                 load_config();
+                continue;
+            }
+            if (input_event && !key_input && !sair_active && !g_sim_wake && now < g_alarm_touch_guard_ms) {
+                /* 触摸按钮时手指抬起产生的 input_event 不应退出闹钟界面 */
+                g_abs_tap_armed = 0;
+                wait_for_events(30);
                 continue;
             }
             if (input_event || key_input || sair_active || g_sim_wake) {

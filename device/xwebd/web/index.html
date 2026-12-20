@@ -407,6 +407,11 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     alarm:['闹钟提醒','闹钟、倒计时、定时提醒、日程提醒、节日提醒（语音或网页添加/删除/修改）'],
     eyes:['表情包管理','眼睛表情包风格切换（原厂动画 / 凯伦像素眼 / OLED 灵动大眼）']
   };
+  var ALARM_HOLIDAYS = [
+    ['元旦','01-01'], ['情人节','02-14'], ['妇女节','03-08'], ['植树节','03-12'],
+    ['劳动节','05-01'], ['青年节','05-04'], ['儿童节','06-01'], ['建党节','07-01'],
+    ['建军节','08-01'], ['教师节','09-10'], ['国庆节','10-01'], ['平安夜','12-24'], ['圣诞节','12-25']
+  ];
   function $(id){ return document.getElementById(id); }
   function esc(s){ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
   function toast(m){ var t=$('toast'); t.textContent=m; t.classList.add('show'); clearTimeout(window.__tt); window.__tt=setTimeout(function(){t.classList.remove('show');},2400); }
@@ -729,6 +734,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           '<label class="field alarm-f" data-kinds="alarm,reminder,annual">时间<input id="plgAlarmTime" type="time" value="07:30"></label>' +
           '<label class="field alarm-f" data-kinds="countdown">分钟<input id="plgAlarmMinutes" type="number" min="1" max="10080" value="10"></label>' +
           '<label class="field alarm-f" data-kinds="reminder">日期<input id="plgAlarmDate" type="date"></label>' +
+          '<label class="field alarm-f" data-kinds="annual">选择节日<select id="plgAlarmHoliday"><option value="">自定义</option>' + ALARM_HOLIDAYS.map(function(h){ return '<option value="' + h[0] + '|' + h[1] + '">' + esc(h[0]) + '（' + h[1] + '）</option>'; }).join('') + '</select></label>' +
           '<label class="field alarm-f" data-kinds="annual">月-日<input id="plgAlarmMD" type="text" placeholder="10-01"></label>' +
           '<label class="field alarm-f" data-kinds="alarm">重复<select id="plgAlarmDays"><option value="127">每天</option><option value="62">工作日</option><option value="65">周末</option><option value="0">仅一次</option></select></label>' +
         '</div>' +
@@ -877,6 +883,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         $('plgAlarmDays').value = '127';
         var dEl = $('plgAlarmDate'); if(dEl) dEl.value = '';
         var md = $('plgAlarmMD'); if(md) md.value = '';
+        var hs = $('plgAlarmHoliday'); if(hs) hs.value = '';
         var sv = $('plgAlarmSave'); if(sv) sv.textContent = '添加定时';
         var hint = $('plgAlarmHint'); if(hint) hint.textContent = '支持闹钟 / 倒计时 / 定时提醒 / 节日提醒';
       }
@@ -894,6 +901,14 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       }
       bindAlarmCfg('plgAlarmVoice', 'voice_enable', '闹钟语音播报');
       bindAlarmCfg('plgAlarmChime', 'chime_enable', '响铃提示音');
+      var holSel = $('plgAlarmHoliday');
+      if(holSel) holSel.addEventListener('change', function(){
+        var v = holSel.value; if(!v) return;
+        var parts = v.split('|');
+        var tEl = $('plgAlarmTitle'), mdEl = $('plgAlarmMD');
+        if(tEl) tEl.value = parts[0] || '';
+        if(mdEl) mdEl.value = parts[1] || '';
+      });
       bind('plgAlarmReset', resetAlarmForm);
       bind('plgAlarmPomo', async function(){
         try{
@@ -947,7 +962,16 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
             var now = (alarmDoc && alarmDoc.now) || Math.floor(Date.now()/1000);
             $('plgAlarmMinutes').value = Math.max(1, Math.round(Math.max(0, Number(it.epoch||0) - now) / 60) || 10);
           } else if(it.kind === 'reminder'){ $('plgAlarmDate').value = it.date || ''; }
-          else if(it.kind === 'annual'){ $('plgAlarmMD').value = it.date || ''; }
+          else if(it.kind === 'annual'){
+            $('plgAlarmMD').value = it.date || '';
+            var hsel = $('plgAlarmHoliday');
+            if(hsel){
+              hsel.value = '';
+              for(var hi=0; hi<ALARM_HOLIDAYS.length; hi++){
+                if(ALARM_HOLIDAYS[hi][0] === it.title && ALARM_HOLIDAYS[hi][1] === it.date){ hsel.value = it.title + '|' + it.date; break; }
+              }
+            }
+          }
           else { $('plgAlarmDays').value = [127,62,65,0].indexOf(it.days) >= 0 ? String(it.days) : '127'; }
           syncAlarmFields();
           $('plgAlarmSave').textContent = '保存修改';
