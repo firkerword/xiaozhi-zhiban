@@ -31,6 +31,7 @@
 #include <sys/un.h>
 #include <mqueue.h>
 #include <sys/time.h>
+#include <sys/resource.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include <netdb.h>
@@ -1748,21 +1749,80 @@ static int iround(double v)
     return (int)(v >= 0 ? v + 0.5 : v - 0.5);
 }
 
+static uint16_t g_aq_bg_rows[240];
+static uint16_t g_aq_sand_pal[64];
+static int g_aq_tables_ready = 0;
+static double g_aq_fish_prof[10][10];
+static int g_aq_fish_prof_ready = 0;
+
+static void aq_init_tables(void)
+{
+    if (!g_aq_tables_ready) {
+        for (int ly = 0; ly < 240; ly++) {
+            double t = (double)ly / 239.0;
+            if (t < 0.45) g_aq_bg_rows[ly] = rgb_mix565(RGB565(10, 42, 66), RGB565(5, 24, 44), (int)(t / 0.45 * 255));
+            else g_aq_bg_rows[ly] = rgb_mix565(RGB565(5, 24, 44), RGB565(1, 6, 16), (int)((t - 0.45) / 0.55 * 255));
+        }
+        for (int i = 0; i < 64; i++)
+            g_aq_sand_pal[i] = rgb_mix565(RGB565(64, 58, 48), RGB565(24, 22, 22), (int)((double)i / 63.0 * 255));
+        g_aq_tables_ready = 1;
+    }
+    if (!g_aq_fish_prof_ready) {
+        for (int r = 1; r <= 9; r++)
+            for (int j = 0; j < r; j++)
+                g_aq_fish_prof[r][j] = pow(sin(AQ_PI * (j + 0.5) / r), 0.72);
+        g_aq_fish_prof_ready = 1;
+    }
+}
+
 /* 逻辑像素坐标 400x240，放大 2 倍落到 800x480 屏幕 */
 static void aq_rect(int x, int y, int w, int h, uint16_t c)
 {
-    int px0 = x * 2, py0 = y * 2, pw = w * 2, ph = h * 2;
-    for (int py = py0; py < py0 + ph; py++)
-        for (int px = px0; px < px0 + pw; px++)
-            put_ls_px(px, py, c);
+    int px0 = x * 2, px1 = x * 2 + w * 2;
+    int py0 = y * 2, py1 = y * 2 + h * 2;
+    if (px0 < 0) px0 = 0;
+    if (px1 > LS_W) px1 = LS_W;
+    if (py0 < 0) py0 = 0;
+    if (py1 > LS_H) py1 = LS_H;
+    if (px0 >= px1 || py0 >= py1) return;
+    int n = py1 - py0;
+    int ybase = FB_W - 1 - py0;
+    for (int px = px0; px < px1; px++) {
+        uint16_t *p = g_page + px * FB_W + ybase;
+        for (int k = 0; k < n; k++) p[-k] = c;
+    }
 }
 
 static void aq_rect_a(int x, int y, int w, int h, uint16_t c, int alpha)
 {
-    int px0 = x * 2, py0 = y * 2, pw = w * 2, ph = h * 2;
-    for (int py = py0; py < py0 + ph; py++)
-        for (int px = px0; px < px0 + pw; px++)
-            blend_ls_px(px, py, c, alpha);
+    if (alpha <= 0) return;
+    if (alpha >= 255) { aq_rect(x, y, w, h, c); return; }
+    int px0 = x * 2, px1 = x * 2 + w * 2;
+    int py0 = y * 2, py1 = y * 2 + h * 2;
+    if (px0 < 0) px0 = 0;
+    if (px1 > LS_W) px1 = LS_W;
+    if (py0 < 0) py0 = 0;
+    if (py1 > LS_H) py1 = LS_H;
+    if (px0 >= px1 || py0 >= py1) return;
+    int cr = ((c >> 11) & 31) * 255 / 31;
+    int cg = ((c >> 5) & 63) * 255 / 63;
+    int cb = (c & 31) * 255 / 31;
+    int ia = 255 - alpha;
+    int n = py1 - py0;
+    int ybase = FB_W - 1 - py0;
+    for (int px = px0; px < px1; px++) {
+        uint16_t *p = g_page + px * FB_W + ybase;
+        for (int k = 0; k < n; k++) {
+            uint16_t *dp = &p[-k];
+            uint16_t d = *dp;
+            int dr = ((d >> 11) & 31) * 255 / 31;
+            int dg = ((d >> 5) & 63) * 255 / 63;
+            int db = (d & 31) * 255 / 31;
+            *dp = RGB565((dr * ia + cr * alpha) / 255,
+                         (dg * ia + cg * alpha) / 255,
+                         (db * ia + cb * alpha) / 255);
+        }
+    }
 }
 
 static void aq_ellipse(int x, int y, int w, int h, uint16_t col, int alpha)
@@ -1874,7 +1934,8 @@ static void aq_kelp_s(int base_x, int base_y, int height, int width, double po,
         double tt = (double)i / height;
         double ph = phase + po + tt * 4.8;
         double wave = sin(ph) + 0.24 * sin(ph * 2.1 + 0.7);
-        double cx = base_x + wave * amp * pow(tt, 0.85);
+        double tpow = tt * (1.0 + 0.18 * (1.0 - tt));
+        double cx = base_x + wave * amp * tpow;
         double wd = width * (0.5 + 0.5 * sin(AQ_PI * fmin(1.0, tt * 1.08 + 0.05)));
         wd *= 0.88 + 0.12 * sin(ph * 2.0 + 1.0);
         int w = iround(wd);
@@ -2036,9 +2097,8 @@ static void aq_draw_jellyfish(const aq_jelly_t *j, uint64_t phase)
     if (h < 6) h = 6;
     double top_y = y - h / 2.0;
 
-    /* 柔和荧光光晕（两层） */
-    aq_ellipse(iround(x - w / 2 - 9), iround(y - h / 2 - 7), iround(w + 18), iround(h + 14), j->glow, 13);
-    aq_ellipse(iround(x - w / 2 - 4.5), iround(y - h / 2 - 3.5), iround(w + 9), iround(h + 7), j->glow, 15);
+    /* 柔和荧光光晕（单层，降低 blending 开销） */
+    aq_ellipse(iround(x - w / 2 - 6), iround(y - h / 2 - 5), iround(w + 12), iround(h + 10), j->glow, 16);
 
     /* 伞盖：椭圆弧线 + 4 段像素明暗 */
     int rows = iround(h);
@@ -2059,7 +2119,7 @@ static void aq_draw_jellyfish(const aq_jelly_t *j, uint64_t phase)
             double ex = hx - 0.62;
             if (ex < 0) ex = 0;
             uint16_t cc = rgb_mix565(c, j->rim, (int)(ex * 0.8 * 255));
-            aq_rect_a(px, py, 1, 1, cc, 220);
+            aq_rect(px, py, 1, 1, cc);
         }
     }
     aq_ellipse(iround(x - w * 0.22), iround(top_y + h * 0.12), iround(w * 0.28), iround(h * 0.22), j->top, 120);
@@ -2192,6 +2252,7 @@ static void aq_draw_fish(const aq_fish_t *f, uint64_t phase)
     double top_y = y - H / 2.0;
     int rows = iround(H);
     if (rows < 1) rows = 1;
+    if (rows > 9) rows = 9;
 
     /* 半透明叉形尾鳍 */
     double rear = x - dir * (L / 2.0 - 1.0);
@@ -2235,8 +2296,7 @@ static void aq_draw_fish(const aq_fish_t *f, uint64_t phase)
 
     /* 身体：椭圆轮廓 + 背部/腹部渐变 */
     for (int j = 0; j < rows; j++) {
-        double tt = (j + 0.5) / H;
-        double prof = pow(sin(AQ_PI * tt), 0.72);
+        double prof = g_aq_fish_prof[rows][j];
         if (prof < 0.05) continue;
         double half = (L / 2.0) * prof;
         int yy = iround(top_y + j);
@@ -2424,27 +2484,19 @@ static void draw_bg_aquarium(void)
 {
     uint64_t phase = aq_phase_ms();
     double tsec = (double)phase * 0.001;
+    aq_init_tables();
 
-    /* 深海渐变 */
-    for (int ly = 0; ly < 240; ly++) {
-        double t = (double)ly / 239.0;
-        uint16_t c;
-        if (t < 0.45) c = rgb_mix565(RGB565(10, 42, 66), RGB565(5, 24, 44), (int)(t / 0.45 * 255));
-        else c = rgb_mix565(RGB565(5, 24, 44), RGB565(1, 6, 16), (int)((t - 0.45) / 0.55 * 255));
-        aq_rect(0, ly, 400, 1, c);
-    }
-    for (int i = 0; i < 16; i++) {
-        aq_rect_a(i, 0, 1, 240, RGB565(0, 3, 10), 26 - i);
-        aq_rect_a(399 - i, 0, 1, 240, RGB565(0, 3, 10), 26 - i);
-    }
+    /* 深海渐变（行色缓存，直接写帧缓冲） */
+    for (int ly = 0; ly < 240; ly++) aq_rect(0, ly, 400, 1, g_aq_bg_rows[ly]);
 
-    /* 顶部斜射柔光 */
+    /* 顶部斜射柔光：预混实色，避免大面积 alpha blending */
     for (int r = 0; r < 4; r++) {
         double x0 = 112 + r * 34, w0 = 12 + r * 4;
         for (int ly = 0; ly < 175; ly += 2) {
             double w = w0 + ly * 0.11;
             double xx = x0 + ly * 0.22 - w / 2.0;
-            aq_rect_a(iround(xx), ly, iround(w), 2, RGB565(90, 170, 200), 7 + r);
+            uint16_t sc = rgb_mix565(g_aq_bg_rows[ly], RGB565(90, 170, 200), 7 + r);
+            aq_rect(iround(xx), ly, iround(w), 2, sc);
         }
     }
 
@@ -2486,8 +2538,8 @@ static void draw_bg_aquarium(void)
         double und = sin(x * 0.035 + 0.5) * 2.5 + sin(x * 0.11 + 1.7) * 1.2;
         int top = 214 + iround(und);
         for (int y = top; y < 240; y++) {
-            double t = (double)(y - top) / fmax(1.0, 239.0 - top);
-            aq_rect(x, y, 1, 1, rgb_mix565(RGB565(64, 58, 48), RGB565(24, 22, 22), (int)(t * 255)));
+            int idx = (y - top) * 63 / (239 - top);
+            aq_rect(x, y, 1, 1, g_aq_sand_pal[idx]);
         }
     }
     for (int i = 0; i < 140; i++) {
@@ -6963,6 +7015,8 @@ int main(int argc, char **argv)
         if (pid > 0) _exit(0);
         setsid();
     }
+    /* 降低待机时钟优先级：语音唤醒/桌面需要 CPU 时优先响应，避免时钟动画拖慢唤醒 */
+    setpriority(PRIO_PROCESS, 0, 5);
 
     /* 清理从启动环境继承的多余 fd (避免持有无关设备/共享描述符) */
     {
@@ -7419,7 +7473,7 @@ int main(int argc, char **argv)
                     g_cat_phase_ms = cat_phase;
                     render_clock_into_fb();
                 }
-                if (aquarium && now - g_aq_last_ms >= 100) {
+                if (aquarium && now - g_aq_last_ms >= 140) {
                     g_aq_last_ms = now;
                     render_clock_into_fb();
                 }
@@ -7455,7 +7509,7 @@ int main(int argc, char **argv)
                 leave_clock(1, 1, "timeout");
                 continue;
             }
-            wait_for_events(((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 80 : 100));
+            wait_for_events(((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 70 : 100));
         } else if (g_state == ST_MESSAGE) {
             if (g_tap_pending) {
                 g_tap_pending = 0;
