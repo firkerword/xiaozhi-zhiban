@@ -5257,6 +5257,8 @@ static int chat_http_request(const char *base_url, const char *method, const cha
                              const char *json_body, char *out, size_t out_cap);
 static int g_alarm_request = 0;
 static int g_alarm_hide_request = 0;
+static int g_alarm_resume_pending = 0;   /* 闹钟界面因语音唤醒暂时让出，语音结束后回到闹钟 */
+static uint64_t g_alarm_return_due_ms = 0;
 static char g_alarm_title[96] = "";
 static char g_alarm_text[192] = "";
 static uint64_t g_alarm_ui_ms = 0;
@@ -5627,6 +5629,8 @@ static int enter_alarm(void)
     }
     g_state = ST_ALARM;
     g_alarm_from_screen_off = from_screen_off;
+    g_alarm_resume_pending = 0;
+    g_alarm_return_due_ms = 0;
     g_alarm_ui_ms = mono_ms();
     g_alarm_touch_guard_ms = mono_ms() + 250;
     g_abs_tap_armed = 0;
@@ -7337,7 +7341,14 @@ int main(int argc, char **argv)
             if (read_sair_state(&idle)) {
                 int active = !idle;
                 if (g_prev_sair_active && !active) {
-                    if (access("/tmp/sair_manual_exit", F_OK) == 0) {
+                    if (g_alarm_resume_pending) {
+                        if (access("/tmp/sair_manual_exit", F_OK) == 0)
+                            unlink("/tmp/sair_manual_exit");
+                        g_voice_end_ms = 0;
+                        g_manual_dismiss_ms = 0;
+                        g_alarm_return_due_ms = now + 500;
+                        log_msg("voice session ended: schedule return to ALARM");
+                    } else if (access("/tmp/sair_manual_exit", F_OK) == 0) {
                         unlink("/tmp/sair_manual_exit");
                         g_voice_end_ms = 0; /* manual key exit: keep desktop */
                         g_manual_dismiss_ms = now + 50;
@@ -7357,6 +7368,8 @@ int main(int argc, char **argv)
                         g_sair_active_since_ms = now;
                     g_voice_end_ms = 0;
                     g_manual_dismiss_ms = 0;
+                    if (g_alarm_resume_pending)
+                        g_alarm_return_due_ms = 0;
                 }
                 g_prev_sair_active = active;
                 g_sair_idle = idle;
@@ -7483,7 +7496,9 @@ int main(int argc, char **argv)
             }
             if (g_manual_dismiss_ms && now >= g_manual_dismiss_ms) {
                 g_manual_dismiss_ms = 0;
-                if (inject_home_key_quiet(20) == 0) {
+                if (g_alarm_resume_pending) {
+                    log_msg("alarm resume pending: skip desktop dismiss");
+                } else if (inject_home_key_quiet(20) == 0) {
                     log_msg("manual exit: quietly dismissed launcher idle eyes");
                 } else {
                     log_msg("manual exit: quiet HOME failed, fallback evdev HOME");
@@ -7568,6 +7583,25 @@ int main(int argc, char **argv)
                 g_web_show_request = 0;
                 log_msg("web preview enter failed (%d)", r);
                 g_last_activity_ms = now;
+            }
+
+            if (g_alarm_resume_pending && g_alarm_return_due_ms &&
+                now >= g_alarm_return_due_ms && g_sair_idle && !sair_active) {
+                int ar = enter_alarm();
+                if (ar == 0) {
+                    g_voice_end_ms = 0;
+                    g_manual_dismiss_ms = 0;
+                    log_msg("voice ended -> return to ALARM");
+                    continue;
+                }
+                if (now - g_alarm_return_due_ms > 3000) {
+                    log_msg("return to ALARM failed (%d), fallback normal", ar);
+                    g_alarm_resume_pending = 0;
+                    g_alarm_return_due_ms = 0;
+                } else {
+                    msleep(100);
+                    continue;
+                }
             }
 
             if (g_cfg.enabled && g_sair_idle && !sair_active) {
@@ -7731,8 +7765,15 @@ int main(int argc, char **argv)
             }
             wait_for_events(100);
         } else if (g_state == ST_ALARM) {
+            /* 闹钟/计时界面保持常亮，任何外部息屏（如语音休眠）都恢复背光 */
+            if (read_file_int(BL_POWER, 0) != 0) {
+                log_msg("alarm: keep screen on (restore backlight)");
+                set_backlight_on();
+            }
             if (g_alarm_hide_request) {
                 g_alarm_hide_request = 0;
+                g_alarm_resume_pending = 0;
+                g_alarm_return_due_ms = 0;
                 leave_alarm_screen("alarm-hide");
                 load_config();
                 continue;
@@ -7852,12 +7893,32 @@ int main(int argc, char **argv)
                 wait_for_events(30);
                 continue;
             }
-            if (input_event || key_input || sair_active || g_sim_wake) {
+            if (sair_active) {
                 g_tap_pending = 0;
                 g_abs_tap_ready = 0;
                 g_sim_wake = 0;
+                g_abs_tap_armed = 0;
                 int was_ring = (access("/tmp/alarm_ringing", F_OK) == 0);
-                if (!was_ring && input_event && !key_input && !sair_active && !g_sim_wake) {
+                if (was_ring) {
+                    int dfd = open("/tmp/alarm_dismiss", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                    if (dfd >= 0) close(dfd);
+                }
+                g_alarm_resume_pending = 1;
+                g_alarm_return_due_ms = 0;
+                g_alarm_from_screen_off = 0;
+                log_msg("alarm paused for voice (%s), return after session", was_ring ? "ring" : "timer");
+                leave_clock_to_voice_wake("alarm-voice");
+                load_config();
+                continue;
+            }
+            if (input_event || key_input || g_sim_wake) {
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                g_sim_wake = 0;
+                g_alarm_resume_pending = 0;
+                g_alarm_return_due_ms = 0;
+                int was_ring = (access("/tmp/alarm_ringing", F_OK) == 0);
+                if (!was_ring && input_event && !key_input && !g_sim_wake) {
                     if (g_touch_y >= 0 && g_touch_y <= 80) {
                         log_msg("alarm exit by top bar input (x=%d y=%d)", g_touch_x, g_touch_y);
                         leave_alarm_screen("alarm-exit");
@@ -7873,7 +7934,7 @@ int main(int argc, char **argv)
                     int dfd = open("/tmp/alarm_dismiss", O_WRONLY | O_CREAT | O_TRUNC, 0644);
                     if (dfd >= 0) close(dfd);
                 }
-                const char *why = sair_active ? "voice" : (input_event || key_input ? "input" : "tap");
+                const char *why = (input_event || key_input) ? "input" : "tap";
                 log_msg("alarm dismiss (%s, ring=%d)", why, was_ring);
                 leave_alarm_screen("alarm-dismiss");
                 load_config();
