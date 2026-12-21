@@ -36,6 +36,7 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 #include <linux/input.h>
+#include <pthread.h>
 
 #include "assets.h"
 
@@ -333,6 +334,19 @@ static int g_home_render_min = -1;
 static int g_home_render_date = -1;
 static int g_home_render_pct = -1;
 static int g_home_render_wifi = -1;
+static pthread_mutex_t g_weather_mutex = PTHREAD_MUTEX_INITIALIZER;
+static char g_weather_city[48] = "";
+static char g_weather_cond[32] = "";
+static char g_weather_temp[24] = "";
+static char g_weather_hum[16] = "";
+static int g_weather_code = -1;
+static int g_weather_valid = 0;
+static volatile int g_weather_update_pending = 0;
+static volatile int g_weather_started = 0;
+static volatile int g_weather_wake = 0;
+static double g_weather_override_lat = 0.0;
+static double g_weather_override_lon = 0.0;
+static char g_weather_override_city[48] = "";
 
 static void render_home_ui(void);
 static int enter_home(const char *reason);
@@ -4941,46 +4955,51 @@ static void home_set_msg(const char *text)
 static void home_draw_icon(int kind, int cx, int cy)
 {
     uint16_t c_white = RGB565(255, 255, 255);
-    if (kind == 0) { /* 学习：打开的书 */
+    if (kind == 0) { /* 找小智：声波 */
+        for (int i = 0; i < 5; i++) {
+            int bh = 10 + (i == 2 ? 16 : (i == 1 || i == 3 ? 10 : 4));
+            ui_fill_round_rect(cx - 16 + i * 8, cy - bh / 2, 4, bh, 2, c_white);
+        }
+    } else if (kind == 1) { /* 学习：打开的书 */
         ui_fill_round_rect(cx - 17, cy - 10, 16, 22, 3, c_white);
         ui_fill_round_rect(cx + 1, cy - 10, 16, 22, 3, c_white);
         ui_fill_rect(cx - 2, cy - 10, 4, 22, RGB565(70, 196, 154));
         ui_fill_rect(cx - 13, cy - 5, 9, 2, RGB565(70, 196, 154));
         ui_fill_rect(cx + 4, cy - 5, 9, 2, RGB565(70, 196, 154));
-    } else if (kind == 1) { /* 听读：耳机 */
+    } else if (kind == 2) { /* 听读：耳机 */
         ui_fill_round_rect(cx - 16, cy - 15, 32, 8, 4, c_white);
         ui_fill_round_rect(cx - 16, cy - 9, 8, 18, 3, c_white);
         ui_fill_round_rect(cx + 8, cy - 9, 8, 18, 3, c_white);
         ui_fill_round_rect(cx - 7, cy + 2, 14, 2, 1, c_white);
-    } else if (kind == 2) { /* 今日播报：麦克风 */
+    } else if (kind == 3) { /* 今日播报：麦克风 */
         ui_fill_round_rect(cx - 6, cy - 15, 12, 20, 6, c_white);
         ui_fill_round_rect(cx - 11, cy + 2, 22, 3, 1, c_white);
         ui_fill_rect(cx - 1, cy + 5, 2, 9, c_white);
         ui_fill_round_rect(cx - 9, cy + 12, 18, 2, 1, c_white);
-    } else if (kind == 3) { /* 画板：调色盘 */
+    } else if (kind == 4) { /* 画板：调色盘 */
         ui_fill_circle(cx, cy, 16, c_white);
         ui_fill_circle(cx + 6, cy + 5, 5, RGB565(76, 158, 244));
         ui_fill_circle(cx - 8, cy - 5, 3, RGB565(244, 120, 108));
         ui_fill_circle(cx, cy - 9, 3, RGB565(250, 204, 72));
         ui_fill_circle(cx + 8, cy - 5, 3, RGB565(72, 196, 154));
-    } else if (kind == 4) { /* 便签：记事纸 */
+    } else if (kind == 5) { /* 便签 */
         ui_fill_round_rect(cx - 14, cy - 16, 28, 32, 4, c_white);
         ui_fill_rect(cx - 9, cy - 9, 18, 2, RGB565(250, 178, 58));
         ui_fill_rect(cx - 9, cy - 3, 18, 2, RGB565(250, 178, 58));
         ui_fill_rect(cx - 9, cy + 3, 11, 2, RGB565(250, 178, 58));
-    } else if (kind == 5) { /* 伙伴：小猫脸 */
+    } else if (kind == 6) { /* 伙伴：小猫脸 */
         ui_fill_circle(cx - 10, cy - 10, 7, c_white);
         ui_fill_circle(cx + 10, cy - 10, 7, c_white);
         ui_fill_circle(cx, cy + 1, 15, c_white);
         ui_fill_circle(cx - 5, cy - 2, 2, RGB565(78, 96, 120));
         ui_fill_circle(cx + 5, cy - 2, 2, RGB565(78, 96, 120));
         ui_fill_circle(cx, cy + 4, 2, RGB565(244, 130, 114));
-    } else if (kind == 6 || kind == 7) { /* 时钟 / 闹钟 */
+    } else if (kind == 7 || kind == 8) { /* 时钟 / 闹钟 */
         ui_fill_circle(cx, cy, 17, c_white);
-        ui_fill_circle(cx, cy, 13, kind == 6 ? RGB565(52, 164, 236) : RGB565(66, 190, 138));
+        ui_fill_circle(cx, cy, 13, kind == 7 ? RGB565(52, 164, 236) : RGB565(66, 190, 138));
         ui_fill_rect(cx - 1, cy - 8, 3, 10, c_white);
         ui_fill_rect(cx, cy - 1, 9, 3, c_white);
-        if (kind == 7) {
+        if (kind == 8) {
             ui_fill_circle(cx - 10, cy - 15, 4, c_white);
             ui_fill_circle(cx + 10, cy - 15, 4, c_white);
         }
@@ -4996,21 +5015,219 @@ static void home_draw_icon(int kind, int cx, int cy)
     }
 }
 
-static void home_draw_card(int x, int y, int w, int h, const char *label, int icon, uint16_t icon_bg, const char *sub)
+static void home_draw_card(int x, int y, int w, int h, const char *label, int icon, uint16_t icon_bg)
 {
     uint16_t c_shadow = RGB565(150, 205, 238);
     uint16_t c_card = RGB565(255, 255, 255);
     uint16_t c_line = RGB565(190, 226, 248);
     uint16_t c_ink = RGB565(28, 60, 96);
-    uint16_t c_sub = RGB565(112, 142, 172);
     ui_fill_round_rect(x + 2, y + 4, w, h, 22, c_shadow);
     ui_round_panel(x, y, w, h, 22, c_card, c_line);
-    int cx = x + 45, cy = y + h / 2;
-    ui_fill_circle(cx + 1, cy + 2, 26, RGB565(226, 240, 250));
-    ui_fill_circle(cx, cy, 25, icon_bg);
+    int cx = x + w / 2, cy = y + 46;
+    ui_fill_circle(cx + 1, cy + 2, 30, RGB565(226, 240, 250));
+    ui_fill_circle(cx, cy, 29, icon_bg);
     home_draw_icon(icon, cx, cy);
-    ui_draw_text(x + 82, y + (sub && sub[0] ? 21 : 31), label, 22, c_ink);
-    if (sub && sub[0]) ui_draw_text(x + 82, y + 52, sub, 12, c_sub);
+    ui_draw_text_centered(cx, y + 84, label, 20, c_ink);
+}
+
+static int wx_json_str(const char *json, const char *key, char *out, int cap)
+{
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return -1;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return -1;
+    p++;
+    int o = 0;
+    while (*p && *p != '"') {
+        unsigned char c = (unsigned char)*p++;
+        if (c == '\\' && *p) c = (unsigned char)*p++;
+        if (o + 1 < cap) out[o++] = (char)c;
+    }
+    out[o] = '\0';
+    return 0;
+}
+
+static int wx_json_num(const char *json, const char *key, double *out)
+{
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return -1;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n') p++;
+    if (*p == '"') p++;
+    char *end = NULL;
+    double v = strtod(p, &end);
+    if (!end || end == p) return -1;
+    *out = v;
+    return 0;
+}
+
+static int wx_http_get(const char *host, const char *path, char *out, int out_sz)
+{
+    char cmd[512];
+    snprintf(cmd, sizeof(cmd), "/usr/bin/wget -T 8 -qO- 'http://%s%s' 2>/dev/null", host, path);
+    FILE *fp = popen(cmd, "r");
+    if (!fp) return -1;
+    int o = 0;
+    while (o < out_sz - 1) {
+        size_t n = fread(out + o, 1, (size_t)(out_sz - 1 - o), fp);
+        if (n == 0) break;
+        o += (int)n;
+    }
+    int rc = pclose(fp);
+    out[o] = '\0';
+    return (rc == 0 && o > 0) ? 0 : -1;
+}
+
+static void weather_load_override(void)
+{
+    g_weather_override_lat = 0.0;
+    g_weather_override_lon = 0.0;
+    g_weather_override_city[0] = '\0';
+    FILE *fp = fopen("/var/upgrade/clock/weather_location.txt", "r");
+    if (!fp) return;
+    char line[160] = {0};
+    if (!fgets(line, sizeof(line), fp)) { fclose(fp); return; }
+    fclose(fp);
+    double lat = 0, lon = 0;
+    char city[48] = {0};
+    if (sscanf(line, " %lf , %lf , %47[^\r\n]", &lat, &lon, city) >= 2) {
+        if (lat >= -90 && lat <= 90 && lon >= -180 && lon <= 180 && (lat != 0 || lon != 0)) {
+            g_weather_override_lat = lat;
+            g_weather_override_lon = lon;
+            char *s = city;
+            while (*s == ' ' || *s == '\t') s++;
+            char *e = s + strlen(s);
+            while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) *--e = '\0';
+            snprintf(g_weather_override_city, sizeof(g_weather_override_city), "%s", s);
+        }
+    }
+}
+
+static int weather_fetch_once(char *city, int city_sz, char *cond, int cond_sz, char *temp, int temp_sz, char *hum, int hum_sz, int *code_out)
+{
+    double lat = 0, lon = 0;
+    char cbuf[64] = "", rbuf[64] = "";
+    weather_load_override();
+    if (g_weather_override_lat != 0.0 || g_weather_override_lon != 0.0) {
+        lat = g_weather_override_lat;
+        lon = g_weather_override_lon;
+        snprintf(cbuf, sizeof(cbuf), "%s", g_weather_override_city[0] ? g_weather_override_city : "当前位置");
+    } else {
+        char loc[1024];
+        if (wx_http_get("ip-api.com", "/json/?lang=zh-CN&fields=status,country,regionName,city,lat,lon", loc, sizeof(loc)) != 0)
+            return -1;
+        if (!strstr(loc, "\"status\":\"success\"")) return -1;
+        if (wx_json_num(loc, "lat", &lat) != 0 || wx_json_num(loc, "lon", &lon) != 0) return -1;
+        wx_json_str(loc, "city", cbuf, sizeof(cbuf));
+        wx_json_str(loc, "regionName", rbuf, sizeof(rbuf));
+        if (!cbuf[0]) snprintf(cbuf, sizeof(cbuf), "%s", rbuf[0] ? rbuf : "当前位置");
+    }
+    char wpath[320];
+    snprintf(wpath, sizeof(wpath),
+             "/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto",
+             lat, lon);
+    char wx[2048];
+    if (wx_http_get("api.open-meteo.com", wpath, wx, sizeof(wx)) != 0) return -1;
+    const char *cur = strstr(wx, "\"current\"");
+    if (!cur) cur = wx;
+    double t = 0, h = 0, code = 0;
+    if (wx_json_num(cur, "temperature_2m", &t) != 0) return -1;
+    wx_json_num(cur, "relative_humidity_2m", &h);
+    wx_json_num(cur, "weather_code", &code);
+    int ic = (int)(code + 0.5);
+    const char *cn = "多云";
+    if (ic == 0) cn = "晴";
+    else if (ic == 1) cn = "晴间多云";
+    else if (ic == 2) cn = "多云";
+    else if (ic == 3) cn = "阴";
+    else if (ic == 45 || ic == 48) cn = "雾";
+    else if (ic >= 51 && ic <= 57) cn = "毛毛雨";
+    else if (ic >= 61 && ic <= 67) cn = "雨";
+    else if (ic >= 71 && ic <= 77) cn = "雪";
+    else if (ic >= 80 && ic <= 82) cn = "阵雨";
+    else if (ic >= 85 && ic <= 86) cn = "阵雪";
+    else if (ic >= 95) cn = "雷雨";
+    snprintf(city, (size_t)city_sz, "%s", cbuf);
+    snprintf(cond, (size_t)cond_sz, "%s", cn);
+    snprintf(temp, (size_t)temp_sz, "%d℃", (int)lround(t));
+    if (h > 0) snprintf(hum, (size_t)hum_sz, "%d%%", (int)lround(h));
+    else hum[0] = '\0';
+    if (code_out) *code_out = ic;
+    return 0;
+}
+
+static void *weather_thread(void *arg)
+{
+    (void)arg;
+    while (!g_stop) {
+        char city[48], cond[32], temp[24], hum[16];
+        int code = -1;
+        int ok = (weather_fetch_once(city, sizeof(city), cond, sizeof(cond), temp, sizeof(temp), hum, sizeof(hum), &code) == 0);
+        if (ok) {
+            pthread_mutex_lock(&g_weather_mutex);
+            snprintf(g_weather_city, sizeof(g_weather_city), "%s", city);
+            snprintf(g_weather_cond, sizeof(g_weather_cond), "%s", cond);
+            snprintf(g_weather_temp, sizeof(g_weather_temp), "%s", temp);
+            snprintf(g_weather_hum, sizeof(g_weather_hum), "%s", hum);
+            g_weather_code = code;
+            g_weather_valid = 1;
+            pthread_mutex_unlock(&g_weather_mutex);
+            g_weather_update_pending = 1;
+            log_msg("weather updated: %s %s %s hum=%s code=%d", city, cond, temp, hum, code);
+        } else {
+            log_msg("weather fetch failed, retry in 120s");
+        }
+        int wait_s = ok ? 1800 : 120;
+        for (int i = 0; i < wait_s && !g_stop; i++) {
+            if (g_weather_wake) { g_weather_wake = 0; break; }
+            sleep(1);
+        }
+    }
+    return NULL;
+}
+
+static void home_weather_start(void)
+{
+    if (g_weather_started) return;
+    g_weather_started = 1;
+    pthread_t th;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+    if (pthread_create(&th, &attr, weather_thread, NULL) != 0)
+        log_msg("weather thread create failed");
+    pthread_attr_destroy(&attr);
+}
+
+static void home_draw_weather_icon(int cx, int cy, int code)
+{
+    uint16_t sun = RGB565(255, 210, 86);
+    uint16_t sun2 = RGB565(255, 235, 160);
+    uint16_t cloud = RGB565(255, 255, 255);
+    if (code == 0 || code == 1) {
+        ui_fill_circle(cx, cy, 12, sun);
+        ui_fill_circle(cx, cy, 8, sun2);
+        for (int i = 0; i < 8; i++) {
+            int dx = (int)(cosf(i * 0.785398f) * 15.0f);
+            int dy = (int)(sinf(i * 0.785398f) * 15.0f);
+            ui_fill_circle(cx + dx, cy + dy, 2, sun);
+        }
+    } else {
+        ui_fill_circle(cx - 8, cy + 4, 9, cloud);
+        ui_fill_circle(cx, cy - 2, 12, cloud);
+        ui_fill_circle(cx + 10, cy + 4, 9, cloud);
+        ui_fill_round_rect(cx - 14, cy + 4, 30, 10, 5, cloud);
+        if (code >= 51) {
+            uint16_t drop = RGB565(84, 176, 246);
+            for (int i = 0; i < 3; i++) ui_fill_circle(cx - 8 + i * 8, cy + 18, 2, drop);
+        }
+    }
 }
 
 static void home_draw_mascot(int x, int y)
@@ -5027,19 +5244,14 @@ static void home_draw_mascot(int x, int y)
 static void render_home_page(void)
 {
     if (!g_page) return;
-    uint16_t top = RGB565(102, 206, 255);
-    uint16_t bot = RGB565(214, 242, 255);
     for (int y = 0; y < LS_H; y++) {
-        int r = 102 + (214 - 102) * y / (LS_H - 1);
+        int r = 102 + (218 - 102) * y / (LS_H - 1);
         int g = 206 + (242 - 206) * y / (LS_H - 1);
-        int b = 255;
-        ui_fill_rect(0, y, LS_W, 1, RGB565(r, g, b));
+        ui_fill_rect(0, y, LS_W, 1, RGB565(r, g, 255));
     }
-    /* 远景柔和山丘和云朵 */
-    ui_fill_circle(690, 425, 150, RGB565(176, 232, 202));
-    ui_fill_circle(820, 455, 130, RGB565(148, 222, 186));
-    ui_fill_circle(20, 470, 150, RGB565(184, 236, 214));
-    home_draw_mascot(318, 14);
+    ui_fill_circle(720, 458, 145, RGB565(176, 232, 202));
+    ui_fill_circle(30, 472, 150, RGB565(188, 238, 216));
+    ui_fill_circle(430, 482, 130, RGB565(202, 242, 226));
 
     time_t tt = time(NULL);
     time_t local = (time_t)((long long)tt + (long long)g_cfg.utc_offset * 3600);
@@ -5049,70 +5261,88 @@ static void render_home_page(void)
     char timebuf[16], datebuf[64];
     snprintf(timebuf, sizeof(timebuf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
     snprintf(datebuf, sizeof(datebuf), "%d月%d日 星期%s", tmv.tm_mon + 1, tmv.tm_mday, wdays[tmv.tm_wday < 0 || tmv.tm_wday > 6 ? 0 : tmv.tm_wday]);
-    uint16_t c_ink = RGB565(20, 48, 80);
-    uint16_t c_dim = RGB565(52, 86, 120);
-    ui_draw_text(34, 8, timebuf, 58, c_ink);
-    ui_draw_text(36, 68, datebuf, 17, c_dim);
+    uint16_t c_ink = RGB565(18, 46, 78);
+    uint16_t c_dim = RGB565(48, 84, 118);
+    ui_draw_text(26, 10, timebuf, 48, c_ink);
+    ui_draw_text(28, 65, datebuf, 15, c_dim);
 
-    char wbuf[96];
-    if (g_dash.valid && g_dash.w_cond[0]) {
-        snprintf(wbuf, sizeof(wbuf), "%s  %s%s", g_dash.w_cond,
-                 g_dash.w_temp[0] ? g_dash.w_temp : "--",
-                 g_dash.w_hum[0] ? "" : "");
+    /* 中上部天气状态 */
+    char city[48] = "", cond[32] = "", temp[24] = "", hum[16] = "";
+    int wvalid = 0, wcode = -1;
+    pthread_mutex_lock(&g_weather_mutex);
+    wvalid = g_weather_valid;
+    wcode = g_weather_code;
+    if (wvalid) {
+        snprintf(city, sizeof(city), "%s", g_weather_city);
+        snprintf(cond, sizeof(cond), "%s", g_weather_cond);
+        snprintf(temp, sizeof(temp), "%s", g_weather_temp);
+        snprintf(hum, sizeof(hum), "%s", g_weather_hum);
+    }
+    pthread_mutex_unlock(&g_weather_mutex);
+    home_draw_weather_icon(226, 40, wcode);
+    if (wvalid) {
+        char wline[128];
+        if (hum[0]) snprintf(wline, sizeof(wline), "%s  %s %s  湿度 %s", city, cond, temp, hum);
+        else snprintf(wline, sizeof(wline), "%s  %s %s", city, cond, temp);
+        ui_draw_text(254, 20, city, 17, c_ink);
+        char line2[80];
+        if (hum[0]) snprintf(line2, sizeof(line2), "%s %s · 湿度 %s", cond, temp, hum);
+        else snprintf(line2, sizeof(line2), "%s %s", cond, temp);
+        ui_draw_text(254, 44, line2, 13, c_dim);
     } else {
-        snprintf(wbuf, sizeof(wbuf), "天气  --");
+        ui_draw_text(254, 20, "正在获取天气…", 16, c_ink);
+        ui_draw_text(254, 44, "自动定位地区", 13, c_dim);
     }
-    ui_round_panel(36, 92, 214, 28, 14, RGB565(255, 255, 255), RGB565(214, 235, 250));
-    ui_fill_circle(54, 106, 7, RGB565(255, 206, 80));
-    ui_fill_circle(54, 106, 4, RGB565(255, 232, 150));
-    ui_draw_text(68, 97, wbuf, 14, RGB565(44, 86, 122));
 
-    /* 找小智按钮 */
-    ui_fill_round_rect(540, 22, 232, 48, 24, RGB565(36, 154, 244));
-    ui_fill_round_rect(542, 24, 228, 42, 22, RGB565(62, 182, 255));
-    for (int i = 0; i < 4; i++) {
-        int bh = 8 + i * 4;
-        ui_fill_round_rect(566 + i * 7, 46 - bh / 2, 4, bh, 2, RGB565(255, 255, 255));
-    }
-    ui_draw_text(612, 32, "找小智", 22, RGB565(255, 255, 255));
-
-    int pct = read_battery_pct(NULL);
+    /* 右上状态：WiFi 图标 + 电池图标/电量 */
     int wifi = read_wifi_connected();
-    char status[64];
-    snprintf(status, sizeof(status), "%s  电量 %d%%", wifi ? "WiFi 已连接" : "WiFi 未连接", pct > 0 ? pct : 0);
-    int sw = ui_text_width(status, 13);
-    ui_draw_text(774 - sw, 82, status, 13, c_dim);
+    int charging = 0;
+    int pct = read_battery_pct(&charging);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    uint16_t c_icon = RGB565(40, 78, 112);
+    /* WiFi 弧形信号 */
+    uint16_t wc = wifi ? RGB565(30, 120, 190) : RGB565(120, 135, 150);
+    for (int i = 0; i < 3; i++) {
+        int rr = 8 + i * 6;
+        ui_fill_circle(608, 46, rr, wc);
+        ui_fill_circle(608, 46, rr - 2, RGB565(102, 206, 255));
+    }
+    ui_fill_circle(608, 46, 3, wc);
+    if (!wifi) { ui_fill_rect(598, 36, 22, 20, RGB565(150, 178, 200)); }
+    /* 电池图标 */
+    int bx = 640, by = 29, bw = 46, bh = 22;
+    ui_round_panel(bx, by, bw, bh, 6, RGB565(255, 255, 255), c_icon);
+    ui_fill_round_rect(bx + bw, by + 6, 4, 10, 2, c_icon);
+    int fillw = (bw - 8) * pct / 100;
+    if (fillw < 2) fillw = 2;
+    ui_fill_round_rect(bx + 4, by + 4, fillw, bh - 8, 3, pct <= 20 ? RGB565(246, 110, 100) : RGB565(64, 196, 142));
+    char btxt[32];
+    snprintf(btxt, sizeof(btxt), "%d%%%s", pct, charging ? "+" : "");
+    ui_draw_text(696, 29, btxt, 18, c_ink);
 
-    /* 3x3 圆角卡片 */
-    static const char *labels[9] = {
-        "学习", "听读", "今日播报",
-        "画板", "便签", "伙伴",
-        "时钟", "闹钟", "设置"
+    /* 5×2 圆角卡片 */
+    static const char *labels[10] = {
+        "找小智", "学习", "听读", "今日播报", "画板",
+        "便签", "伙伴", "时钟", "闹钟", "设置"
     };
-    static const char *subs[9] = {
-        "小智学习资料", "听读练习", "今日内容",
-        "自由绘画", "随手记录", "小伙伴",
-        "待机表盘", "闹钟计时", "亮度/时间/休眠"
+    static const uint16_t icon_bg[10] = {
+        RGB565(46, 156, 246), RGB565(74, 196, 154), RGB565(246, 130, 108), RGB565(70, 166, 236), RGB565(86, 144, 244),
+        RGB565(255, 190, 68), RGB565(250, 150, 76), RGB565(74, 172, 236), RGB565(72, 192, 140), RGB565(98, 126, 236)
     };
-    static const uint16_t icon_bg[9] = {
-        RGB565(74, 196, 154), RGB565(246, 130, 108), RGB565(70, 166, 236),
-        RGB565(86, 144, 244), RGB565(255, 190, 68), RGB565(250, 150, 76),
-        RGB565(74, 172, 236), RGB565(72, 192, 140), RGB565(98, 126, 236)
-    };
-    for (int i = 0; i < 9; i++) {
-        int col = i % 3, row = i / 3;
-        int x = 26 + col * 254;
-        int y = 128 + row * 96;
-        home_draw_card(x, y, 240, 88, labels[i], i, icon_bg[i], subs[i]);
+    for (int i = 0; i < 10; i++) {
+        int col = i % 5, row = i / 5;
+        int x = 20 + col * 154;
+        int y = 112 + row * 136;
+        home_draw_card(x, y, 143, 124, labels[i], i, icon_bg[i]);
     }
 
-    ui_draw_text_centered(400, 444, "圆润明亮 · 自定义桌面原型", 13, RGB565(70, 112, 146));
     if (g_home_msg[0] && mono_ms() < g_home_msg_until_ms) {
         int mw = ui_text_width(g_home_msg, 16);
-        int bx = 400 - mw / 2 - 18;
-        if (bx < 20) bx = 20;
-        ui_round_panel(bx, 438, mw + 36, 32, 16, RGB565(255, 255, 255), RGB565(120, 196, 240));
-        ui_draw_text(bx + 18, 445, g_home_msg, 16, RGB565(28, 80, 124));
+        int bx2 = 400 - mw / 2 - 18;
+        if (bx2 < 20) bx2 = 20;
+        ui_round_panel(bx2, 424, mw + 36, 32, 16, RGB565(255, 255, 255), RGB565(120, 196, 240));
+        ui_draw_text(bx2 + 18, 431, g_home_msg, 16, RGB565(28, 80, 124));
     }
 }
 
@@ -5204,34 +5434,34 @@ static void home_handle_tap(int tx, int ty)
 {
     g_home_last_activity_ms = mono_ms();
     log_msg("home tap x=%d y=%d", tx, ty);
-    if (tx >= 540 && tx < 772 && ty >= 22 && ty < 70) {
+    if (ty < 112 || ty >= 380) return;
+    int col = (tx - 20) / 154;
+    int row = (ty - 112) / 136;
+    if (col < 0 || col > 4 || row < 0 || row > 1) return;
+    int x = 20 + col * 154, y = 112 + row * 136;
+    if (tx < x || tx >= x + 143 || ty < y || ty >= y + 124) return;
+    int idx = row * 5 + col;
+    if (idx == 0) {
         home_set_msg("正在唤醒小智…");
         touch_wakeup_trigger();
         return;
     }
-    if (ty < 124 || ty >= 416) return;
-    int col = (tx - 26) / 254;
-    int row = (ty - 128) / 96;
-    if (col < 0 || col > 2 || row < 0 || row > 2) return;
-    int x = 26 + col * 254, y = 128 + row * 96;
-    if (tx < x || tx >= x + 240 || ty < y || ty >= y + 88) return;
-    int idx = row * 3 + col;
-    if (idx == 0) { home_set_msg("学习功能后续接入小智资料"); return; }
-    if (idx == 1) { home_set_msg("听读功能后续接入"); return; }
-    if (idx == 2) { home_set_msg("今日播报后续接入"); return; }
-    if (idx == 3) { home_set_msg("画板功能后续接入"); return; }
-    if (idx == 4) { home_set_msg("便签功能后续接入"); return; }
-    if (idx == 5) { home_set_msg("伙伴功能后续接入"); return; }
-    if (idx == 6) {
+    if (idx == 1) { home_set_msg("学习功能后续接入小智资料"); return; }
+    if (idx == 2) { home_set_msg("听读功能后续接入"); return; }
+    if (idx == 3) { home_set_msg("今日播报后续接入"); return; }
+    if (idx == 4) { home_set_msg("画板功能后续接入"); return; }
+    if (idx == 5) { home_set_msg("便签功能后续接入"); return; }
+    if (idx == 6) { home_set_msg("伙伴功能后续接入"); return; }
+    if (idx == 7) {
         if (enter_clock("home-tile") != 0) home_set_msg("进入时钟失败");
         return;
     }
-    if (idx == 7) {
+    if (idx == 8) {
         int r = enter_alarm();
         if (r != 0) home_set_msg("进入闹钟失败");
         return;
     }
-    if (idx == 8) {
+    if (idx == 9) {
         enter_settings();
         return;
     }
@@ -7632,6 +7862,7 @@ int main(int argc, char **argv)
     setvbuf(stdout, NULL, _IOLBF, 0);
     g_startup_ms = mono_ms();
     log_msg("xclock starting (pid=%d)", (int)getpid());
+    home_weather_start();
     load_config();
     sleep_mode_recover();
 
@@ -8185,6 +8416,10 @@ int main(int argc, char **argv)
             if (g_home_msg[0] && now >= g_home_msg_until_ms) {
                 g_home_msg[0] = '\0';
                 g_home_msg_until_ms = 0;
+                render_home_ui();
+            }
+            if (g_weather_update_pending) {
+                g_weather_update_pending = 0;
                 render_home_ui();
             }
             if (now - g_home_last_tick_ms >= 500) {
