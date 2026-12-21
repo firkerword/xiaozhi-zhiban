@@ -133,6 +133,25 @@ python upgrade.py --host <设备IP>
 - HA 控制台（`xiaozhi-console` 加载项）建议使用最新版本；更新后重启加载项并强刷浏览器。
 - 设备端 `:8080` 为独立控制台，手机与设备同一局域网即可直接访问，不依赖 Home Assistant。
 
+### 5. 唱歌（HAOS 歌曲库 / 无 HA 本地兼容）
+
+小智普通 TTS 只能朗读文字，不会真正唱歌；唱歌由设备端 MCP 工具 `self.sing_song` 播放真实演唱音频实现：
+
+- **HAOS 用户（推荐，设备压力最小）**：HA 控制台更新到 `1.0.78+`，在控制台「歌曲」页上传 MP3/WAV 等音频；服务端自动转成设备友好的 16kHz 单声道 32kbps MP3 并保存在 `/data/xiaozhi_music/`。设备端 `sair 4.2.76+` 复用闹钟已同步的 HA 控制台地址（`xwplug_alarm.conf` 的 `tts_base`，也支持 `/var/upgrade/sing.conf` 的 `music_base=http://<HA-IP>:8095` 手动指定），语音对话时才按需通过 `/music/resolve` + `/music/file/<id>.mp3` 下载**当前一首**到 `/var/upgrade/music_cache/`（单曲上限 1.6MB，缓存仅保留当前一首，适配 /var/upgrade 约 3MB 剩余空间），用原生 `music_player` 播放，不把整库放设备上。
+- **无 HAOS 用户（本地兼容）**：把 MP3/WAV 上传到设备 `/var/upgrade/music/` 目录（可用控制台「文件」页或 adb），文件名即歌名。固件同样支持 `self.sing_song / self.song_list / self.stop_song`，不依赖 HAOS；没有歌曲时会提示先上传，不影响其他功能。
+- **小智平台提示词建议**：在角色/性格提示词中加入：
+  > 你会唱歌。用户说“唱首歌 / 唱XX / 来首歌”时，必须调用设备工具 `self.sing_song` 播放真实演唱音频，不要朗读歌词；不确定歌名时先调用 `self.song_list` 查看歌单；用户说“别唱了/停”时调用 `self.stop_song`。
+- 说“别唱了”可调用 `self.stop_song`，唤醒词/唤醒键也会先停歌再进入对话；歌曲会在小智本轮语音回复结束后才起播，避免重叠。
+- HA 控制台设备接口（`:8095`）：`/music/list.txt`、`/music/list`、`/music/resolve?q=<歌名>`、`/music/file/<id>.mp3`。
+
+### 6. 重力感应联动小智（sair 4.2.76+）
+
+- 固件读取设备加速度计（`/proc/bus/input/devices` 中的 `accelerometer`，实机节点 `/dev/input/event1`），采用阻塞读取，静止时驱动无事件、不周期性唤醒 CPU，几乎不增加待机压力。
+- **摇一摇**（明显晃动，默认偏离重力 ≥ 600mg 且短时连续两次）：写入 `/tmp/xiaozhi_wakeup_trigger`，通过既有唤醒链路联动小智：待机时直接唤醒小智语音对话、说话中打断回复、唱歌时先停歌再进入对话。
+- 新增设备 MCP 工具 `self.get_gravity`：语音可查询当前重力/加速度数值、累计摇晃次数和是否刚刚检测到摇晃。
+- 配置文件 `/var/upgrade/gravity.conf`（可选，不存在时使用默认值）：`ENABLE=1`（0=只记录不触发语音）、`SHAKE_THRESHOLD=600`、`COOLDOWN_MS=2000`。
+- 说明：当前 SLEEP 深度休眠模式会暂停 sair 以省电，此时摇一摇不会触发；可按顶键/触摸唤醒后再使用语音。关闭 `SLEEP_MODE` 后摇一摇在息屏待机阶段也可唤醒。
+
 ## 仓库结构
 
 ```text

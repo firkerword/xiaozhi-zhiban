@@ -110,6 +110,7 @@ typedef struct {
     int interval_sec;            /* <=0 = 不息屏 */
     int saved_brightness;
     volatile int wake_pending;   /* 语音唤醒延迟亮屏: 保持黑屏等待 launcher 对话眼睛画面 */
+    volatile int wake_awake_path; /* 1=亮屏态唤醒(不关面板), 0=黑屏态唤醒(等待期间保持面板关闭) */
     int wake_have_ref;
     uint16_t wake_ref[WAKE_SIG_N];
     uint16_t wake_last[WAKE_SIG_N];
@@ -346,6 +347,35 @@ struct wake_page_state {
     uint16_t sig[WAKE_SIG_N];
 };
 
+#define VOICE_UI_READY_MARKER "/tmp/sair_voice_ui_ready"
+/* ????????: ???????(0/1)?-1 ??????????????? */
+static void voice_ui_mark_ready(int target_page)
+{
+    char body[24];
+    char tmp[96];
+    int n = snprintf(body, sizeof(body), "%d\n", target_page);
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%d", VOICE_UI_READY_MARKER, (int)getpid());
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        if (n > 0) {
+            ssize_t wr = write(fd, body, (size_t)n);
+            (void)wr;
+        }
+        close(fd);
+        if (rename(tmp, VOICE_UI_READY_MARKER) == 0)
+            return;
+        unlink(tmp);
+    }
+    fd = open(VOICE_UI_READY_MARKER, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        if (n > 0) {
+            ssize_t wr = write(fd, body, (size_t)n);
+            (void)wr;
+        }
+        close(fd);
+    }
+}
+
 static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
 {
     uint64_t start = now_ms();
@@ -357,14 +387,22 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
     int last_vis_diff = 0, last_vis_lum = 0, last_vis_nb = 0, last_vis_page = 0;
     int last_hid_diff = 0, last_hid_lum = 0, last_hid_nb = 0;
     int flipped = 0;
+    int ready = 0;
     int fd = open(FB_DEV_PATH, O_RDONLY);
     void *m = MAP_FAILED;
     if (fd >= 0) {
         m = mmap(NULL, (size_t)FB_PAGE_BYTES * 2, PROT_READ, MAP_SHARED, fd, 0);
         close(fd);
     }
-    while (now_ms() - start < 1200) {
-        write_sysfs(BL_POWER, "1");   /* 保持黑屏，防止 launcher 自行开背光 */
+    uint64_t last_bl_ms = 0;
+    while (now_ms() - start < 2200) {
+        if (!g_dc.wake_awake_path) {
+            uint64_t now_bl = now_ms();
+            if (now_bl - last_bl_ms >= 50) {
+                last_bl_ms = now_bl;
+                write_sysfs(BL_POWER, "1");
+            }
+        }   /* 保持黑屏，防止 launcher 自行开背光 */
         int page = fb_visible_page();
         if (page < 0) page = 0;
         int other = page ^ 1;
@@ -401,19 +439,28 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
             } else if (!hgood) {
                 hid_streak = 0;
             }
-            if (vis_streak >= 2) break;
+            if (vis_streak >= 2) {
+                voice_ui_mark_ready(page);
+                ready = 1;
+                break;
+            }
             if (hid_streak >= 2) {
-                /* launcher 已把对话眼睛画在隐藏页但未切 pan：主动切到该页 */
+                /* launcher ?????????????? pan???? xclock ??????????? */
+                voice_ui_mark_ready(other);
+                ready = 1;
                 fb_set_pan_page(other);
                 flipped = 1;
                 usleep(3000);
                 break;
             }
         }
-        usleep(4000);
+        usleep(15000);
     }
+    if (!ready)
+        voice_ui_mark_ready(-1);
     if (m != MAP_FAILED) munmap(m, (size_t)FB_PAGE_BYTES * 2);
-    write_sysfs(BL_POWER, "1");
+    if (!g_dc.wake_awake_path)
+        write_sysfs(BL_POWER, "1");
     uint64_t waited = now_ms() - start;
     PLOG_I("DISP",
            "wake frame wait: %llums have_ref=%d page=%d vis(diff=%d lum=%d nb=%d streak=%d) hid(diff=%d lum=%d nb=%d) flipped=%d",
@@ -610,13 +657,21 @@ int display_ctrl_wake_voice_begin(const char *reason)
     g_dc.manual_off = 0;
     if (!was_off) {
         key_bl_set(1);
-        /* 亮屏态可能停在 launcher 桌面/菜单/屏保，先通知 msg_server 退出再广播唤醒，
-         * 否则只发 0x235 时 launcher 可能不切对话眼睛（03:37 桌面态唤醒实测）。 */
+        /* 亮屏态可能停在 launcher 桌面/菜单/自定义 HOME/时钟，先通知 msg_server 退出再广播唤醒，
+         * 同时也要等待对话眼睛画面出现后再进入语音回复，避免声音抢在眼睛动画前。 */
         PLOG_I("DISP", "语音唤醒等待画面 (%s): 亮屏态退出 launcher 桌面/屏保", why);
         wake_launcher_screensaver(0);
         sys_screensaver_exit();
         sys_screensaver_forbid(1);
-        return 0;
+        if (g_dc.wake_pending) return 1;
+        if (g_dc.saved_brightness <= 0)
+            g_dc.saved_brightness = read_brightness(360);
+        int lum = 0;
+        g_dc.wake_have_ref = (fb_capture_visible_sig(g_dc.wake_ref, &lum) == 0);
+        unlink(VOICE_UI_READY_MARKER);
+        g_dc.wake_pending = 1;
+        g_dc.wake_awake_path = 1;
+        return 1;
     }
     if (g_dc.wake_pending) return 1;
     if (g_dc.saved_brightness <= 0)
@@ -626,7 +681,9 @@ int display_ctrl_wake_voice_begin(const char *reason)
     sys_screensaver_forbid(1);
     int lum = 0;
     g_dc.wake_have_ref = (fb_capture_visible_sig(g_dc.wake_ref, &lum) == 0);
+    unlink(VOICE_UI_READY_MARKER);
     g_dc.wake_pending = 1;
+    g_dc.wake_awake_path = 0;
     PLOG_I("DISP", "语音唤醒等待画面 (%s): 保持黑屏等待对话眼睛", why);
     return 1;
 }
@@ -640,13 +697,15 @@ void display_ctrl_wake_voice_finish(const char *reason)
     if (br <= 0) br = 360;
     char buf[16];
     snprintf(buf, sizeof(buf), "%d", br);
-    write_sysfs(BL_POWER, "0");
+    if (!g_dc.wake_awake_path)
+        write_sysfs(BL_POWER, "0");
     write_sysfs(BL_BRIGHTNESS, buf);
     key_bl_set(1);
     g_dc.saved_brightness = br;
     g_dc.screen_off = 0;
     g_dc.manual_off = 0;
     g_dc.wake_pending = 0;
+    g_dc.wake_awake_path = 0;
     PLOG_I("DISP", "亮屏 (%s, brightness=%s, wait=%llums)",
            reason ? reason : "voice-wake", buf, (unsigned long long)waited);
 }

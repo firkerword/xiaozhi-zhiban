@@ -4,6 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>智伴待机时钟 · 风格中心</title>
+<link rel="icon" href="data:,">
 <style>
   :root{
     --bg:#05070d; --panel:rgba(18,24,38,.72); --line:rgba(120,200,255,.16);
@@ -70,6 +71,8 @@
   .field input,.field select{width:100%;height:40px;background:rgba(5,10,18,.72);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:0 12px;font-size:13px;line-height:1.2;outline:none;min-width:0}
   .field input:focus,.field select:focus{border-color:rgba(75,227,255,.55)}
   .switch-field{display:flex;align-items:center;justify-content:space-between;gap:10px;width:100%;height:40px;min-height:40px;background:rgba(5,10,18,.72);border:1px solid var(--line);border-radius:10px;padding:0 12px;font-size:12.5px;color:var(--text);cursor:pointer}
+  .field.disabled{opacity:.38;pointer-events:none}
+  .field.disabled input,.field.disabled .switch-field{cursor:not-allowed}
   .switch{appearance:none;width:42px;height:22px;border-radius:999px;background:#26364f;border:1px solid var(--line);position:relative;cursor:pointer;transition:.15s;flex:0 0 auto;margin:0;padding:0}
   .switch::after{content:"";position:absolute;top:2px;left:2px;width:16px;height:16px;border-radius:50%;background:#c8d6e8;transition:.15s}
   .switch:checked{background:linear-gradient(135deg,#36b8f5,#6f7fff);border-color:transparent}
@@ -78,6 +81,9 @@
   .bright-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px;padding-top:16px;border-top:1px dashed rgba(143,166,196,.22)}
   @media (max-width:620px){.bright-pair{grid-template-columns:1fr}}
   .settings-actions{display:flex;align-items:center;gap:12px;margin-top:14px;flex-wrap:wrap}
+  header .pills{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
+  .policy{margin-top:14px;padding:12px 14px;border:1px dashed rgba(120,200,255,.22);border-radius:12px;background:rgba(5,10,18,.35);color:var(--muted);font-size:12px;line-height:1.85}
+  .policy b{color:#cfe7ff;font-weight:600}
 </style>
 </head>
 <body>
@@ -87,7 +93,10 @@
       <h1>智伴待机时钟 <span>STYLE CENTER</span></h1>
       <p>选择风格 · 即时生效 · 设备屏幕同步切换</p>
     </div>
-    <div class="pill"><span class="dot" id="dot"></span><span id="curLabel">读取中…</span></div>
+    <div class="pills">
+      <div class="pill"><span class="dot" id="dot"></span><span id="curLabel">读取中…</span></div>
+      <div class="pill"><span class="dot" id="pwrDot"></span><span id="powerLabel">读取设备状态…</span></div>
+    </div>
   </header>
 
   <div class="toolbar">
@@ -111,8 +120,11 @@
       <label class="field">待机时钟功能
         <span class="switch-field"><span>自动进入待机时钟</span><input id="cfgEnabled" class="switch" type="checkbox" checked></span>
       </label>
-      <label class="field">休眠模式（默认关闭）
-        <span class="switch-field"><span id="cfgSleepModeTxt">关闭休眠模式</span><input id="cfgSleepMode" class="switch" type="checkbox"></span>
+      <label class="field">时钟永久显示
+        <span class="switch-field"><span>常亮不熄屏</span><input id="cfgClockAlways" class="switch" type="checkbox"></span>
+      </label>
+      <label class="field">休眠模式（默认开启）
+        <span class="switch-field"><span id="cfgSleepModeTxt">启用休眠模式</span><input id="cfgSleepMode" class="switch" type="checkbox" checked></span>
       </label>
       <label class="field">休眠等待（秒）
         <input id="cfgSleepSec" type="number" min="5" max="3600" step="1" placeholder="60">
@@ -127,14 +139,15 @@
         <input id="cfgPowerClock" type="number" min="2" max="45">
       </label>
     </div>
+    <div class="policy" id="powerPolicyHint">正在读取省电策略…</div>
     <div class="bright-pair">
-      <div>
+      <div id="powerBrightWrap">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
           <span style="font-size:13px;font-weight:700">省电模式亮度</span>
           <b id="powerBrightPct" style="color:#5ad6ff;font-size:14px">--%</b>
         </div>
         <input id="cfgPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:#5ad6ff">
-        <div class="meta" style="margin-top:6px">低电量省电时背光上限（1–100%），保存后生效</div>
+        <div class="meta" style="margin-top:6px">低电量省电时背光上限（1–100%），保存后生效；≤10% 临界省电时自动限制为约 9%</div>
       </div>
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -220,17 +233,56 @@ async function fetchStyles(){
   }
 }
 
+function setFieldDisabled(id, on){
+  const el = $(id);
+  if(!el) return;
+  el.disabled = !!on;
+  const f = el.closest ? el.closest('.field') : null;
+  if(f) f.classList.toggle('disabled', !!on);
+}
+
+function updatePowerUi(){
+  const always = !!($('cfgClockAlways') && $('cfgClockAlways').checked);
+  const psave = !!($('cfgPowerSave') && $('cfgPowerSave').checked);
+  const sleep = !!($('cfgSleepMode') && $('cfgSleepMode').checked);
+  setFieldDisabled('cfgClock', always);
+  setFieldDisabled('cfgPowerPct', !psave);
+  setFieldDisabled('cfgPowerClock', always || !psave);
+  setFieldDisabled('cfgPowerBright', !psave);
+  setFieldDisabled('cfgSleepSec', !sleep);
+  const pbw = $('powerBrightWrap');
+  if(pbw){ pbw.style.opacity = psave ? '' : '0.38'; pbw.style.pointerEvents = psave ? '' : 'none'; }
+  const pct = Math.max(5, Math.min(50, Number($('cfgPowerPct') && $('cfgPowerPct').value) || 20));
+  const pclock = Math.max(2, Math.min(45, Number($('cfgPowerClock') && $('cfgPowerClock').value) || 10));
+  const sleepSec = Math.max(5, Math.min(3600, Number($('cfgSleepSec') && $('cfgSleepSec').value) || 60));
+  const clockSec = Number(state.clock_sec ?? 30);
+  const lines = [];
+  lines.push(always
+    ? '时钟显示：<b>常亮不熄屏</b>（未充电电量 ≤10% 时仍会强制退出常亮并进入省电）'
+    : `时钟显示：无操作后进入时钟，显示 <b>${clockSec}</b> 秒后息屏`);
+  if(psave) lines.push(`低电量省电：已开启。未充电 ≤<b>${pct}%</b> 时降亮度、缩短时钟到 <b>${pclock}</b> 秒并关闭动画/秒刷新；≤<b>10%</b> 临界省电时亮度限制 80、时钟 5 秒、强制退出常亮，息屏 10 秒后强制休眠`);
+  else lines.push('低电量省电：<b>已关闭</b>（低电量降亮度/限时和临界保护均不生效）');
+  lines.push(sleep
+    ? `休眠模式：已开启。息屏等待 <b>${sleepSec}</b> 秒后冻结语音唤醒与后台、降低 CPU，按唤醒键或触摸恢复`
+    : '休眠模式：<b>已关闭</b>（仅未充电 ≤10% 临界低电量时强制休眠）');
+  if($('powerPolicyHint')) $('powerPolicyHint').innerHTML = lines.join('<br>');
+}
+
+function updateClockAlwaysUi(){ updatePowerUi(); }
+
 function render(){
   const cur = state.current;
   const curStyle = (state.styles || []).find(s => s.id === cur);
   $('curLabel').textContent = '当前风格：' + (curStyle ? curStyle.name : cur);
   $('dot').classList.remove('busy');
-  $('meta').innerHTML = `无操作 <b>${state.idle_sec ?? '-'}</b>s 进入 · 语音结束 <b>${state.voice_end_sec ?? '-'}</b>s 回时钟 · 显示 <b>${state.clock_sec ?? '-'}</b>s 息屏`;
+  const sleepOnInit = Number(state.sleep_mode ?? 1) !== 0;
+  $('meta').innerHTML = `无操作 <b>${state.idle_sec ?? '-'}</b>s 进入 · 语音结束 <b>${state.voice_end_sec ?? '-'}</b>s 回时钟 · 显示 <b>${state.clock_sec ?? '-'}</b>s · 低电量阈值 <b>${state.power_save_pct ?? 20}</b>% · 休眠 <b>${sleepOnInit ? ((state.low_power_sec ?? 60) + 's') : '关闭'}</b>`;
   if($('cfgIdle')) $('cfgIdle').value = state.idle_sec ?? 30;
   if($('cfgClock')) $('cfgClock').value = state.clock_sec ?? 30;
   if($('cfgVoiceEnd')) $('cfgVoiceEnd').value = state.voice_end_sec ?? 10;
   if($('cfgEnabled')) $('cfgEnabled').checked = Number(state.enabled ?? 1) !== 0;
-  if($('cfgSleepMode')) $('cfgSleepMode').checked = Number(state.sleep_mode ?? 0) !== 0;
+  if($('cfgClockAlways')) $('cfgClockAlways').checked = Number(state.clock_always ?? 0) !== 0;
+  if($('cfgSleepMode')) $('cfgSleepMode').checked = sleepOnInit;
   if($('cfgSleepModeTxt') && $('cfgSleepMode')) $('cfgSleepModeTxt').textContent = $('cfgSleepMode').checked ? '启用休眠模式' : '关闭休眠模式';
   if($('cfgSleepSec')) $('cfgSleepSec').value = state.low_power_sec ?? 60;
   if($('cfgPowerSave')) $('cfgPowerSave').checked = Number(state.power_save ?? 1) !== 0;
@@ -240,6 +292,7 @@ function render(){
   if($('cfgPowerBright')) $('cfgPowerBright').value = powerBrightPct;
   if($('powerBrightPct')) $('powerBrightPct').textContent = powerBrightPct + '%';
   if($('cfgPowerClock')) $('cfgPowerClock').value = state.power_save_clock_sec ?? 10;
+  updatePowerUi();
   const grid = $('grid');
   grid.innerHTML = '';
   (state.styles || []).forEach(s => {
@@ -300,6 +353,7 @@ async function saveConfig(){
     clock_sec: Number($('cfgClock').value),
     voice_end_sec: Number($('cfgVoiceEnd').value),
     enabled: $('cfgEnabled').checked ? 1 : 0,
+    clock_always: $('cfgClockAlways').checked ? 1 : 0,
     sleep_mode: $('cfgSleepMode').checked ? 1 : 0,
     low_power_sec: Math.max(5, Math.min(3600, Number($('cfgSleepSec').value) || 60)),
     power_save: $('cfgPowerSave').checked ? 1 : 0,
@@ -329,13 +383,21 @@ async function saveConfig(){
 }
 
 $('btnShow').addEventListener('click', showNow);
-$('btnRefresh').addEventListener('click', fetchStyles);
+$('btnRefresh').addEventListener('click', function(){ fetchStyles(); loadPowerStatus(); });
 $('btnSaveCfg').addEventListener('click', saveConfig);
+['cfgClockAlways','cfgPowerSave','cfgSleepMode','cfgPowerPct','cfgPowerClock','cfgSleepSec','cfgClock'].forEach(function(id){
+  const el = $(id);
+  if(!el) return;
+  el.addEventListener('input', updatePowerUi);
+  el.addEventListener('change', updatePowerUi);
+});
+if($('cfgClockAlways')) $('cfgClockAlways').addEventListener('change', updatePowerUi);
 async function applySleepMode(){
   const cb = $('cfgSleepMode');
   if(!cb) return;
   const val = cb.checked ? 1 : 0;
   if($('cfgSleepModeTxt')) $('cfgSleepModeTxt').textContent = val ? '启用休眠模式' : '关闭休眠模式';
+  updatePowerUi();
   try{
     const r = await fetch('/api/config', {
       method: 'POST',
@@ -345,14 +407,35 @@ async function applySleepMode(){
     const data = await r.json();
     if(!data.ok) throw new Error(data.error || '保存失败');
     state.sleep_mode = data.sleep_mode;
-    toast(val ? '已启用休眠模式' : '已关闭休眠模式（不再自动进入休眠）');
+    toast(val ? '已启用休眠模式' : '已关闭休眠模式（临界低电量仍会强制休眠）');
   }catch(e){
     cb.checked = !cb.checked;
     if($('cfgSleepModeTxt')) $('cfgSleepModeTxt').textContent = cb.checked ? '启用休眠模式' : '关闭休眠模式';
+    updatePowerUi();
     toast('切换休眠模式失败: ' + e.message, true);
   }
 }
 if($('cfgSleepMode')) $('cfgSleepMode').addEventListener('change', applySleepMode);
+
+const STATE_NAMES = {normal:'正常桌面',clock:'时钟',screen_off:'息屏',settings:'设置',message:'消息',chat:'微聊',alarm:'闹钟',home:'自定义桌面'};
+async function loadPowerStatus(){
+  try{
+    const r = await fetch('/api/status', { cache: 'no-store' });
+    const st = await r.json();
+    if(!st.ok) throw new Error('读取失败');
+    let stateTxt = STATE_NAMES[st.state] || st.state || '--';
+    if(st.sleeping) stateTxt = '深度休眠';
+    else if(st.clock_always && st.state === 'clock' && !st.critical_battery) stateTxt = '常亮时钟';
+    const modeTxt = st.critical_battery ? '临界省电' : (st.low_battery ? '低电量省电' : (st.sleeping ? '休眠中' : (st.charging ? '充电中' : '正常')));
+    $('powerLabel').textContent = `${stateTxt} · ${modeTxt} · 电量 ${st.pct ?? '--'}%${st.charging && modeTxt !== '充电中' ? ' · 充电' : ''}`;
+    $('pwrDot').classList.toggle('busy', !!(st.sleeping || st.low_battery || st.critical_battery));
+  }catch(e){
+    $('powerLabel').textContent = '设备状态读取失败';
+    $('pwrDot').classList.add('busy');
+  }
+}
+loadPowerStatus();
+setInterval(loadPowerStatus, 5000);
 
 /* 省电模式亮度滑块 1–100%（100% = 满亮度 900） */
 (function initPowerBrightSlider(){

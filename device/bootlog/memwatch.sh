@@ -44,19 +44,19 @@ launcher_pids() { pidof launcher 2>/dev/null; }
 rss_summary() {
     awk '/^Name:[ \t]/{n=$2} /^VmRSS:/{r[n]+=$2} END{printf "launcher=%dk sair=%dk xclock=%dk msg=%dk audio=%dk", r["launcher"], r["sair_main"], r["xclock"], r["msg_server"], r["audio_service"]}' /proc/[0-9]*/status 2>/dev/null
 }
-# Scan /proc with shell builtins only (no fork per process). Protect core wake/UI/audio
-# services and all launcher modules including music_player (-700): manager treats any
-# launcher-module exit as abnormal and reboots. xclock supervisor also -700 so clock
-# can always be restarted; only debug adbd is offered as the first OOM victim (+300).
+# Scan /proc with shell builtins only (no fork per process). Mark core wake/UI/audio
+# and manager-watched modules OOM_SCORE_ADJ_MIN (-1000) so kernel OOM can never kill
+# them (launcher/music_player/mqtt_handle/smart_player exit => manager reboots).
+# Non-critical debug services (adbd) are the first OOM victims (+300).
 # This only tunes oom_score_adj; it never stops any service.
 tune_oom() {
     for p in /proc/[0-9]*; do
         name=""
         read name 2>/dev/null < "$p/comm" || continue
         case "$name" in
-            launcher|sair_main|manager|audio_service|msg_server|music_player|xclock_supervisor|xclock_supervis)
-                target=-700 ;;
-            wifiNetd|mqtt_handle|mqtt_handle.bin|mqtt_custom_ser|xwebd|smart_player|olmedia_service)
+            launcher|sair|sair_main|manager|audio_service|msg_server|music_player|xclock_supervisor|xclock_supervis|mqtt_handle|mqtt_handle.bin|smart_player|olmedia_service|wifiNetd)
+                target=-1000 ;;
+            mqtt_custom_ser|xwebd)
                 target=-500 ;;
             init|memwatch.sh|xclock|eventlogd)
                 target=-300 ;;

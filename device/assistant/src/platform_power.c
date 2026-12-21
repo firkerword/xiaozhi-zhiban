@@ -12,6 +12,8 @@
 #include <unistd.h>
 #include <pthread.h>
 #include <string.h>
+#include <stdint.h>
+#include <time.h>
 
 /* ---- libmsg_server_api: sound_tts_play(id) ------------------------------- */
 
@@ -117,12 +119,13 @@ typedef struct
 {
     void *mp;    /* music_player handle */
     char *path;  /* 仅播完日志用 */
+    int max_seconds;
 } mp_play_ctx_t;
 
 static void *media_play_thread(void *arg)
 {
     mp_play_ctx_t *ctx = (mp_play_ctx_t *)arg;
-    /* 轮询播完(纯停滞检测, 30s 超时兜底):
+    /* 轮询播完(纯停滞检测, max_seconds 超时兜底):
      * 不用 cur>=total 判定——music_player 对 16kHz 单声道 mp3 报的
      * total 偏短(实测 4.0s 文件报 ~3.5s), 到 total 即 stop 会截掉
      * 末尾 ~0.5s, 末字戛然而止(2026-08-31 实测事故). 改等播放位置
@@ -130,7 +133,8 @@ static void *media_play_thread(void *arg)
      * 启动期(cur 尚为 0)不许停滞退出, 防未播先停 */
     int prev_cur = -1;
     int stagnant = 0;
-    for (int i = 0; i < 60; i++)
+    int max_iters = ctx->max_seconds > 0 ? ctx->max_seconds * 2 : 60;
+    for (int i = 0; i < max_iters; i++)
     {
         usleep(500 * 1000);
         if (g_media_stop)
@@ -140,22 +144,24 @@ static void *media_play_thread(void *arg)
         int cur = s_f_cur(ctx->mp);
         stagnant = (cur == prev_cur) ? stagnant + 1 : 0;
         prev_cur = cur;
-        if (stagnant >= 3 && (cur > 0 || i >= 6))
+        if (stagnant >= 3 && (cur > 0 || i >= 10))
             break;
     }
     s_f_stop(ctx->mp);
     s_f_close(ctx->mp); /* 内含 stop_service, music_player 进程随之退出 */
     g_media_playing = 0;
-    PLOG_I("PW", "提示音播完: %s", ctx->path);
+    PLOG_I("PW", "音频播完: %s", ctx->path);
     free(ctx->path);
     free(ctx);
     return NULL;
 }
 
-int platform_media_play_file(const char *path)
+int platform_media_play_file_ex(const char *path, int max_seconds)
 {
     if (!path || access(path, R_OK) != 0)
         return -1;
+    if (max_seconds < 1) max_seconds = 1;
+    if (max_seconds > 900) max_seconds = 900;
     if (g_media_playing)
     {
         g_media_stop = 1;
@@ -195,6 +201,7 @@ int platform_media_play_file(const char *path)
         goto fail_stop;
     ctx->mp = mp;
     ctx->path = strdup(path);
+    ctx->max_seconds = max_seconds;
     if (!ctx->path)
     {
         free(ctx);
@@ -221,6 +228,95 @@ fail_stop:
     s_f_close(mp);
     g_media_playing = 0;
     return -1;
+}
+
+int platform_media_play_file(const char *path)
+{
+    return platform_media_play_file_ex(path, 30);
+}
+
+/* ---- 唱歌歌曲待播队列 ----
+ * 云端 MCP 调用 self.sing_song 时先把歌曲路径挂起，等本轮 TTS 结束/会话清理
+ * 进入 Idle 后再真正起播，避免与小智确认语音重叠，也避免在 Listening 态把歌声
+ * 当成用户输入上行云端。 */
+static pthread_mutex_t g_song_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_song_pending = 0;
+static char g_song_pending_path[256] = "";
+static char g_song_pending_title[96] = "";
+static uint64_t g_song_pending_ms = 0;
+
+static uint64_t song_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+void platform_song_queue(const char *path, const char *title)
+{
+    if (!path || !path[0])
+        return;
+    pthread_mutex_lock(&g_song_mu);
+    snprintf(g_song_pending_path, sizeof(g_song_pending_path), "%s", path);
+    snprintf(g_song_pending_title, sizeof(g_song_pending_title), "%s", title ? title : "");
+    g_song_pending = 1;
+    g_song_pending_ms = song_now_ms();
+    pthread_mutex_unlock(&g_song_mu);
+    PLOG_I("PW", "sing queued: %s (%s)", g_song_pending_title, path);
+}
+
+void platform_song_cancel(void)
+{
+    pthread_mutex_lock(&g_song_mu);
+    g_song_pending = 0;
+    g_song_pending_path[0] = '\0';
+    g_song_pending_title[0] = '\0';
+    pthread_mutex_unlock(&g_song_mu);
+}
+
+int platform_song_has_pending(void)
+{
+    int v;
+    pthread_mutex_lock(&g_song_mu);
+    v = g_song_pending;
+    pthread_mutex_unlock(&g_song_mu);
+    return v;
+}
+
+uint64_t platform_song_pending_elapsed_ms(void)
+{
+    uint64_t el = 0;
+    pthread_mutex_lock(&g_song_mu);
+    if (g_song_pending && g_song_pending_ms > 0)
+    {
+        uint64_t now = song_now_ms();
+        if (now > g_song_pending_ms)
+            el = now - g_song_pending_ms;
+    }
+    pthread_mutex_unlock(&g_song_mu);
+    return el;
+}
+
+void platform_song_play_pending(void)
+{
+    char path[256], title[96];
+    pthread_mutex_lock(&g_song_mu);
+    if (!g_song_pending)
+    {
+        pthread_mutex_unlock(&g_song_mu);
+        return;
+    }
+    snprintf(path, sizeof(path), "%s", g_song_pending_path);
+    snprintf(title, sizeof(title), "%s", g_song_pending_title);
+    g_song_pending = 0;
+    g_song_pending_path[0] = '\0';
+    g_song_pending_title[0] = '\0';
+    pthread_mutex_unlock(&g_song_mu);
+    if (!path[0])
+        return;
+    PLOG_I("PW", "sing start: %s (%s)", title, path);
+    if (platform_media_play_file_ex(path, 600) != 0)
+        PLOG_W("PW", "sing start failed: %s", path);
 }
 
 /* ---- 优雅关机 ---- */

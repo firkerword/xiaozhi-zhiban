@@ -17,6 +17,8 @@
 #ifndef PLATFORM_POWER_H
 #define PLATFORM_POWER_H
 
+#include <stdint.h>
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -55,7 +57,23 @@ void platform_tts_play(int id);
 int platform_media_play_file(const char *path);
 
 /**
- * @brief 停止正在播放的本地提示音/闹钟音频（后台线程 0.5s 内退出）
+ * @brief 播放本地音频文件（自定义最长播放时长，用于唱歌等长音频）
+ * @param path 文件绝对路径
+ * @param max_seconds 最长播放秒数（上限 900）
+ */
+int platform_media_play_file_ex(const char *path, int max_seconds);
+
+/**
+ * @brief 挂起待播放歌曲，等本轮语音会话结束/清理后再起播（避免与 TTS 重叠）
+ */
+void platform_song_queue(const char *path, const char *title);
+void platform_song_cancel(void);
+int platform_song_has_pending(void);
+uint64_t platform_song_pending_elapsed_ms(void);
+void platform_song_play_pending(void);
+
+/**
+ * @brief 停止正在播放的本地提示音/闹钟/歌曲音频（后台线程 0.5s 内退出）
  */
 void platform_media_stop(void);
 

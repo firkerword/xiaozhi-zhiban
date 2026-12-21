@@ -12,7 +12,7 @@
 
 #define XWPLUG_DIR      "/var/upgrade/plugins"       /* 安装目录(jffs2 可写持久; /usr/local 在只读 rootfs 不可用) */
 #define XWPLUG_SOCK_DIR "/tmp/xwplug"                /* 套接字目录(tmpfs) */
-#define XWPLUG_MAX      8
+#define XWPLUG_MAX      24
 #define XWPLUG_PROBE_SEC    30                       /* 健康探测周期(2026-08-31 5->30:
                                                         * 每5s connect 探测会唤醒全部插件进程+
                                                         * jffs2 目录扫描, 抬底功耗; 掉线检测延迟

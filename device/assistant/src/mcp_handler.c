@@ -23,12 +23,18 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
+#include <ctype.h>
+#include <strings.h>
+#include <time.h>
+#include <poll.h>
 #include <linux/input.h>
 #include <sys/socket.h>
 #include <sys/time.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "platform_power.h"
+#include "gravity_sensor.h"
 #include "use_limit.h"
 #include "display_ctrl.h"
 #include "json_util.h"
@@ -573,6 +579,630 @@ static int alarm_tool_cancel(const char *args, size_t alen, char *result, int re
     return -1;
 }
 
+/* ======================= 唱歌歌曲库（本地兼容 + HAOS 歌曲库） =======================
+ * 目标：
+ *  - HAOS 用户：歌曲存 HA 控制台 /data/xiaozhi_music/，设备只按需 HTTP 下载
+ *    当前一首（16k 单声道 32k mp3，HA 侧已转码缓存）到 /var/upgrade/music_cache/
+ *    并用原生 music_player 播放，避免占设备闪存/RAM、避免高码率解码压力。
+ *  - 无 HAOS 用户：读取 /var/upgrade/music/ 下的本地 mp3/wav 直接播放，功能可用。
+ *  - HA 地址复用闹钟 TTS 已同步的 xwplug_alarm.conf tts_base（去掉 /tts），
+ *    也支持 /var/upgrade/sing.conf 的 music_base 手动覆盖。 */
+#define MUSIC_LOCAL_DIR   "/var/upgrade/music"
+#define MUSIC_CACHE_DIR   "/var/upgrade/music_cache"
+/* /var/upgrade 分区剩余空间通常只有 ~3MB：单曲下载上限 1.6MB（32kbps 约 6 分钟），
+ * 缓存只保留当前一首，下载前先清理旧缓存，避免写满闪存。 */
+#define MUSIC_MAX_DOWNLOAD (1600 * 1024)
+
+static int music_conf_get(const char *path, const char *key, char *out, int osz)
+{
+    if (out && osz > 0) out[0] = '\0';
+    if (!path || !key || !out || osz <= 1) return -1;
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    char line[256], pat[64];
+    snprintf(pat, sizeof(pat), "%s=", key);
+    int found = -1;
+    while (fgets(line, sizeof(line), f))
+    {
+        if (strncmp(line, pat, strlen(pat)) != 0) continue;
+        char *p = line + strlen(pat);
+        while (*p == ' ' || *p == '\t') p++;
+        size_t n = strlen(p);
+        while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t'))
+            p[--n] = '\0';
+        snprintf(out, (size_t)osz, "%s", p);
+        found = 0;
+        break;
+    }
+    fclose(f);
+    return found;
+}
+
+static void music_trim_slashes(char *s)
+{
+    if (!s) return;
+    size_t n = strlen(s);
+    while (n > 7 && s[n - 1] == '/') s[--n] = '\0';
+}
+
+/* 读取 HA 控制台地址（不带末尾 /；闹钟 tts_base 形如 http://ip:8095/tts） */
+static int music_ha_base(char *out, int osz)
+{
+    if (!out || osz < 12) return -1;
+    out[0] = '\0';
+    char v[240];
+    if (music_conf_get("/var/upgrade/sing.conf", "music_base", v, sizeof(v)) == 0 && v[0])
+    {
+        music_trim_slashes(v);
+        if (strncmp(v, "http://", 7) == 0 && strlen(v) > 7)
+        {
+            snprintf(out, (size_t)osz, "%s", v);
+            return 0;
+        }
+    }
+    if (music_conf_get("/var/upgrade/xwplug_alarm.conf", "tts_base", v, sizeof(v)) == 0 && v[0])
+    {
+        music_trim_slashes(v);
+        size_t n = strlen(v);
+        if (n > 4 && strcmp(v + n - 4, "/tts") == 0) v[n - 4] = '\0';
+        music_trim_slashes(v);
+        if (strncmp(v, "http://", 7) == 0 && strlen(v) > 7)
+        {
+            snprintf(out, (size_t)osz, "%s", v);
+            return 0;
+        }
+    }
+    if (music_conf_get("/var/upgrade/clock/xclock.conf", "CHAT_URL", v, sizeof(v)) == 0 && v[0])
+    {
+        music_trim_slashes(v);
+        if (strncmp(v, "http://", 7) == 0 && strlen(v) > 7)
+        {
+            snprintf(out, (size_t)osz, "%s", v);
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static void music_url_encode(const char *src, char *dst, int osz)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    int o = 0;
+    if (!dst || osz <= 0) return;
+    for (const unsigned char *p = (const unsigned char *)(src ? src : ""); *p && o < osz - 4; p++)
+    {
+        unsigned char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~')
+            dst[o++] = (char)c;
+        else
+        {
+            dst[o++] = '%';
+            dst[o++] = hex[c >> 4];
+            dst[o++] = hex[c & 15];
+        }
+    }
+    dst[o] = '\0';
+}
+
+static int music_parse_url(const char *url, char *host, int hostsz, int *port, char *path, int pathsz)
+{
+    if (!url || strncmp(url, "http://", 7) != 0) return -1;
+    const char *p = url + 7;
+    const char *slash = strchr(p, '/');
+    const char *colon = strchr(p, ':');
+    if (colon && slash && colon > slash) colon = NULL;
+    int hp = 80;
+    char hb[128];
+    if (colon)
+    {
+        size_t hl = (size_t)(colon - p);
+        if (hl == 0 || hl >= sizeof(hb)) return -1;
+        memcpy(hb, p, hl);
+        hb[hl] = '\0';
+        hp = atoi(colon + 1);
+        if (hp <= 0) hp = 80;
+    }
+    else if (slash)
+    {
+        size_t hl = (size_t)(slash - p);
+        if (hl == 0 || hl >= sizeof(hb)) return -1;
+        memcpy(hb, p, hl);
+        hb[hl] = '\0';
+    }
+    else
+    {
+        if (strlen(p) == 0 || strlen(p) >= sizeof(hb)) return -1;
+        snprintf(hb, sizeof(hb), "%s", p);
+    }
+    if (host && hostsz > 0) snprintf(host, (size_t)hostsz, "%s", hb);
+    if (port) *port = hp;
+    if (path && pathsz > 0)
+    {
+        if (slash) snprintf(path, (size_t)pathsz, "%s", slash);
+        else snprintf(path, (size_t)pathsz, "/");
+    }
+    return 0;
+}
+
+static int music_tcp_connect(const char *host, int port, int timeout_ms)
+{
+    struct sockaddr_in sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sin_family = AF_INET;
+    sa.sin_port = htons((uint16_t)port);
+    sa.sin_addr.s_addr = inet_addr(host);
+    if (sa.sin_addr.s_addr == 0xffffffffu) return -1;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    int fl = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int cr = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (cr != 0 && errno != EINPROGRESS)
+    {
+        close(fd);
+        return -1;
+    }
+    if (cr != 0)
+    {
+        struct pollfd pfd;
+        pfd.fd = fd;
+        pfd.events = POLLOUT;
+        pfd.revents = 0;
+        if (poll(&pfd, 1, timeout_ms) <= 0)
+        {
+            close(fd);
+            return -1;
+        }
+        int soerr = 0;
+        socklen_t sl = sizeof(soerr);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) != 0 || soerr != 0)
+        {
+            close(fd);
+            return -1;
+        }
+    }
+    fcntl(fd, F_SETFL, fl);
+    struct timeval tv;
+    tv.tv_sec = 8;
+    tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    return fd;
+}
+
+static int music_http_send_get(int fd, const char *host, const char *path)
+{
+    char req[1024];
+    int rn = snprintf(req, sizeof(req),
+                      "GET %s HTTP/1.0\r\nHost: %s\r\nConnection: close\r\n\r\n",
+                      path ? path : "/", host ? host : "127.0.0.1");
+    if (rn <= 0 || rn >= (int)sizeof(req)) return -1;
+    int sent = 0;
+    while (sent < rn)
+    {
+        ssize_t w = write(fd, req + sent, (size_t)(rn - sent));
+        if (w <= 0)
+        {
+            if (w < 0 && errno == EINTR) continue;
+            return -1;
+        }
+        sent += (int)w;
+    }
+    return 0;
+}
+
+/* 简单 HTTP GET 文本（用于 /music/list.txt、/music/resolve） */
+static int music_http_get_text(const char *url, char *out, int outsz)
+{
+    if (!out || outsz <= 1) return -1;
+    out[0] = '\0';
+    char host[128], path[768];
+    int port = 80;
+    if (music_parse_url(url, host, sizeof(host), &port, path, sizeof(path)) != 0) return -1;
+    int fd = music_tcp_connect(host, port, 1500);
+    if (fd < 0) return -1;
+    if (music_http_send_get(fd, host, path) != 0)
+    {
+        close(fd);
+        return -1;
+    }
+    char hdr[2048];
+    int hlen = 0, body = 0, status_ok = 0, o = 0;
+    unsigned char rbuf[1024];
+    while (o < outsz - 1)
+    {
+        ssize_t n = read(fd, rbuf, sizeof(rbuf));
+        if (n < 0)
+        {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) break;
+        if (!body)
+        {
+            int old = hlen;
+            if (hlen + (int)n >= (int)sizeof(hdr) - 1) break;
+            memcpy(hdr + hlen, rbuf, (size_t)n);
+            hlen += (int)n;
+            hdr[hlen] = '\0';
+            char *sep = strstr(hdr, "\r\n\r\n");
+            if (sep)
+            {
+                body = 1;
+                if (strncmp(hdr, "HTTP/1.", 7) == 0 && strstr(hdr, " 200")) status_ok = 1;
+                if (!status_ok) break;
+                int consumed = (int)(sep + 4 - hdr) - old;
+                int rem = (int)n - consumed;
+                if (rem > 0)
+                {
+                    int cp = rem < outsz - 1 - o ? rem : outsz - 1 - o;
+                    memcpy(out + o, rbuf + consumed, (size_t)cp);
+                    o += cp;
+                }
+            }
+        }
+        else
+        {
+            int cp = (int)n < outsz - 1 - o ? (int)n : outsz - 1 - o;
+            memcpy(out + o, rbuf, (size_t)cp);
+            o += cp;
+        }
+    }
+    close(fd);
+    out[o] = '\0';
+    return (status_ok && o > 0) ? 0 : -1;
+}
+
+/* 下载歌曲到闪存缓存文件（流式写盘，不在内存里放大文件） */
+static int music_http_download(const char *url, const char *out_path)
+{
+    char host[128], path[512];
+    int port = 80;
+    if (music_parse_url(url, host, sizeof(host), &port, path, sizeof(path)) != 0) return -1;
+    int fd = music_tcp_connect(host, port, 2500);
+    if (fd < 0) return -1;
+    if (music_http_send_get(fd, host, path) != 0)
+    {
+        close(fd);
+        return -1;
+    }
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
+    int ofd = -1, hlen = 0, body = 0, status_ok = 0, complete = 0, total = 0;
+    char hdr[2048];
+    unsigned char rbuf[2048];
+    while (1)
+    {
+        ssize_t n = read(fd, rbuf, sizeof(rbuf));
+        if (n < 0)
+        {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0)
+        {
+            complete = 1;
+            break;
+        }
+        if (!body)
+        {
+            int old = hlen;
+            if (hlen + (int)n >= (int)sizeof(hdr) - 1) break;
+            memcpy(hdr + hlen, rbuf, (size_t)n);
+            hlen += (int)n;
+            hdr[hlen] = '\0';
+            char *sep = strstr(hdr, "\r\n\r\n");
+            if (sep)
+            {
+                body = 1;
+                if (strncmp(hdr, "HTTP/1.", 7) == 0 && strstr(hdr, " 200")) status_ok = 1;
+                if (!status_ok) break;
+                ofd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (ofd < 0) break;
+                int consumed = (int)(sep + 4 - hdr) - old;
+                int rem = (int)n - consumed;
+                if (rem > 0)
+                {
+                    if (write(ofd, rbuf + consumed, (size_t)rem) != rem) break;
+                    total += rem;
+                }
+            }
+        }
+        else
+        {
+            if (total + (int)n > MUSIC_MAX_DOWNLOAD) break;
+            if (write(ofd, rbuf, (size_t)n) != n) break;
+            total += (int)n;
+        }
+    }
+    close(fd);
+    if (ofd >= 0) close(ofd);
+    if (complete && status_ok && total > 200)
+    {
+        if (rename(tmp, out_path) == 0) return 0;
+    }
+    unlink(tmp);
+    return -1;
+}
+
+static void music_norm(const char *src, char *dst, int osz)
+{
+    int o = 0;
+    if (!dst || osz <= 0) return;
+    if (src)
+    {
+        for (const unsigned char *p = (const unsigned char *)src; *p && o < osz - 1; p++)
+        {
+            unsigned char c = *p;
+            if (c >= 0x80) dst[o++] = (char)c;
+            else if (isalnum(c)) dst[o++] = (char)tolower(c);
+        }
+    }
+    dst[o] = '\0';
+}
+
+static int music_audio_ext(const char *name)
+{
+    const char *dot = strrchr(name ? name : "", '.');
+    return dot && (strcasecmp(dot, ".mp3") == 0 || strcasecmp(dot, ".wav") == 0);
+}
+
+static int music_is_random_query(const char *query)
+{
+    char nq[64];
+    music_norm(query, nq, sizeof(nq));
+    if (!nq[0]) return 1;
+    static const char *words[] = {
+        "random", "any", "suibian", "suiyi", "laishou", "laishouge",
+        "随便", "任意", "随机", "随便唱", "随机播放", "任意一首", "来一首", "唱一首", "一首", "一首歌", "你选一首"
+    };
+    for (size_t i = 0; i < sizeof(words) / sizeof(words[0]); i++)
+        if (strcmp(nq, words[i]) == 0) return 1;
+    return 0;
+}
+
+static void music_stem(const char *name, char *out, int osz)
+{
+    snprintf(out, (size_t)osz, "%s", name ? name : "");
+    char *dot = strrchr(out, '.');
+    if (dot && strcasecmp(dot, ".mp3") == 0) *dot = '\0';
+    else if (dot && strcasecmp(dot, ".wav") == 0) *dot = '\0';
+}
+
+static int music_local_find(const char *query, int random_pick, char *path, int psz, char *title, int tsz)
+{
+    mkdir(MUSIC_LOCAL_DIR, 0755);
+    DIR *d = opendir(MUSIC_LOCAL_DIR);
+    if (!d) return 0;
+    char nq[96];
+    music_norm(query, nq, sizeof(nq));
+    if (random_pick)
+    {
+        int count = 0;
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL)
+            if (music_audio_ext(e->d_name) && e->d_name[0] != '.') count++;
+        if (count <= 0)
+        {
+            closedir(d);
+            return 0;
+        }
+        int pick = (int)((unsigned)time(NULL) % (unsigned)count);
+        rewinddir(d);
+        while ((e = readdir(d)) != NULL)
+        {
+            if (!music_audio_ext(e->d_name) || e->d_name[0] == '.') continue;
+            if (pick-- == 0)
+            {
+                snprintf(path, (size_t)psz, "%s/%s", MUSIC_LOCAL_DIR, e->d_name);
+                music_stem(e->d_name, title, tsz);
+                closedir(d);
+                return 1;
+            }
+        }
+        closedir(d);
+        return 0;
+    }
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL)
+    {
+        if (!music_audio_ext(e->d_name) || e->d_name[0] == '.') continue;
+        char stem[160], nstem[160];
+        music_stem(e->d_name, stem, sizeof(stem));
+        music_norm(stem, nstem, sizeof(nstem));
+        if (!nstem[0] || !nq[0]) continue;
+        if (strstr(nstem, nq) || strstr(nq, nstem))
+        {
+            snprintf(path, (size_t)psz, "%s/%s", MUSIC_LOCAL_DIR, e->d_name);
+            snprintf(title, (size_t)tsz, "%s", stem);
+            closedir(d);
+            return 1;
+        }
+    }
+    closedir(d);
+    return 0;
+}
+
+static int music_append_text(char *result, int result_size, int *o, const char *text, int *count)
+{
+    if (!text || !text[0]) return 0;
+    size_t tl = strlen(text);
+    if (*o + (int)tl + 8 >= result_size) return 0;
+    if (*count > 0 && *o + 2 < result_size)
+    {
+        result[(*o)++] = '\xE3';
+        result[(*o)++] = '\x80';
+        result[(*o)++] = '\x81'; /* 、 */
+    }
+    memcpy(result + *o, text, tl);
+    *o += (int)tl;
+    result[*o] = '\0';
+    (*count)++;
+    return 1;
+}
+
+static int music_tool_list(char *result, int result_size)
+{
+    int o = snprintf(result, result_size, "可用歌曲：");
+    if (o < 0) o = 0;
+    if (o >= result_size) o = result_size - 1;
+    int count = 0;
+    mkdir(MUSIC_LOCAL_DIR, 0755);
+    DIR *d = opendir(MUSIC_LOCAL_DIR);
+    if (d)
+    {
+        struct dirent *e;
+        while ((e = readdir(d)) != NULL)
+        {
+            if (!music_audio_ext(e->d_name) || e->d_name[0] == '.') continue;
+            char stem[160];
+            music_stem(e->d_name, stem, sizeof(stem));
+            if (!music_append_text(result, result_size, &o, stem, &count)) break;
+        }
+        closedir(d);
+    }
+    while (o > 0 && (result[o - 1] == ' ' || result[o - 1] == '\n')) result[--o] = '\0';
+    char base[240];
+    if (music_ha_base(base, sizeof(base)) == 0)
+    {
+        char url[512], buf[1024];
+        snprintf(url, sizeof(url), "%s/music/list.txt", base);
+        if (music_http_get_text(url, buf, sizeof(buf)) == 0)
+        {
+            char *save = NULL;
+            for (char *line = strtok_r(buf, "\r\n", &save); line; line = strtok_r(NULL, "\r\n", &save))
+            {
+                while (*line == ' ' || *line == '\t') line++;
+                if (!line[0]) continue;
+                if (strcmp(line, "暂无歌曲") == 0) continue;
+                if (!music_append_text(result, result_size, &o, line, &count)) break;
+            }
+        }
+    }
+    if (count == 0)
+    {
+        snprintf(result, result_size,
+                 "暂无歌曲。请在小智控制台「歌曲」页上传歌曲，或把 MP3 放到设备 /var/upgrade/music/ 目录。");
+        return 0;
+    }
+    if (o + 24 < result_size) snprintf(result + o, (size_t)(result_size - o), "（共%d首）", count);
+    return 0;
+}
+
+/* 只保留当前这一首缓存（连同 .tmp 一起清理），把 /var/upgrade 空间让给新歌 */
+static void music_cache_keep_only(const char *keep_path)
+{
+    DIR *d = opendir(MUSIC_CACHE_DIR);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL)
+    {
+        if (e->d_name[0] == '.') continue;
+        char p[256];
+        snprintf(p, sizeof(p), "%s/%s", MUSIC_CACHE_DIR, e->d_name);
+        if (keep_path && strcmp(p, keep_path) == 0) continue;
+        struct stat st;
+        if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) unlink(p);
+    }
+    closedir(d);
+}
+
+static int music_ha_lookup(const char *base, const char *query, char *title, int tsz,
+                           char *out_id, int idsz, char *out_path, int psz)
+{
+    char enc[512], url[1024], resp[1024];
+    music_url_encode(query, enc, sizeof(enc));
+    snprintf(url, sizeof(url), "%s/music/resolve?q=%s", base, enc);
+    if (music_http_get_text(url, resp, sizeof(resp)) != 0)
+    {
+        PLOG_W("MUSIC", "HA resolve 请求失败: %s", url);
+        return -1;
+    }
+    json_val_t root;
+    size_t rlen = strlen(resp);
+    if (json_parse_value(resp, rlen, &root) != 0 || root.type != JSON_OBJECT)
+    {
+        PLOG_W("MUSIC", "HA resolve 响应不是 JSON 对象");
+        return -1;
+    }
+    char id[64] = "", t[128] = "", p[256] = "";
+    if (json_object_get_str(root.start, root.len, "id", id, sizeof(id)) != 1 || !id[0])
+        return -1;
+    if (json_object_get_str(root.start, root.len, "title", t, sizeof(t)) != 1) t[0] = '\0';
+    if (json_object_get_str(root.start, root.len, "path", p, sizeof(p)) != 1 || p[0] != '/')
+        return -1;
+    for (const char *s = id; *s; s++)
+        if (!(isalnum((unsigned char)*s) || *s == '-' || *s == '_'))
+            return -1;
+    if (title && tsz > 0) snprintf(title, (size_t)tsz, "%s", t[0] ? t : query);
+    if (out_id && idsz > 0) snprintf(out_id, (size_t)idsz, "%s", id);
+    if (out_path && psz > 0) snprintf(out_path, (size_t)psz, "%s", p);
+    return 0;
+}
+
+static int music_tool_sing(const char *args, size_t alen, char *result, int result_size)
+{
+    char query[128] = "", title[128] = "";
+    (void)json_object_get_str(args, alen, "song", query, sizeof(query));
+    if (!query[0]) (void)json_object_get_str(args, alen, "title", query, sizeof(query));
+    if (!query[0]) (void)json_object_get_str(args, alen, "name", query, sizeof(query));
+    if (!query[0]) snprintf(query, sizeof(query), "random");
+    int random_pick = music_is_random_query(query);
+    char local_path[256] = "";
+    if (music_local_find(query, random_pick, local_path, sizeof(local_path), title, sizeof(title)))
+    {
+        platform_song_queue(local_path, title);
+        snprintf(result, result_size, "好的，马上播放《%s》", title);
+        PLOG_I("MUSIC", "local sing: %s (%s)", title, local_path);
+        return 0;
+    }
+    char base[240];
+    if (music_ha_base(base, sizeof(base)) == 0)
+    {
+        char id[64] = "", ha_path[256] = "";
+        if (music_ha_lookup(base, query, title, sizeof(title), id, sizeof(id), ha_path, sizeof(ha_path)) == 0)
+        {
+            mkdir(MUSIC_CACHE_DIR, 0755);
+            char cache_path[256];
+            snprintf(cache_path, sizeof(cache_path), "%s/%s.mp3", MUSIC_CACHE_DIR, id);
+            /* 下载前先清掉旧缓存/残留临时文件，保证有足够闪存空间 */
+            music_cache_keep_only(cache_path);
+            struct stat st;
+            if (!(stat(cache_path, &st) == 0 && st.st_size > 200))
+            {
+                char url[1024];
+                snprintf(url, sizeof(url), "%s%s", base, ha_path);
+                PLOG_I("MUSIC", "download from HA: %s -> %s", url, cache_path);
+                if (music_http_download(url, cache_path) != 0)
+                {
+                    snprintf(result, result_size, "《%s》下载失败或文件超过1.6MB，请检查 HA 小智控制台", title);
+                    PLOG_W("MUSIC", "download failed: %s", url);
+                    return 0;
+                }
+            }
+            music_cache_keep_only(cache_path);
+            platform_song_queue(cache_path, title);
+            snprintf(result, result_size, "好的，马上播放《%s》", title);
+            PLOG_I("MUSIC", "HA sing: %s (%s)", title, cache_path);
+            return 0;
+        }
+    }
+    /* 找不到歌：返回简短提示（不拼接歌单，避免截断到半个 UTF-8 字符） */
+    snprintf(result, result_size, "没有找到歌曲：%s。请用 self.song_list 查看会唱哪些歌。", query);
+    PLOG_I("MUSIC", "sing not found: %s", query);
+    return 0;
+}
+
+static int music_tool_stop(char *result, int result_size)
+{
+    platform_song_cancel();
+    platform_media_stop();
+    snprintf(result, result_size, "好的，已停止唱歌");
+    PLOG_I("MUSIC", "stop_song");
+    return 0;
+}
+
 static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json, size_t args_len, char *result, int result_size)
 {
     /* 获取设备状态：音量、亮度、充电状态、电池、CPU负载、内存 */
@@ -681,6 +1311,8 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
     /* 休眠/待机: 我要睡了、晚安、再见、拜拜、不玩了等 -> 只息屏待机，不关机 */
     if (strcmp(name, "self.sleep_now") == 0)
     {
+        platform_song_cancel();
+        platform_media_stop();
         int r = display_ctrl_manual_off();
         snprintf(result, result_size,
                  r == 0 ? "ok, entering sleep mode; screen off" : "already in sleep/screen-off");
@@ -761,6 +1393,29 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
         return 0;
     }
 
+    /* 重力感应状态/摇晃计数（摇一摇联动小智语音） */
+    if (strcmp(name, "self.get_gravity") == 0)
+    {
+        int gx = 0, gy = 0, gz = 0, gmag = 0, gage = -1;
+        unsigned int gshakes = 0;
+        if (gravity_sensor_get(&gx, &gy, &gz, &gmag, &gshakes, &gage))
+        {
+            if (gage >= 0 && gage <= 5000)
+                snprintf(result, result_size,
+                         "重力感应正常，刚刚检测到摇晃（%d 毫秒前，共 %u 次）：x=%d y=%d z=%d 合加速度=%dmg。摇晃会联动小智语音。",
+                         gage, gshakes, gx, gy, gz, gmag);
+            else
+                snprintf(result, result_size,
+                         "重力感应正常：x=%d y=%d z=%d 合加速度=%dmg，累计摇晃 %u 次。摇一摇可以唤醒/打断小智语音。",
+                         gx, gy, gz, gmag, gshakes);
+        }
+        else
+        {
+            snprintf(result, result_size, "重力感应暂不可用（未收到加速度计数据）");
+        }
+        return 0;
+    }
+
     /* 主动息屏: 立即灭屏, 交流不受影响(§八③延伸, 2026-08-30) */
     if (strcmp(name, "self.screen_off_now") == 0)
     {
@@ -796,6 +1451,16 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
         PLOG_I("MCP", "alarm_dismiss");
         return 0;
     }
+
+    /* 唱歌：播放真实演唱音频（HA 歌曲库按需下载 / 本地 music 目录兼容） */
+    if (strcmp(name, "self.sing_song") == 0 || strcmp(name, "self.play_song") == 0 ||
+        strcmp(name, "self.sing") == 0)
+        return music_tool_sing(args_json, (size_t)args_len, result, result_size);
+    if (strcmp(name, "self.song_list") == 0 || strcmp(name, "self.sing_list") == 0 ||
+        strcmp(name, "self.list_songs") == 0)
+        return music_tool_list(result, result_size);
+    if (strcmp(name, "self.stop_song") == 0 || strcmp(name, "self.stop_singing") == 0)
+        return music_tool_stop(result, result_size);
 
     /* 会话域息屏秒数设置（§八③, 形如 "self.screen_off_set 30"） */
     if (strncmp(name, "self.screen_off_set ", 20) == 0)
@@ -882,9 +1547,13 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
     {
         snprintf(result, result_size,
                  "Available MCP tools: "
-                 "1.self.get_device_status - Get device status (volume%%,battery,CPU,memory); "
-                 "2.self.audio_speaker.volume_up - Increase volume by one step (shows native volume bar); "
-                 "3.self.audio_speaker.volume_down - Decrease volume by one step (shows native volume bar); "
+                 "1.self.sing_song song - Sing/play REAL song audio (唱歌/唱首歌/唱XX/来首歌), NEVER recite lyrics; "
+                 "2.self.song_list - List songs available for singing (会唱哪些歌/歌单); "
+                 "3.self.stop_song - Stop the playing song (别唱了/停/停止唱歌); "
+                 "4.self.get_gravity - Gravity/accelerometer state and shake count (重力感应/摇晃/姿势); "
+                 "5.self.get_device_status - Get device status (volume%%,battery,CPU,memory); "
+                 "5.self.audio_speaker.volume_up - Increase volume by one step (shows native volume bar); "
+                 "6.self.audio_speaker.volume_down - Decrease volume by one step (shows native volume bar); "
                  "4.self.get_system_info - Get system info; "
                  "5.self.clean_junk - Clean temp files and drop caches; "
                  "6.self.get_mcp_tools - List all MCP tools; "
@@ -1014,6 +1683,10 @@ void mcp_handler_process_message(mcp_handler_t *mcp, const char *json, size_t le
                                  "{\"name\":\"self.alarm_list\",\"description\":\"List all alarms, countdowns and reminders with exact id, kind, time/date, title and enabled state. Always call this before cancelling to identify the exact item. 查看闹钟/定时列表\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.alarm_cancel\",\"description\":\"Cancel exactly ONE alarm/countdown/reminder by id (preferred, from self.alarm_list) or a specific unique title. NEVER delete all items. If user did not specify which item, or multiple items match, call self.alarm_list first, show matching items with id/time/title and ask user to confirm which one before cancelling. Never guess. 取消单个定时\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"}}}},"
                                  "{\"name\":\"self.alarm_dismiss\",\"description\":\"Stop the currently ringing alarm. ????/???\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+                                 ",{\"name\":\"self.sing_song\",\"description\":\"Sing/play REAL song audio on device (HA song library or local /var/upgrade/music). MUST call this when user asks to sing: 唱歌/唱首歌/唱XX/来首歌/想听歌/唱一个. Never recite lyrics. After calling, keep your spoken reply extremely short (or empty).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"song\":{\"type\":\"string\",\"description\":\"song title / 歌名; use random when user did not specify\"}},\"required\":[\"song\"]}}"
+                                 ",{\"name\":\"self.song_list\",\"description\":\"List songs available for singing (HA library + local device). 会唱哪些歌/有什么歌/歌单/你能唱什么.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+                                 ",{\"name\":\"self.stop_song\",\"description\":\"Stop the currently playing song. 别唱了/停/停止唱歌/不要唱了.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+                                 ",{\"name\":\"self.get_gravity\",\"description\":\"Read the accelerometer/gravity sensor state and shake count of the device. 重力感应/摇晃/是不是在动/你是不是被拿起来了. Shake gesture wakes or interrupts Xiaozhi voice.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
                                  "]}}}",
                                  (long long)id);
                 if (n < 0 || n >= (int)sizeof(json))

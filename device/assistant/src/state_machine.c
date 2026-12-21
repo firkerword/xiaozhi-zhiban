@@ -83,7 +83,7 @@ static int is_valid_transition(xiaozhi_state_t from, xiaozhi_state_t to)
         return to == kStateConnecting;
 
     case kStateConnecting:
-        return to == kStateListening || to == kStateCleaning;
+        return to == kStateListening || to == kStateSpeaking || to == kStateCleaning;
 
     case kStateListening:
         return to == kStateSpeaking || to == kStateCleaning || to == kStateConnecting;

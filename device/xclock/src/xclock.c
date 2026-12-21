@@ -64,6 +64,10 @@
 
 #define CPUFREQ_MAX_PATH   "/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
 #define SLEEP_CPU_MAX      240000
+#define POWER_CRITICAL_PCT 10
+#define POWER_CRITICAL_BRIGHT 80
+#define POWER_CRITICAL_CLOCK_SEC 5
+#define POWER_CRITICAL_SLEEP_SEC 10
 #define SLEEP_MARKER       "/tmp/xclock_sleep"
 #define LEGACY_LOW_POWER_MARKER "/tmp/xclock_lowpower"
 
@@ -245,6 +249,7 @@ typedef struct {
     int enabled;
     int idle_sec;
     int clock_sec;
+    int clock_always;            /* 1=时钟永久显示(不自动超时息屏) */
     int utc_offset;
     int voice_end_sec;
     style_id_t style;
@@ -318,10 +323,17 @@ static int g_sleep_saved_max = 0;
 static pid_t g_sleep_sair_pid = 0;
 static pid_t g_sleep_launcher_pid = 0;
 static uint64_t g_sleep_wd_refresh_ms = 0;
+static uint64_t g_all_wd_refresh_ms = 0;
+static int g_pwr_charging = 0;
+static int g_pwr_pct = 0;
+static int g_pwr_low = 0;
+static int g_pwr_critical = 0;
+static uint64_t g_pwr_poll_ms = 0;
 static uint64_t g_screen_off_since_ms = 0;
 static uint64_t g_manual_dismiss_ms = 0;
 static int g_alarm_from_screen_off = 0;
 static int g_alarm_from_home = 0;
+static int g_alarm_from_clock = 0;
 static int g_settings_from_home = 0;
 static uint64_t g_startup_ms = 0;
 static uint64_t g_home_last_activity_ms = 0;
@@ -334,6 +346,15 @@ static int g_home_render_min = -1;
 static int g_home_render_date = -1;
 static int g_home_render_pct = -1;
 static int g_home_render_wifi = -1;
+static int g_home_render_sec = -1;
+static int g_home_page = 0;
+static int g_home_swipe_dir = 0;
+static int g_clock_swipe_dir = 0;
+static int g_alarm_swipe_dir = 0;
+static uint64_t g_home_hold_until_ms = 0;
+static int g_home_fast_return = 0;
+static int g_home_official_seen = 0;
+static uint64_t g_home_bg_refresh_ms = 0;
 static pthread_mutex_t g_weather_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char g_weather_city[48] = "";
 static char g_weather_cond[32] = "";
@@ -349,6 +370,9 @@ static double g_weather_override_lon = 0.0;
 static char g_weather_override_city[48] = "";
 
 static void render_home_ui(void);
+static void set_key_backlight(int on);
+static void set_top_led(int on);
+static int lights_led_master_enabled(void);
 static int enter_home(const char *reason);
 static int enter_alarm(void);
 static void enter_settings(void);
@@ -566,6 +590,7 @@ static void load_config(void)
     g_cfg.enabled = 1;
     g_cfg.idle_sec = 30;
     g_cfg.clock_sec = 30;
+    g_cfg.clock_always = 0;
     g_cfg.utc_offset = 0; /* 设备系统时间本身是本地墙钟; 若系统时间为真 UTC 再配置偏移 */
     g_cfg.voice_end_sec = 10;
     g_cfg.style = STYLE_FOREST;
@@ -574,7 +599,7 @@ static void load_config(void)
     g_cfg.power_save_bright = 200;
     g_cfg.power_save_clock_sec = 10;
     g_cfg.low_power_sec = 60;
-    g_cfg.sleep_mode = 0;
+    g_cfg.sleep_mode = 1;
     g_cfg.chat_url[0] = '\0';
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {
@@ -596,6 +621,7 @@ static void load_config(void)
         if (!strcasecmp(k, "ENABLE")) g_cfg.enabled = atoi(p) ? 1 : 0;
         else if (!strcasecmp(k, "IDLE_SEC")) g_cfg.idle_sec = atoi(p);
         else if (!strcasecmp(k, "CLOCK_SEC")) g_cfg.clock_sec = atoi(p);
+        else if (!strcasecmp(k, "CLOCK_ALWAYS")) g_cfg.clock_always = atoi(p) ? 1 : 0;
         else if (!strcasecmp(k, "UTC_OFFSET")) g_cfg.utc_offset = atoi(p);
         else if (!strcasecmp(k, "VOICE_END_SEC")) g_cfg.voice_end_sec = atoi(p);
         else if (!strcasecmp(k, "STYLE")) g_cfg.style = (style_id_t)parse_style_name(p);
@@ -634,7 +660,7 @@ static void load_config(void)
             g_cfg.voice_end_sec, g_themes[g_cfg.style].id,
             g_cfg.power_save, g_cfg.power_save_pct, g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
             g_cfg.chat_url[0] ? "configured" : "empty");
-    log_msg("config loaded: LOW_POWER_SEC=%d SLEEP_MODE=%d", g_cfg.low_power_sec, g_cfg.sleep_mode);
+    log_msg("config loaded: LOW_POWER_SEC=%d SLEEP_MODE=%d CLOCK_ALWAYS=%d", g_cfg.low_power_sec, g_cfg.sleep_mode, g_cfg.clock_always);
 }
 
 /* ---------------- 系统状态读取 ---------------- */
@@ -654,6 +680,42 @@ static int read_battery_pct(int *charging)
     if (pct > 100) pct = 100;
     if (charging) *charging = chg;
     return pct;
+}
+
+static void power_state_update(void)
+{
+    int charging = 0;
+    int pct = read_battery_pct(&charging);
+    g_pwr_charging = charging;
+    g_pwr_pct = pct;
+    int ps = g_cfg.power_save && !charging && pct > 0;
+    g_pwr_low = (ps && pct <= g_cfg.power_save_pct) ? 1 : 0;
+    g_pwr_critical = (ps && pct <= POWER_CRITICAL_PCT) ? 1 : 0;
+}
+
+static void power_poll_tick(uint64_t now)
+{
+    if (now - g_pwr_poll_ms < 5000) return;
+    g_pwr_poll_ms = now;
+    power_state_update();
+}
+
+static int power_effective_bright(int base)
+{
+    int b = base > 0 ? base : 400;
+    if (g_pwr_critical && b > POWER_CRITICAL_BRIGHT) b = POWER_CRITICAL_BRIGHT;
+    else if (g_pwr_low && b > g_cfg.power_save_bright) b = g_cfg.power_save_bright;
+    return b;
+}
+
+static int power_effective_clock_sec(int base)
+{
+    int sec = base;
+    if (g_pwr_low && g_cfg.power_save_clock_sec > 0 && g_cfg.power_save_clock_sec < sec)
+        sec = g_cfg.power_save_clock_sec;
+    if (g_pwr_critical && POWER_CRITICAL_CLOCK_SEC < sec)
+        sec = POWER_CRITICAL_CLOCK_SEC;
+    return sec;
 }
 
 static int read_wifi_connected(void)
@@ -738,8 +800,7 @@ static int64_t launcher_watchdog_remaining_ms(int pid, const char *name)
     return -1;
 }
 
-/* ??/??/???? launcher ??????? launcher ???????
- * ???????????????????????????????????? */
+/* Extend launcher/sair watchdog deadline */
 static int launcher_watchdog_extend(int pid, const char *name, uint64_t extend_ms)
 {
     int fd = open(APPLIST_PATH, O_RDWR);
@@ -768,6 +829,38 @@ static int launcher_watchdog_extend(int pid, const char *name, uint64_t extend_m
     }
     close(fd);
     return rc;
+}
+
+/* While xclock pauses launcher (or sair in SLEEP), the paused processes can no
+ * longer refresh the app_running_list watchdog entries they normally keep alive
+ * (e.g. smart_player / mqtt_handle / music_player), and manager reboots when any
+ * entry expires. Extend every active entry's deadline while we hold them paused;
+ * resumed processes then take over again with a full 60s margin. */
+static int applist_watchdog_extend_all(uint64_t extend_ms)
+{
+    int fd = open(APPLIST_PATH, O_RDWR);
+    if (fd < 0) return -1;
+    unsigned char buf[5136];
+    int n = (int)read(fd, buf, sizeof(buf));
+    if (n < 0x28 + 0x188) { close(fd); return -1; }
+    uint64_t target = mono_ms() + extend_ms;
+    int count = 0;
+    for (int base = 0x28; base + 0x188 <= n; base += 0x188) {
+        int epid;
+        memcpy(&epid, buf + base, 4);
+        char ename[33];
+        memcpy(ename, buf + base + 4, 32);
+        ename[32] = '\0';
+        if (epid == 0 && ename[0] == '\0') continue;
+        uint64_t wd;
+        memcpy(&wd, buf + base + 0x70, 8);
+        if (wd == 0) continue;
+        if (target > wd) {
+            if (pwrite(fd, &target, 8, base + 0x70) == 8) count++;
+        }
+    }
+    close(fd);
+    return count;
 }
 
 /* ---------------- 输入设备 ---------------- */
@@ -827,10 +920,10 @@ static void sleep_mode_recover(void)
     unlink(SLEEP_MARKER);
 }
 
-static int sleep_mode_enter(void)
+static int sleep_mode_enter(int force)
 {
     if (g_sleep_active) return 0;
-    if (!g_cfg.sleep_mode) return -1;
+    if (!g_cfg.sleep_mode && !force) return -1;
     int cur = read_file_int(CPUFREQ_MAX_PATH, 0);
     if (cur <= 0) {
         log_msg("sleep: cannot read cpu max_freq");
@@ -849,9 +942,10 @@ static int sleep_mode_enter(void)
     g_sleep_launcher_pid = lpid;
     FILE *fp = fopen(SLEEP_MARKER, "w");
     if (fp) { fprintf(fp, "%d %d %d\n", cur, spid, lpid); fclose(fp); }
-    launcher_watchdog_extend(spid, "sair", 45000);
+    applist_watchdog_extend_all(60000);
+    launcher_watchdog_extend(spid, "sair", 60000);
     if (lpid > 0) {
-        launcher_watchdog_extend(lpid, "launcher", 45000);
+        launcher_watchdog_extend(lpid, "launcher", 60000);
         kill(lpid, SIGSTOP);
     }
     if (kill(spid, SIGSTOP) != 0) {
@@ -873,10 +967,13 @@ static int sleep_mode_enter(void)
         unlink(SLEEP_MARKER);
         return -1;
     }
+    set_key_backlight(0);
+    if (lights_led_master_enabled()) set_top_led(0);
     g_sleep_active = 1;
     g_sleep_wd_refresh_ms = mono_ms();
-    log_msg("enter SLEEP (screen off idle, cpu max %d -> %d, frozen sair=%d launcher=%d)",
-            cur, target, spid, lpid);
+    g_all_wd_refresh_ms = g_sleep_wd_refresh_ms;
+    log_msg("enter SLEEP (screen off idle, cpu max %d -> %d, frozen sair=%d launcher=%d, pct=%d critical=%d)",
+            cur, target, spid, lpid, g_pwr_pct, g_pwr_critical);
     return 0;
 }
 
@@ -892,6 +989,7 @@ static void sleep_mode_leave(const char *reason)
     unlink("/tmp/sair_cmd.json");
     if (g_sleep_sair_pid > 0) kill(g_sleep_sair_pid, SIGCONT);
     if (g_sleep_launcher_pid > 0) kill(g_sleep_launcher_pid, SIGCONT);
+    if (lights_led_master_enabled()) set_top_led(1);
     log_msg("leave SLEEP (%s, cpu max -> %d, resumed sair=%d launcher=%d)",
             reason ? reason : "wake", restore, (int)g_sleep_sair_pid, (int)g_sleep_launcher_pid);
     g_sleep_active = 0;
@@ -1072,6 +1170,21 @@ static void touch_check_left_swipe(uint64_t now_ms)
             log_msg("left swipe detected: start=(%d,%d) end=(%d,%d) dx=%d dy=%d dur=%llums",
                     g_touch_start_x, g_touch_start_y, g_touch_x, g_touch_y, dx, dy,
                     (unsigned long long)dur);
+        }
+        if (g_state == ST_HOME && abs(dy) <= 110 && dur <= 1200 && abs(dx) >= 90) {
+            g_home_swipe_dir = (dx < 0) ? 1 : -1;
+            log_msg("home swipe dx=%d dy=%d dur=%llums -> dir=%d",
+                    dx, dy, (unsigned long long)dur, g_home_swipe_dir);
+        }
+        if (g_state == ST_CLOCK && abs(dy) <= 110 && dur <= 1200 && abs(dx) >= 90) {
+            g_clock_swipe_dir = (dx < 0) ? 1 : -1;
+            log_msg("clock swipe dx=%d dy=%d dur=%llums -> dir=%d",
+                    dx, dy, (unsigned long long)dur, g_clock_swipe_dir);
+        }
+        if (g_state == ST_ALARM && abs(dy) <= 110 && dur <= 1200 && abs(dx) >= 90) {
+            g_alarm_swipe_dir = (dx < 0) ? 1 : -1;
+            log_msg("alarm swipe dx=%d dy=%d dur=%llums -> dir=%d",
+                    dx, dy, (unsigned long long)dur, g_alarm_swipe_dir);
         }
     }
     g_touch_start_x = -1;
@@ -1810,20 +1923,31 @@ static void aq_init_tables(void)
 }
 
 /* 逻辑像素坐标 400x240，放大 2 倍落到 800x480 屏幕 */
+/* Pixel-art offscreen buffer: logical 400x240 scene rendered at 200x120,
+ * then upscaled as 4x4 screen pixels (stronger pixel look, 1/4 pixel work). */
+#define AQ_W 400
+#define AQ_H 240
+static uint16_t g_aq_buf[AQ_W * AQ_H];
+
+static int aq_box(int x, int y, int w, int h, int *ox0, int *oy0, int *ox1, int *oy1)
+{
+    int x0 = x, y0 = y, x1 = x + w, y1 = y + h;
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > AQ_W) x1 = AQ_W;
+    if (y1 > AQ_H) y1 = AQ_H;
+    if (x0 >= x1 || y0 >= y1) return 0;
+    *ox0 = x0; *oy0 = y0; *ox1 = x1; *oy1 = y1;
+    return 1;
+}
+
 static void aq_rect(int x, int y, int w, int h, uint16_t c)
 {
-    int px0 = x * 2, px1 = x * 2 + w * 2;
-    int py0 = y * 2, py1 = y * 2 + h * 2;
-    if (px0 < 0) px0 = 0;
-    if (px1 > LS_W) px1 = LS_W;
-    if (py0 < 0) py0 = 0;
-    if (py1 > LS_H) py1 = LS_H;
-    if (px0 >= px1 || py0 >= py1) return;
-    int n = py1 - py0;
-    int ybase = FB_W - 1 - py0;
-    for (int px = px0; px < px1; px++) {
-        uint16_t *p = g_page + px * FB_W + ybase;
-        for (int k = 0; k < n; k++) p[-k] = c;
+    int x0, y0, x1, y1;
+    if (!aq_box(x, y, w, h, &x0, &y0, &x1, &y1)) return;
+    for (int oy = y0; oy < y1; oy++) {
+        uint16_t *row = g_aq_buf + oy * AQ_W;
+        for (int ox = x0; ox < x1; ox++) row[ox] = c;
     }
 }
 
@@ -1831,30 +1955,38 @@ static void aq_rect_a(int x, int y, int w, int h, uint16_t c, int alpha)
 {
     if (alpha <= 0) return;
     if (alpha >= 255) { aq_rect(x, y, w, h, c); return; }
-    int px0 = x * 2, px1 = x * 2 + w * 2;
-    int py0 = y * 2, py1 = y * 2 + h * 2;
-    if (px0 < 0) px0 = 0;
-    if (px1 > LS_W) px1 = LS_W;
-    if (py0 < 0) py0 = 0;
-    if (py1 > LS_H) py1 = LS_H;
-    if (px0 >= px1 || py0 >= py1) return;
+    int x0, y0, x1, y1;
+    if (!aq_box(x, y, w, h, &x0, &y0, &x1, &y1)) return;
     int cr = ((c >> 11) & 31) * 255 / 31;
     int cg = ((c >> 5) & 63) * 255 / 63;
     int cb = (c & 31) * 255 / 31;
     int ia = 255 - alpha;
-    int n = py1 - py0;
-    int ybase = FB_W - 1 - py0;
-    for (int px = px0; px < px1; px++) {
-        uint16_t *p = g_page + px * FB_W + ybase;
-        for (int k = 0; k < n; k++) {
-            uint16_t *dp = &p[-k];
-            uint16_t d = *dp;
+    for (int oy = y0; oy < y1; oy++) {
+        uint16_t *row = g_aq_buf + oy * AQ_W;
+        for (int ox = x0; ox < x1; ox++) {
+            uint16_t d = row[ox];
             int dr = ((d >> 11) & 31) * 255 / 31;
             int dg = ((d >> 5) & 63) * 255 / 63;
             int db = (d & 31) * 255 / 31;
-            *dp = RGB565((dr * ia + cr * alpha) / 255,
-                         (dg * ia + cg * alpha) / 255,
-                         (db * ia + cb * alpha) / 255);
+            row[ox] = RGB565((dr * ia + cr * alpha) / 255,
+                             (dg * ia + cg * alpha) / 255,
+                             (db * ia + cb * alpha) / 255);
+        }
+    }
+}
+
+static void aq_present(void)
+{
+    for (int oy = 0; oy < AQ_H; oy++) {
+        int py0 = oy * 2;
+        int ybase = FB_W - 1 - py0;
+        const uint16_t *src = g_aq_buf + oy * AQ_W;
+        for (int ox = 0; ox < AQ_W; ox++) {
+            uint16_t c = src[ox];
+            int px0 = ox * 2;
+            uint16_t *p = g_page + px0 * FB_W + ybase;
+            p[0] = c; p[-1] = c;
+            p[FB_W] = c; p[FB_W - 1] = c;
         }
     }
 }
@@ -2113,10 +2245,10 @@ typedef struct {
 } aq_jelly_t;
 
 static const aq_jelly_t g_aq_jelly[] = {
-    { 258, 104, 38, 20, 0, RGB565(112, 168, 240), RGB565(206, 234, 255), RGB565(160, 214, 255), RGB565(50, 100, 220), 0.2, 26.0 },
-    { 112, 124, 26, 16, 1, RGB565(224, 112, 154), RGB565(255, 206, 224), RGB565(255, 168, 196), RGB565(230, 70, 140), 1.1, 22.0 },
-    { 188, 142, 31, 17, 2, RGB565(64, 198, 186), RGB565(190, 255, 244), RGB565(110, 236, 214), RGB565(24, 170, 160), 2.1, 20.0 },
-    { 342, 84, 22, 13, 3, RGB565(126, 86, 214), RGB565(196, 172, 255), RGB565(160, 226, 255), RGB565(86, 56, 210), 0.6, 24.0 },
+    { 258, 104, 26, 14, 0, RGB565(112, 168, 240), RGB565(206, 234, 255), RGB565(160, 214, 255), RGB565(50, 100, 220), 0.2, 26.0 },
+    { 112, 124, 18, 10, 1, RGB565(224, 112, 154), RGB565(255, 206, 224), RGB565(255, 168, 196), RGB565(230, 70, 140), 1.1, 22.0 },
+    { 188, 142, 22, 12, 2, RGB565(64, 198, 186), RGB565(190, 255, 244), RGB565(110, 236, 214), RGB565(24, 170, 160), 2.1, 20.0 },
+    { 342, 84, 15, 9, 3, RGB565(126, 86, 214), RGB565(196, 172, 255), RGB565(160, 226, 255), RGB565(86, 56, 210), 0.6, 24.0 },
 };
 
 static void aq_draw_jellyfish(const aq_jelly_t *j, uint64_t phase)
@@ -2132,7 +2264,16 @@ static void aq_draw_jellyfish(const aq_jelly_t *j, uint64_t phase)
     double top_y = y - h / 2.0;
 
     /* 柔和荧光光晕（单层，降低 blending 开销） */
-    aq_ellipse(iround(x - w / 2 - 6), iround(y - h / 2 - 5), iround(w + 12), iround(h + 10), j->glow, 16);
+    /* Pixel-art halo: sparse hard pixels, no soft alpha glow */
+    {
+        int xc = iround(x);
+        int yc = iround(top_y + h * 0.35);
+        int halfw = iround(w / 2);
+        aq_rect(xc - halfw - 3, yc, 1, 1, j->glow);
+        aq_rect(xc + halfw + 2, yc, 1, 1, j->glow);
+        aq_rect(xc - iround(w / 4), iround(top_y) - 2, 1, 1, j->glow);
+        aq_rect(xc + iround(w / 4), iround(top_y) - 2, 1, 1, j->glow);
+    }
 
     /* 伞盖：椭圆弧线 + 4 段像素明暗 */
     int rows = iround(h);
@@ -2521,7 +2662,11 @@ static void draw_bg_aquarium(void)
     aq_init_tables();
 
     /* 深海渐变（行色缓存，直接写帧缓冲） */
-    for (int ly = 0; ly < 240; ly++) aq_rect(0, ly, 400, 1, g_aq_bg_rows[ly]);
+    for (int oy = 0; oy < AQ_H; oy++) {
+        uint16_t c = g_aq_bg_rows[(oy / 4) * 4];
+        uint16_t *row = g_aq_buf + oy * AQ_W;
+        for (int ox = 0; ox < AQ_W; ox++) row[ox] = c;
+    }
 
     /* 顶部斜射柔光：预混实色，避免大面积 alpha blending */
     for (int r = 0; r < 4; r++) {
@@ -2572,7 +2717,7 @@ static void draw_bg_aquarium(void)
         double und = sin(x * 0.035 + 0.5) * 2.5 + sin(x * 0.11 + 1.7) * 1.2;
         int top = 214 + iround(und);
         for (int y = top; y < 240; y++) {
-            int idx = (y - top) * 63 / (239 - top);
+            int idx = ((y - top) * 7 / (239 - top)) * 9;
             aq_rect(x, y, 1, 1, g_aq_sand_pal[idx]);
         }
     }
@@ -2655,6 +2800,8 @@ static void draw_bg_aquarium(void)
         int r = 1 + (i % 2) + ((i % 5 == 0) ? 1 : 0);
         aq_bubble(bx + wob, by, r, RGB565(160, 225, 245), 120);
     }
+
+    aq_present();
 }
 
 static void draw_style_background(int style)
@@ -4050,6 +4197,101 @@ static void set_backlight_off(void)
     set_key_backlight(0);
 }
 
+/* ---- 永久时钟: 按键背灯/顶部呼吸灯自动熄灭 ---- */
+#define LED_SOCK_PATH       "/tmp/service/mqtt_custom_server"
+#define CLOCK_LIGHTS_OFF_MS 15000ull
+static int g_clock_lights_dimmed = 0;
+static uint64_t g_clock_lights_dim_at_ms = 0;
+
+static int lights_led_master_enabled(void)
+{
+    FILE *f = fopen(LIGHTS_CONF_PATH, "r");
+    if (!f) return 1;
+    char line[128];
+    int val = 1;
+    while (fgets(line, sizeof(line), f)) {
+        if (strncmp(line, "led_enable=", 11) == 0) {
+            val = atoi(line + 11) ? 1 : 0;
+            break;
+        }
+    }
+    fclose(f);
+    return val;
+}
+
+static int top_led_send(int enable)
+{
+    if (access(LED_SOCK_PATH, F_OK) != 0) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct timeval tv = {1, 0};
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    struct sockaddr_un me;
+    memset(&me, 0, sizeof(me));
+    me.sun_family = AF_UNIX;
+    snprintf(me.sun_path, sizeof(me.sun_path), "/tmp/xclock_led_%d", (int)getpid());
+    unlink(me.sun_path);
+    if (bind(fd, (struct sockaddr *)&me, sizeof(me)) < 0) { close(fd); return -1; }
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    strncpy(addr.sun_path, LED_SOCK_PATH, sizeof(addr.sun_path) - 1);
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd); unlink(me.sun_path); return -1;
+    }
+    struct {
+        int msg_type;
+        int need_resp;
+        int unknown;
+        int data_size;
+        int data;
+    } msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_type = 0x2cec;
+    msg.need_resp = 1;
+    msg.data_size = 4;
+    msg.data = enable ? 1 : 0;
+    int ret = send(fd, &msg, sizeof(msg), 0);
+    if (ret == (int)sizeof(msg) && msg.need_resp) {
+        char resp[64];
+        recv(fd, resp, sizeof(resp), 0);
+    }
+    close(fd);
+    unlink(me.sun_path);
+    return ret == (int)sizeof(msg) ? 0 : -1;
+}
+
+static void set_top_led(int on)
+{
+    if (on && !lights_led_master_enabled()) on = 0;
+    top_led_send(on);
+}
+
+static void clock_restore_lights(void)
+{
+    set_key_backlight(1);
+    if (lights_led_master_enabled()) set_top_led(1);
+    g_clock_lights_dimmed = 0;
+}
+
+static void clock_schedule_lights(void)
+{
+    g_clock_lights_dimmed = 0;
+    g_clock_lights_dim_at_ms = g_cfg.clock_always ? (mono_ms() + CLOCK_LIGHTS_OFF_MS) : 0;
+}
+
+static void clock_maybe_dim_lights(uint64_t now)
+{
+    if (!g_cfg.clock_always || g_state != ST_CLOCK || g_clock_lights_dimmed) return;
+    if (g_clock_lights_dim_at_ms && now >= g_clock_lights_dim_at_ms) {
+        set_key_backlight(0);
+        if (lights_led_master_enabled()) set_top_led(0);
+        g_clock_lights_dimmed = 1;
+        log_msg("clock permanent: bottom keys/top led off after idle");
+    }
+}
+
 static int wait_launcher_stopped(int pid, int timeout_ms)
 {
     char path[64], buf[512];
@@ -4098,30 +4340,31 @@ static void fb_backup_restore_free(void)
 
 static int enter_clock(const char *reason)
 {
+    g_clock_swipe_dir = 0;
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     int from_home = (g_state == ST_HOME);
     if (from_home) {
-        int charging_now = 0;
-        int pct_now = read_battery_pct(&charging_now);
-        int low_power = (g_cfg.power_save && !charging_now && pct_now > 0 && pct_now <= g_cfg.power_save_pct);
-        int eff_sec = g_cfg.clock_sec;
-        if (low_power && g_cfg.power_save_clock_sec < eff_sec)
-            eff_sec = g_cfg.power_save_clock_sec;
+        power_state_update();
+        int low_power = g_pwr_low;
+        int critical = g_pwr_critical;
+        int eff_sec = power_effective_clock_sec(g_cfg.clock_sec);
+        int eff_always = g_cfg.clock_always && !critical;
         g_clock_effective_sec = eff_sec;
         g_clock_start_ms = mono_ms();
         g_cat_phase_ms = 0;
         g_cat_last_ms = g_clock_start_ms;
         g_last_render_check_ms = g_clock_start_ms;
         render_clock_into_fb();
-        int eff_bright = g_saved_brightness > 0 ? g_saved_brightness : read_file_int(BL_BRIGHTNESS, 400);
-        if (eff_bright <= 0) eff_bright = 400;
-        if (low_power && eff_bright > g_cfg.power_save_bright) eff_bright = g_cfg.power_save_bright;
+        int eff_bright = power_effective_bright(g_saved_brightness > 0 ? g_saved_brightness : read_file_int(BL_BRIGHTNESS, 400));
         write_sysfs_int(BL_BRIGHTNESS, eff_bright);
         write_sysfs_int(BL_POWER, 0);
         set_key_backlight(1);
+        clock_schedule_lights();
+        if (eff_always && lights_led_master_enabled()) set_top_led(1);
         g_clock_input_guard_ms = mono_ms() + 250;
         g_state = ST_CLOCK;
-        log_msg("enter CLOCK (%s) from HOME: clock_sec=%d low_power=%d", reason ? reason : "?", eff_sec, low_power);
+        log_msg("enter CLOCK (%s) from HOME: clock_sec=%d low_power=%d critical=%d always=%d bright=%d",
+                reason ? reason : "?", eff_sec, low_power, critical, eff_always, eff_bright);
         return 0;
     }
     if (fb_open() != 0) return -1;
@@ -4140,12 +4383,12 @@ static int enter_clock(const char *reason)
     }
 
     /* 低电量省电策略：未充电且电量 <= 阈值时降低背光并缩短时钟显示时长 */
-    int charging_now = 0;
-    int pct_now = read_battery_pct(&charging_now);
-    int low_power = (g_cfg.power_save && !charging_now && pct_now > 0 && pct_now <= g_cfg.power_save_pct);
-    int eff_sec = g_cfg.clock_sec;
-    if (low_power && g_cfg.power_save_clock_sec < eff_sec)
-        eff_sec = g_cfg.power_save_clock_sec;
+    power_state_update();
+    int charging_now = g_pwr_charging;
+    int pct_now = g_pwr_pct;
+    int low_power = g_pwr_low;
+    int critical = g_pwr_critical;
+    int eff_sec = power_effective_clock_sec(g_cfg.clock_sec);
 
     /* 暂停 launcher 前确认看门狗余量充足 */
     int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
@@ -4191,13 +4434,13 @@ static int enter_clock(const char *reason)
     }
 
     g_launcher_pid = pid;
-    /* ?? launcher ???????????????????? 1s ????? */
+/* Extend launcher/sair watchdog deadline */
     launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+    applist_watchdog_extend_all(60000);
+    g_all_wd_refresh_ms = mono_ms();
     g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
     if (g_saved_brightness <= 0) g_saved_brightness = 400;
-    int eff_bright = g_saved_brightness;
-    if (low_power && eff_bright > g_cfg.power_save_bright)
-        eff_bright = g_cfg.power_save_bright;
+    int eff_bright = power_effective_bright(g_saved_brightness);
     g_clock_effective_sec = eff_sec;
 
     /* 确保背光亮起（即使之前被其它进程关闭也接管点亮） */
@@ -4212,16 +4455,21 @@ static int enter_clock(const char *reason)
     write_sysfs_int(BL_BRIGHTNESS, eff_bright);
     write_sysfs_int(BL_POWER, 0);
     set_key_backlight(1);
+    clock_schedule_lights();
+    if (g_cfg.clock_always && !critical && lights_led_master_enabled()) set_top_led(1);
     g_clock_input_guard_ms = mono_ms() + (from_screen_off ? 500 : 250);
     g_state = ST_CLOCK;
-    log_msg("enter CLOCK (%s): launcher pid=%d wd_remain=%lldms bright=%d low_power=%d pct=%d clock_sec=%d",
-            reason ? reason : "?", pid, (long long)wd, eff_bright, low_power, pct_now, eff_sec);
+    log_msg("enter CLOCK (%s): launcher pid=%d wd_remain=%lldms bright=%d low_power=%d critical=%d pct=%d clock_sec=%d always=%d",
+            reason ? reason : "?", pid, (long long)wd, eff_bright, low_power, critical, pct_now, eff_sec, g_cfg.clock_always && !critical);
     return 0;
 }
 
 /* 恢复帧缓冲并恢复 launcher; keep_backlight_off=1 用于进入息屏 */
 static void leave_clock(int keep_grabbed, int keep_backlight_off, const char *reason)
 {
+    if (g_clock_lights_dimmed && lights_led_master_enabled()) set_top_led(1);
+    g_clock_lights_dimmed = 0;
+    g_clock_lights_dim_at_ms = 0;
     fb_backup_restore_free();
     fb_write_pan_page(g_launcher_fb_page);
     g_clock_front = -1;
@@ -4250,8 +4498,23 @@ static void leave_alarm_screen(const char *reason)
 {
     int from_off = g_alarm_from_screen_off;
     int from_home = g_alarm_from_home;
+    int from_clock = g_alarm_from_clock;
     g_alarm_from_screen_off = 0;
     g_alarm_from_home = 0;
+    g_alarm_from_clock = 0;
+    if (from_clock && g_state == ST_ALARM) {
+        g_state = ST_CLOCK;
+        uint64_t t = mono_ms();
+        g_clock_start_ms = t;
+        g_last_render_check_ms = t;
+        g_cat_phase_ms = 0;
+        g_cat_last_ms = t;
+        clock_schedule_lights();
+        if (g_cfg.clock_always && lights_led_master_enabled()) set_top_led(1);
+        render_clock_into_fb();
+        log_msg("leave ALARM (%s) -> CLOCK", reason ? reason : "?");
+        return;
+    }
     if (from_home && g_state == ST_ALARM) {
         g_state = ST_HOME;
         grab_inputs(1);
@@ -4309,6 +4572,9 @@ static uint32_t fb_pair_sig(void)
  * only if launcher did not redraw. No double-HOME injection. */
 static void leave_clock_to_menu(const char *reason, int send_home)
 {
+    if (g_clock_lights_dimmed && lights_led_master_enabled()) set_top_led(1);
+    g_clock_lights_dimmed = 0;
+    g_clock_lights_dim_at_ms = 0;
     grab_inputs(0);
     int dummy = 0;
     drain_inputs(&dummy);
@@ -4415,77 +4681,137 @@ static int xwake_diff(const uint16_t *a, const uint16_t *b, int tol)
     return n;
 }
 
+/* ??????????????HOME/???????? sair ??????????
+ * ???? launcher ?????????????????????????????
+ * ????????????? */
+#define VOICE_UI_READY_MARKER "/tmp/sair_voice_ui_ready"
+
+/* ??: 0/1=??????, -1=?????(-1??), -2=?????, -3=????????? */
+static int voice_ui_ready_page(void)
+{
+    int fd = open(VOICE_UI_READY_MARKER, O_RDONLY);
+    if (fd < 0) return -2;
+    char b[32] = {0};
+    int n = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    if (n <= 0) return -3;
+    int p = -2;
+    if (sscanf(b, "%d", &p) == 1) {
+        if (p == 0 || p == 1) return p;
+        if (p == -1) return -1;
+    }
+    return -3;
+}
+
+static uint8_t *voice_trans_snapshot(int *front_out, uint16_t *sig_out)
+{
+    if (!g_fb) return NULL;
+    int front = fb_read_pan_page();
+    if (front < 0) front = 0;
+    void *m = mmap(NULL, PAGE_BYTES, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (m == MAP_FAILED) return NULL;
+    memcpy(m, (uint8_t *)g_fb + (size_t)front * PAGE_BYTES, PAGE_BYTES);
+    if (sig_out)
+        xwake_sample_page(front, sig_out, NULL, NULL);
+    *front_out = front;
+    return (uint8_t *)m;
+}
+
+static uint64_t voice_trans_freeze_wait(int front, const uint8_t *snap,
+                                        const uint16_t *ref_sig,
+                                        int *forced_out, int *restored_out,
+                                        int *target_out)
+{
+    static uint16_t cur_sig[XWAKE_SIG_N];
+    int forced = 0, restored = 0, target = -1, ready = 0;
+    int bad_marker = 0;
+    uint64_t t0 = mono_ms();
+    uint64_t last_sample = t0;
+    /* ????????????????????? launcher ??????????? */
+    int old_prio = getpriority(PRIO_PROCESS, 0);
+    setpriority(PRIO_PROCESS, 0, -1);
+    while (mono_ms() - t0 < 2500) {
+        int rp = voice_ui_ready_page();
+        if (rp >= 0 || rp == -1) { target = rp; ready = 1; break; }
+        if (rp == -3) {
+            if (++bad_marker >= 100) { target = -1; ready = 1; break; }
+        } else {
+            bad_marker = 0;
+        }
+        int vp = fb_read_pan_page();
+        if (vp >= 0 && vp != front) {
+            fb_write_pan_page(front);
+            forced++;
+        }
+        /* ??????????????????+??????????? */
+        rp = voice_ui_ready_page();
+        if (rp >= 0 || rp == -1) { target = rp; ready = 1; break; }
+        uint64_t now = mono_ms();
+        if (snap && ref_sig && now - last_sample >= 12) {
+            last_sample = now;
+            if (xwake_sample_page(front, cur_sig, NULL, NULL) == 0) {
+                int d = xwake_diff(cur_sig, ref_sig, 6);
+                if (d > XWAKE_SIG_N / 60) {
+                    int nb = 0, lum = 0;
+                    xwake_sample_page(front, cur_sig, &nb, &lum);
+                    /* ? launcher ?????????????????????? */
+                    int eye_like = (nb >= 5 && nb * 100 <= XWAKE_SIG_N * 45 && lum <= 100 &&
+                                    xwake_diff(cur_sig, ref_sig, 10) >= XWAKE_SIG_N / 40);
+                    if (eye_like) { target = front; ready = 1; break; }
+                    int rp3 = voice_ui_ready_page();
+                    if (rp3 >= 0 || rp3 == -1) { target = rp3; ready = 1; break; }
+                    if (rp3 == -2) {
+                        memcpy((uint8_t *)g_fb + (size_t)front * PAGE_BYTES, snap, PAGE_BYTES);
+                        restored++;
+                    }
+                }
+            }
+        }
+        usleep(1000);
+    }
+    if (old_prio >= -20 && old_prio <= 19 && old_prio != -1)
+        setpriority(PRIO_PROCESS, 0, old_prio);
+    if (ready && target >= 0) {
+        int vp = fb_read_pan_page();
+        if (vp != target)
+            fb_write_pan_page(target);
+    }
+    uint64_t waited = mono_ms() - t0;
+    if (forced_out) *forced_out = forced;
+    if (restored_out) *restored_out = restored;
+    if (target_out) *target_out = target;
+    return waited;
+}
+
 static void leave_clock_to_voice_wake(const char *reason)
 {
+    if (g_clock_lights_dimmed && lights_led_master_enabled()) set_top_led(1);
+    g_clock_lights_dimmed = 0;
+    g_clock_lights_dim_at_ms = 0;
     uint64_t t0 = mono_ms();
-    static uint16_t refs[2][XWAKE_SIG_N];
-    static uint16_t lasts[2][XWAKE_SIG_N];
-    static uint16_t curv[XWAKE_SIG_N];
-    int have[2] = {0, 0};
+    static uint16_t ref_sig[XWAKE_SIG_N];
+    int front = 0;
+    uint8_t *snap = voice_trans_snapshot(&front, ref_sig);
 
-    /* 先关背光，避免旧桌面帧闪出；恢复备份作为对比参考，launcher 画出眼睛后再亮屏 */
-    set_backlight_off();
-    fb_backup_restore_free();
-    fb_write_pan_page(g_launcher_fb_page);
+    fb_backup_free();
+    if (fb_read_pan_page() != front)
+        fb_write_pan_page(front);
     g_clock_front = -1;
-    have[0] = (xwake_sample_page(0, refs[0], NULL, NULL) == 0);
-    have[1] = (xwake_sample_page(1, refs[1], NULL, NULL) == 0);
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
     }
-    if (msg_server_send_cmd(0x2c30) == 0) {
-        msleep(100);
-        msg_server_send_cmd(0x2c2e);
-    }
-    /* launcher 暂停期间可能错过首轮 MSG_SAIR_AWAKE，恢复后让 sair 再广播一次 */
+    /* display_ctrl_wake_voice_begin ??????? msg_server ????/??????????? 0x2c30/0x2c2e?
+     * ???? launcher ???????????/????? */
     {
         int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) close(fd);
     }
+    int forced = 0, restored = 0, target = -1;
+    uint64_t waited = voice_trans_freeze_wait(front, snap, ref_sig, &forced, &restored, &target);
+    if (snap) munmap(snap, PAGE_BYTES);
 
-    int streak[2] = {0, 0};
-    int last_diff[2] = {0, 0};
-    int last_nb[2] = {0, 0};
-    int last_lum[2] = {0, 0};
-    int ready_page = -1;
-    int flipped = 0;
-    uint64_t tw = mono_ms();
-    while (mono_ms() - tw < 1200) {
-        for (int p = 0; p < 2; p++) {
-            int nb = 0, lum = 0;
-            if (!have[p] || xwake_sample_page(p, curv, &nb, &lum) != 0) continue;
-            int diff = xwake_diff(curv, refs[p], 10);
-            /* 对话眼睛是暗底+少量亮像素；排除整页亮画面/黑屏，避免把桌面或过渡帧当眼睛 */
-            int eye_like = (nb >= 5 && nb * 100 <= XWAKE_SIG_N * 45 && lum <= 100);
-            int good = (diff >= XWAKE_SIG_N / 40) && eye_like;
-            last_diff[p] = diff;
-            last_nb[p] = nb;
-            last_lum[p] = lum;
-            if (good) {
-                if (streak[p] > 0 && xwake_diff(curv, lasts[p], 10) <= XWAKE_SIG_N / 50)
-                    streak[p]++;
-                else
-                    streak[p] = 1;
-                memcpy(lasts[p], curv, sizeof(curv));
-                if (streak[p] >= 2) {
-                    ready_page = p;
-                    break;
-                }
-            } else {
-                streak[p] = 0;
-            }
-        }
-        if (ready_page >= 0) break;
-        msleep(5);
-    }
-    if (ready_page >= 0) {
-        int vp = fb_read_pan_page();
-        if (vp != ready_page) {
-            fb_write_pan_page(ready_page);
-            flipped = 1;
-        }
-    }
     set_backlight_on();
     set_key_backlight(1);
     grab_inputs(0);
@@ -4496,15 +4822,96 @@ static void leave_clock_to_voice_wake(const char *reason)
     g_screen_off_since_ms = 0;
     g_state = ST_NORMAL;
     g_last_activity_ms = mono_ms();
-    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE wait=%llums ready_page=%d flipped=%d diff0=%d nb0=%d lum0=%d diff1=%d nb1=%d lum1=%d",
-            reason ? reason : "?", (unsigned long long)(mono_ms() - tw),
-            ready_page, flipped, last_diff[0], last_nb[0], last_lum[0], last_diff[1], last_nb[1], last_lum[1]);
+    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE seamless wait=%llums forced=%d restored=%d target=%d total=%llums",
+            reason ? reason : "?", (unsigned long long)waited, forced, restored, target,
+            (unsigned long long)(mono_ms() - t0));
+}
+
+static void leave_home_to_voice_wake(const char *reason)
+{
+    uint64_t t0 = mono_ms();
+    static uint16_t ref_sig[XWAKE_SIG_N];
+    int front = 0;
+    uint8_t *snap = voice_trans_snapshot(&front, ref_sig);
+
+    grab_inputs(0);
+    int dummy = 0;
+    drain_inputs(&dummy);
+    g_tap_pending = 0;
+    g_abs_tap_ready = 0;
+    g_abs_tap_armed = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    g_key_input = 0;
+    g_last_key_code = 0;
+    g_home_swipe_dir = 0;
+    fb_backup_free();
+    if (fb_read_pan_page() != front)
+        fb_write_pan_page(front);
+    g_clock_front = -1;
+    if (g_launcher_pid > 0) {
+        kill(g_launcher_pid, SIGCONT);
+        g_launcher_pid = 0;
+    }
+    int forced = 0, restored = 0, target = -1;
+    uint64_t waited = voice_trans_freeze_wait(front, snap, ref_sig, &forced, &restored, &target);
+    if (snap) munmap(snap, PAGE_BYTES);
+
+    set_key_backlight(1);
+    g_state = ST_NORMAL;
+    g_voice_end_ms = 0;
+    g_screen_off_since_ms = 0;
+    g_last_activity_ms = mono_ms();
+    log_msg("leave HOME (%s) -> launcher (voice seamless wait=%llums forced=%d restored=%d target=%d total=%llums)",
+            reason ? reason : "?", (unsigned long long)waited, forced, restored, target,
+            (unsigned long long)(mono_ms() - t0));
 }
 
 static void touch_wakeup_trigger(void)
 {
     int fd = open("/tmp/xiaozhi_wakeup_trigger", O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd >= 0) close(fd);
+}
+
+/* 退出自定义 HOME 并恢复 launcher 运行。
+ * 不发送 msg_server 屏保指令、不覆盖帧缓冲：launcher 恢复后先处理唤醒队列并进入
+ * 原生 AI 场景（wiki 蓝色字幕框），避免重复 0x2c30 把刚进入的 AI 场景重置成待机眼睛。 */
+static void leave_home_to_launcher_ex(const char *reason, int keep_backlight_off)
+{
+    if (keep_backlight_off)
+        set_backlight_off();
+    grab_inputs(0);
+    int dummy = 0;
+    drain_inputs(&dummy);
+    g_tap_pending = 0;
+    g_abs_tap_ready = 0;
+    g_abs_tap_armed = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    g_abs_have_xy = 0;
+    g_abs_have_x = 0;
+    g_abs_have_y = 0;
+    g_key_input = 0;
+    g_last_key_code = 0;
+    g_home_swipe_dir = 0;
+    fb_backup_free();
+    fb_write_pan_page(g_launcher_fb_page);
+    g_clock_front = -1;
+    if (g_launcher_pid > 0) {
+        kill(g_launcher_pid, SIGCONT);
+        g_launcher_pid = 0;
+    }
+    if (!keep_backlight_off) set_backlight_on();
+    g_state = ST_NORMAL;
+    g_voice_end_ms = 0;
+    g_screen_off_since_ms = 0;
+    g_last_activity_ms = mono_ms();
+    log_msg("leave HOME (%s) -> launcher", reason ? reason : "?");
+}
+
+static void leave_home_to_launcher(const char *reason)
+{
+    leave_home_to_launcher_ex(reason, 0);
 }
 
 static void wake_from_screen_off(const char *reason)
@@ -4519,18 +4926,10 @@ static void wake_from_screen_off(const char *reason)
         }
         set_backlight_on();
     } else {
-        /* 语音唤醒兜底：display_ctrl 通常已亮屏；若硬件仍黑则在此补一次完整亮屏并退出屏保，
-         * 避免屏幕已黑时只开按键灯导致唤醒后看不到对话界面。 */
-        if (read_file_int(BL_POWER, 0) != 0) {
-            if (msg_server_send_cmd(0x2c30) == 0) {
-                msleep(100);
-                msg_server_send_cmd(0x2c2e);
-                msleep(20);
-            }
-            set_backlight_on();
-        } else {
+        /* ????? sair display_ctrl ??????????????
+         * xclock ??????????????????????????? */
+        if (read_file_int(BL_POWER, 0) == 0)
             set_key_backlight(1);
-        }
     }
     g_screen_off_since_ms = 0;
     g_voice_end_ms = 0;
@@ -4590,7 +4989,8 @@ static void cleanup_on_exit(void)
 /* ---------------- 配置文件监听 & 内置 Web 风格中心 ---------------- */
 static void config_watch_tick(uint64_t now)
 {
-    if (now - g_cfg_check_ms < 1000) return;
+    uint64_t interval = (g_state == ST_SCREEN_OFF) ? (g_sleep_active ? 10000 : 2000) : 1000;
+    if (now - g_cfg_check_ms < interval) return;
     g_cfg_check_ms = now;
     struct stat st;
     if (stat(g_cfg_path, &st) != 0) return;
@@ -4624,7 +5024,8 @@ static int config_update_fields(int has_enabled, int enabled,
                                 int power_bright, int power_clock,
                                 int has_chat, const char *chat_url,
                                 int has_sleep, int sleep_mode,
-                                int has_lpsec, int low_power_sec)
+                                int has_lpsec, int low_power_sec,
+                                int has_always, int clock_always)
 {
     char buf[4096];
     int n = 0;
@@ -4643,6 +5044,7 @@ static int config_update_fields(int has_enabled, int enabled,
     int r_power = !has_power, r_ppct = !has_power, r_pbright = !has_power, r_pclock = !has_power;
     int r_chat = !has_chat;
     int r_sleep = !has_sleep, r_lpsec = !has_lpsec;
+    int r_always = !has_always;
     char *save = NULL;
     char *line = strtok_r(buf, "\n", &save);
     while (line) {
@@ -4656,6 +5058,9 @@ static int config_update_fields(int has_enabled, int enabled,
         } else if (!r_clock && cfg_line_key(line, "CLOCK_SEC")) {
             o += snprintf(out + o, sizeof(out) - (size_t)o, "CLOCK_SEC=%d\n", clock_sec);
             r_clock = wrote = 1;
+        } else if (!r_always && cfg_line_key(line, "CLOCK_ALWAYS")) {
+            o += snprintf(out + o, sizeof(out) - (size_t)o, "CLOCK_ALWAYS=%d\n", clock_always ? 1 : 0);
+            r_always = wrote = 1;
         } else if (!r_voice && cfg_line_key(line, "VOICE_END_SEC")) {
             o += snprintf(out + o, sizeof(out) - (size_t)o, "VOICE_END_SEC=%d\n", voice_end_sec);
             r_voice = wrote = 1;
@@ -4697,6 +5102,7 @@ static int config_update_fields(int has_enabled, int enabled,
     if (!r_enabled && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "ENABLE=%d\n", enabled ? 1 : 0);
     if (!r_idle && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "IDLE_SEC=%d\n", idle_sec);
     if (!r_clock && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "CLOCK_SEC=%d\n", clock_sec);
+    if (!r_always && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "CLOCK_ALWAYS=%d\n", clock_always ? 1 : 0);
     if (!r_voice && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "VOICE_END_SEC=%d\n", voice_end_sec);
     if (!r_style && style_id && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "STYLE=%s\n", style_id);
     if (!r_power && o < (int)sizeof(out) - 64) o += snprintf(out + o, sizeof(out) - (size_t)o, "POWER_SAVE=%d\n", power_save ? 1 : 0);
@@ -4728,6 +5134,9 @@ static int config_update_fields(int has_enabled, int enabled,
         g_last_render_check_ms = t;
         g_cat_phase_ms = 0;
         g_cat_last_ms = t;
+        if (!g_cfg.clock_always && g_clock_lights_dimmed) clock_restore_lights();
+        clock_schedule_lights();
+        if (g_cfg.clock_always && lights_led_master_enabled()) set_top_led(1);
         if (has_style) render_clock_into_fb();
     }
     return 0;
@@ -4952,82 +5361,234 @@ static void home_set_msg(const char *text)
     render_home_ui();
 }
 
-static void home_draw_icon(int kind, int cx, int cy)
+static uint16_t home_lerp565(uint16_t a, uint16_t b, int t)
 {
-    uint16_t c_white = RGB565(255, 255, 255);
-    if (kind == 0) { /* 找小智：声波 */
-        for (int i = 0; i < 5; i++) {
-            int bh = 10 + (i == 2 ? 16 : (i == 1 || i == 3 ? 10 : 4));
-            ui_fill_round_rect(cx - 16 + i * 8, cy - bh / 2, 4, bh, 2, c_white);
+    if (t < 0) t = 0;
+    if (t > 255) t = 255;
+    int ar = (a >> 11) & 31, ag = (a >> 5) & 63, ab = a & 31;
+    int br = (b >> 11) & 31, bg = (b >> 5) & 63, bb = b & 31;
+    int r = ar + ((br - ar) * t) / 255;
+    int g = ag + ((bg - ag) * t) / 255;
+    int bl = ab + ((bb - ab) * t) / 255;
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
+static void home_fill_circle_aa(int cx, int cy, float r, uint16_t c)
+{
+    int ir = (int)(r + 1.5f);
+    if (ir > 160) ir = 160;
+    for (int py = cy - ir; py <= cy + ir; py++) {
+        for (int px = cx - ir; px <= cx + ir; px++) {
+            float dx = (float)(px - cx), dy = (float)(py - cy);
+            float cov = 0.5f + r - sqrtf(dx * dx + dy * dy);
+            if (cov <= 0.0f) continue;
+            if (cov > 1.0f) cov = 1.0f;
+            blend_ls_px(px, py, c, (int)(cov * 255.0f));
         }
-    } else if (kind == 1) { /* 学习：打开的书 */
-        ui_fill_round_rect(cx - 17, cy - 10, 16, 22, 3, c_white);
-        ui_fill_round_rect(cx + 1, cy - 10, 16, 22, 3, c_white);
-        ui_fill_rect(cx - 2, cy - 10, 4, 22, RGB565(70, 196, 154));
-        ui_fill_rect(cx - 13, cy - 5, 9, 2, RGB565(70, 196, 154));
-        ui_fill_rect(cx + 4, cy - 5, 9, 2, RGB565(70, 196, 154));
-    } else if (kind == 2) { /* 听读：耳机 */
-        ui_fill_round_rect(cx - 16, cy - 15, 32, 8, 4, c_white);
-        ui_fill_round_rect(cx - 16, cy - 9, 8, 18, 3, c_white);
-        ui_fill_round_rect(cx + 8, cy - 9, 8, 18, 3, c_white);
-        ui_fill_round_rect(cx - 7, cy + 2, 14, 2, 1, c_white);
-    } else if (kind == 3) { /* 今日播报：麦克风 */
-        ui_fill_round_rect(cx - 6, cy - 15, 12, 20, 6, c_white);
-        ui_fill_round_rect(cx - 11, cy + 2, 22, 3, 1, c_white);
-        ui_fill_rect(cx - 1, cy + 5, 2, 9, c_white);
-        ui_fill_round_rect(cx - 9, cy + 12, 18, 2, 1, c_white);
-    } else if (kind == 4) { /* 画板：调色盘 */
-        ui_fill_circle(cx, cy, 16, c_white);
-        ui_fill_circle(cx + 6, cy + 5, 5, RGB565(76, 158, 244));
-        ui_fill_circle(cx - 8, cy - 5, 3, RGB565(244, 120, 108));
-        ui_fill_circle(cx, cy - 9, 3, RGB565(250, 204, 72));
-        ui_fill_circle(cx + 8, cy - 5, 3, RGB565(72, 196, 154));
-    } else if (kind == 5) { /* 便签 */
-        ui_fill_round_rect(cx - 14, cy - 16, 28, 32, 4, c_white);
-        ui_fill_rect(cx - 9, cy - 9, 18, 2, RGB565(250, 178, 58));
-        ui_fill_rect(cx - 9, cy - 3, 18, 2, RGB565(250, 178, 58));
-        ui_fill_rect(cx - 9, cy + 3, 11, 2, RGB565(250, 178, 58));
-    } else if (kind == 6) { /* 伙伴：小猫脸 */
-        ui_fill_circle(cx - 10, cy - 10, 7, c_white);
-        ui_fill_circle(cx + 10, cy - 10, 7, c_white);
-        ui_fill_circle(cx, cy + 1, 15, c_white);
-        ui_fill_circle(cx - 5, cy - 2, 2, RGB565(78, 96, 120));
-        ui_fill_circle(cx + 5, cy - 2, 2, RGB565(78, 96, 120));
-        ui_fill_circle(cx, cy + 4, 2, RGB565(244, 130, 114));
-    } else if (kind == 7 || kind == 8) { /* 时钟 / 闹钟 */
-        ui_fill_circle(cx, cy, 17, c_white);
-        ui_fill_circle(cx, cy, 13, kind == 7 ? RGB565(52, 164, 236) : RGB565(66, 190, 138));
-        ui_fill_rect(cx - 1, cy - 8, 3, 10, c_white);
-        ui_fill_rect(cx, cy - 1, 9, 3, c_white);
-        if (kind == 8) {
-            ui_fill_circle(cx - 10, cy - 15, 4, c_white);
-            ui_fill_circle(cx + 10, cy - 15, 4, c_white);
-        }
-    } else { /* 设置：齿轮 */
-        ui_fill_circle(cx, cy, 14, c_white);
-        for (int i = 0; i < 8; i++) {
-            int a = i * 45;
-            int dx = (int)(cosf(a * 3.14159f / 180.0f) * 15.0f);
-            int dy = (int)(sinf(a * 3.14159f / 180.0f) * 15.0f);
-            ui_fill_circle(cx + dx, cy + dy, 4, c_white);
-        }
-        ui_fill_circle(cx, cy, 7, RGB565(76, 132, 236));
     }
 }
 
-static void home_draw_card(int x, int y, int w, int h, const char *label, int icon, uint16_t icon_bg)
+static void home_fill_round_aa(int x, int y, int w, int h, int r, uint16_t c)
 {
-    uint16_t c_shadow = RGB565(150, 205, 238);
-    uint16_t c_card = RGB565(255, 255, 255);
-    uint16_t c_line = RGB565(190, 226, 248);
-    uint16_t c_ink = RGB565(28, 60, 96);
-    ui_fill_round_rect(x + 2, y + 4, w, h, 22, c_shadow);
-    ui_round_panel(x, y, w, h, 22, c_card, c_line);
-    int cx = x + w / 2, cy = y + 46;
-    ui_fill_circle(cx + 1, cy + 2, 30, RGB565(226, 240, 250));
-    ui_fill_circle(cx, cy, 29, icon_bg);
-    home_draw_icon(icon, cx, cy);
-    ui_draw_text_centered(cx, y + 84, label, 20, c_ink);
+    if (w <= 0 || h <= 0) return;
+    if (r < 0) r = 0;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    float hw = (float)w * 0.5f, hh = (float)h * 0.5f;
+    float cx = (float)x + hw, cy = (float)y + hh;
+    for (int py = y - 1; py <= y + h; py++) {
+        float fy = (float)py + 0.5f - cy;
+        float qy = (fy >= 0 ? fy : -fy) - (hh - (float)r);
+        float oy = qy > 0 ? qy : 0;
+        for (int px = x - 1; px <= x + w; px++) {
+            float fx = (float)px + 0.5f - cx;
+            float qx = (fx >= 0 ? fx : -fx) - (hw - (float)r);
+            float ox = qx > 0 ? qx : 0;
+            float mx = qx > qy ? qx : qy;
+            if (mx > 0) mx = 0;
+            float dist = sqrtf(ox * ox + oy * oy) + mx - (float)r;
+            float cov = 0.5f - dist;
+            if (cov <= 0.0f) continue;
+            if (cov > 1.0f) cov = 1.0f;
+            blend_ls_px(px, py, c, (int)(cov * 255.0f));
+        }
+    }
+}
+
+static void home_fill_grad_round_aa(int x, int y, int w, int h, int r, uint16_t c1, uint16_t c2)
+{
+    if (w <= 0 || h <= 0) return;
+    if (r < 0) r = 0;
+    if (r > w / 2) r = w / 2;
+    if (r > h / 2) r = h / 2;
+    float hw = (float)w * 0.5f, hh = (float)h * 0.5f;
+    float cx = (float)x + hw, cy = (float)y + hh;
+    for (int py = y - 1; py <= y + h; py++) {
+        float fy = (float)py + 0.5f - cy;
+        float qy = (fy >= 0 ? fy : -fy) - (hh - (float)r);
+        float oy = qy > 0 ? qy : 0;
+        int tt = (py - y) * 255 / (h > 1 ? h - 1 : 1);
+        if (tt < 0) tt = 0;
+        if (tt > 255) tt = 255;
+        uint16_t col = home_lerp565(c1, c2, tt);
+        for (int px = x - 1; px <= x + w; px++) {
+            float fx = (float)px + 0.5f - cx;
+            float qx = (fx >= 0 ? fx : -fx) - (hw - (float)r);
+            float ox = qx > 0 ? qx : 0;
+            float mx = qx > qy ? qx : qy;
+            if (mx > 0) mx = 0;
+            float dist = sqrtf(ox * ox + oy * oy) + mx - (float)r;
+            float cov = 0.5f - dist;
+            if (cov <= 0.0f) continue;
+            if (cov > 1.0f) cov = 1.0f;
+            blend_ls_px(px, py, col, (int)(cov * 255.0f));
+        }
+    }
+}
+
+static void home_draw_arc(int cx, int cy, int r, int a0, int a1, float thick, uint16_t c)
+{
+    for (int a = a0; a <= a1; a += 2) {
+        int x = cx + (int)(cosf(a * 3.14159265f / 180.0f) * (float)r);
+        int y = cy + (int)(sinf(a * 3.14159265f / 180.0f) * (float)r);
+        home_fill_circle_aa(x, y, thick, c);
+    }
+}
+
+static void home_draw_wifi(int cx, int cy, int on, uint16_t color)
+{
+    int by = cy + 9;
+    home_fill_circle_aa(cx, by, 2.3f, color);
+    home_draw_arc(cx, by, 5, 225, 315, 2.0f, color);
+    home_draw_arc(cx, by, 9, 225, 315, 2.0f, color);
+    home_draw_arc(cx, by, 13, 225, 315, 2.0f, color);
+    if (!on) {
+        for (int i = -9; i <= 9; i += 2)
+            home_fill_circle_aa(cx + i, by - 7 + i * 7 / 9, 1.5f, RGB565(235, 120, 120));
+    }
+}
+
+/* 彩色圆角方块内的白色图标。bg 为方块中间色，用于绘制镂空细节。 */
+static void home_draw_icon(int kind, int cx, int cy, uint16_t bg)
+{
+    uint16_t w = RGB565(255, 255, 255);
+    if (kind == 0) { /* 找小智：声波 */
+        static const int bh[5] = { 12, 24, 36, 24, 12 };
+        for (int i = 0; i < 5; i++)
+            home_fill_round_aa(cx - 20 + i * 9, cy - bh[i] / 2, 5, bh[i], 2, w);
+    } else if (kind == 1) { /* 百科/学习：打开的书 */
+        home_fill_round_aa(cx - 21, cy - 14, 19, 28, 4, w);
+        home_fill_round_aa(cx + 2, cy - 14, 19, 28, 4, w);
+        ui_fill_rect(cx - 3, cy - 14, 6, 28, bg);
+        ui_fill_rect(cx - 17, cy - 7, 11, 2, bg);
+        ui_fill_rect(cx + 6, cy - 7, 11, 2, bg);
+        ui_fill_rect(cx - 17, cy + 2, 8, 2, bg);
+        ui_fill_rect(cx + 6, cy + 2, 8, 2, bg);
+    } else if (kind == 2) { /* 听读：耳机 */
+        home_draw_arc(cx, cy + 3, 20, 190, 350, 3, w);
+        home_fill_round_aa(cx - 25, cy, 11, 22, 5, w);
+        home_fill_round_aa(cx + 14, cy, 11, 22, 5, w);
+    } else if (kind == 3) { /* 今日播报：麦克风 */
+        home_fill_round_aa(cx - 7, cy - 22, 14, 24, 7, w);
+        home_fill_round_aa(cx - 13, cy + 1, 26, 4, 2, w);
+        ui_fill_rect(cx - 2, cy + 5, 4, 9, w);
+        home_fill_round_aa(cx - 10, cy + 14, 20, 4, 2, w);
+    } else if (kind == 4) { /* 画板：调色盘 */
+        home_fill_circle_aa(cx, cy, 21, w);
+        home_fill_circle_aa(cx + 8, cy + 7, 7, bg);
+        home_fill_circle_aa(cx - 10, cy - 7, 4, RGB565(244, 120, 108));
+        home_fill_circle_aa(cx - 1, cy - 12, 4, RGB565(250, 204, 72));
+        home_fill_circle_aa(cx + 10, cy - 7, 4, RGB565(72, 196, 154));
+        home_fill_circle_aa(cx - 12, cy + 4, 4, RGB565(76, 158, 244));
+    } else if (kind == 5) { /* 便签 */
+        home_fill_round_aa(cx - 18, cy - 21, 36, 42, 6, w);
+        ui_fill_rect(cx - 11, cy - 11, 22, 3, bg);
+        ui_fill_rect(cx - 11, cy - 2, 22, 3, bg);
+        ui_fill_rect(cx - 11, cy + 7, 14, 3, bg);
+    } else if (kind == 6) { /* 伙伴：小猫脸 */
+        home_fill_circle_aa(cx - 12, cy - 13, 9, w);
+        home_fill_circle_aa(cx + 12, cy - 13, 9, w);
+        home_fill_circle_aa(cx, cy + 3, 19, w);
+        home_fill_circle_aa(cx - 7, cy - 1, 3, bg);
+        home_fill_circle_aa(cx + 7, cy - 1, 3, bg);
+        home_fill_circle_aa(cx, cy + 6, 3, RGB565(244, 130, 114));
+    } else if (kind == 7) { /* 时钟 */
+        home_fill_circle_aa(cx, cy, 22, w);
+        home_fill_circle_aa(cx, cy, 17, bg);
+        home_fill_round_aa(cx - 2, cy - 11, 4, 13, 2, w);
+        home_fill_round_aa(cx, cy - 2, 11, 4, 2, w);
+        home_fill_circle_aa(cx, cy, 3, w);
+    } else if (kind == 8) { /* 系统设置：齿轮 */
+        for (int i = 0; i < 8; i++) {
+            int a = i * 45;
+            int dx = (int)(cosf(a * 3.14159265f / 180.0f) * 18.0f);
+            int dy = (int)(sinf(a * 3.14159265f / 180.0f) * 18.0f);
+            home_fill_circle_aa(cx + dx, cy + dy, 5, w);
+        }
+        home_fill_circle_aa(cx, cy, 17, w);
+        home_fill_circle_aa(cx, cy, 8, bg);
+        home_fill_circle_aa(cx, cy, 3, w);
+    } else if (kind == 9) { /* 文件：文件夹 */
+        home_fill_round_aa(cx - 21, cy - 16, 22, 12, 4, w);
+        home_fill_round_aa(cx - 21, cy - 9, 42, 28, 5, w);
+        ui_fill_rect(cx - 13, cy - 1, 26, 2, bg);
+        ui_fill_rect(cx - 13, cy + 6, 18, 2, bg);
+    } else if (kind == 10) { /* 微聊：对话气泡 */
+        home_fill_round_aa(cx - 22, cy - 18, 44, 30, 12, w);
+        home_fill_circle_aa(cx - 13, cy + 12, 5, w);
+        home_fill_circle_aa(cx - 11, cy - 3, 3, bg);
+        home_fill_circle_aa(cx, cy - 3, 3, bg);
+        home_fill_circle_aa(cx + 11, cy - 3, 3, bg);
+    } else if (kind == 11) { /* 通话：电话听筒 */
+        home_draw_arc(cx, cy + 5, 19, 205, 335, 4, w);
+        home_fill_circle_aa(cx - 16, cy - 4, 8, w);
+        home_fill_circle_aa(cx + 16, cy - 4, 8, w);
+    } else if (kind == 12) { /* 娱乐：游戏手柄 */
+        home_fill_round_aa(cx - 22, cy - 12, 44, 25, 12, w);
+        home_fill_circle_aa(cx - 21, cy + 3, 10, w);
+        home_fill_circle_aa(cx + 21, cy + 3, 10, w);
+        ui_fill_rect(cx - 26, cy - 1, 12, 4, bg);
+        ui_fill_rect(cx - 22, cy - 5, 4, 12, bg);
+        home_fill_circle_aa(cx + 16, cy, 3, bg);
+        home_fill_circle_aa(cx + 23, cy + 5, 3, bg);
+    } else if (kind == 13) { /* 时钟设置：滑杆 */
+        static const int ky[3] = { -14, -1, 12 };
+        static const int kx[3] = { -8, 8, -2 };
+        for (int i = 0; i < 3; i++) {
+            home_fill_round_aa(cx - 21, cy + ky[i] - 2, 42, 4, 2, w);
+            home_fill_circle_aa(cx + kx[i], cy + ky[i], 6, w);
+            home_fill_circle_aa(cx + kx[i], cy + ky[i], 2, bg);
+        }
+    } else if (kind == 14) { /* 闹钟 */
+        home_fill_circle_aa(cx - 14, cy - 17, 7, w);
+        home_fill_circle_aa(cx + 14, cy - 17, 7, w);
+        home_fill_circle_aa(cx, cy + 3, 19, w);
+        home_fill_circle_aa(cx, cy + 3, 14, bg);
+        home_fill_round_aa(cx - 2, cy - 8, 4, 12, 2, w);
+        home_fill_round_aa(cx, cy + 1, 9, 4, 2, w);
+        home_fill_round_aa(cx - 12, cy + 19, 7, 4, 2, w);
+        home_fill_round_aa(cx + 5, cy + 19, 7, 4, 2, w);
+    } else { /* 学习：学士帽 */
+        for (int yy = -13; yy <= 13; yy++) {
+            int half = (24 * (13 - abs(yy))) / 13;
+            if (half > 0) ui_fill_rect(cx - half, cy - 10 + yy, half * 2, 1, w);
+        }
+        home_fill_round_aa(cx - 14, cy + 1, 28, 11, 4, w);
+        for (int i = 0; i < 12; i++)
+            home_fill_circle_aa(cx + 20, cy - 8 + i, 2, w);
+        home_fill_circle_aa(cx + 20, cy + 5, 4, w);
+    }
+}
+
+static void home_draw_tile(int cx, int cy, const char *label, int icon, uint16_t c1, uint16_t c2)
+{
+    int size = 104;
+    int x = cx - size / 2, y = cy - size / 2;
+    home_fill_round_aa(x + 2, y + 5, size, size, 28, RGB565(196, 204, 228));
+    home_fill_grad_round_aa(x, y, size, size, 28, c1, c2);
+    uint16_t mid = home_lerp565(c1, c2, 128);
+    home_draw_icon(icon, cx, cy, mid);
+    ui_draw_text_centered(cx, y + size + 10, label, 20, RGB565(44, 56, 92));
 }
 
 static int wx_json_str(const char *json, const char *key, char *out, int cap)
@@ -5165,6 +5726,10 @@ static void *weather_thread(void *arg)
 {
     (void)arg;
     while (!g_stop) {
+        if (g_sleep_active || g_state == ST_SCREEN_OFF) {
+            sleep(30);
+            continue;
+        }
         char city[48], cond[32], temp[24], hum[16];
         int code = -1;
         int ok = (weather_fetch_once(city, sizeof(city), cond, sizeof(cond), temp, sizeof(temp), hum, sizeof(hum), &code) == 0);
@@ -5183,10 +5748,7 @@ static void *weather_thread(void *arg)
             log_msg("weather fetch failed, retry in 120s");
         }
         int wait_s = ok ? 1800 : 120;
-        for (int i = 0; i < wait_s && !g_stop; i++) {
-            if (g_weather_wake) { g_weather_wake = 0; break; }
-            sleep(1);
-        }
+        sleep((unsigned int)wait_s);
     }
     return NULL;
 }
@@ -5207,25 +5769,25 @@ static void home_weather_start(void)
 
 static void home_draw_weather_icon(int cx, int cy, int code)
 {
-    uint16_t sun = RGB565(255, 210, 86);
-    uint16_t sun2 = RGB565(255, 235, 160);
+    uint16_t sun = RGB565(255, 205, 80);
+    uint16_t sun2 = RGB565(255, 235, 165);
     uint16_t cloud = RGB565(255, 255, 255);
     if (code == 0 || code == 1) {
-        ui_fill_circle(cx, cy, 12, sun);
-        ui_fill_circle(cx, cy, 8, sun2);
+        home_fill_circle_aa(cx, cy, 7.5f, sun);
+        home_fill_circle_aa(cx, cy, 5.0f, sun2);
         for (int i = 0; i < 8; i++) {
-            int dx = (int)(cosf(i * 0.785398f) * 15.0f);
-            int dy = (int)(sinf(i * 0.785398f) * 15.0f);
-            ui_fill_circle(cx + dx, cy + dy, 2, sun);
+            int dx = (int)(cosf(i * 0.785398f) * 10.5f);
+            int dy = (int)(sinf(i * 0.785398f) * 10.5f);
+            home_fill_circle_aa(cx + dx, cy + dy, 1.4f, sun);
         }
     } else {
-        ui_fill_circle(cx - 8, cy + 4, 9, cloud);
-        ui_fill_circle(cx, cy - 2, 12, cloud);
-        ui_fill_circle(cx + 10, cy + 4, 9, cloud);
-        ui_fill_round_rect(cx - 14, cy + 4, 30, 10, 5, cloud);
+        home_fill_circle_aa(cx - 6, cy + 3, 6.0f, cloud);
+        home_fill_circle_aa(cx, cy - 1, 8.0f, cloud);
+        home_fill_circle_aa(cx + 7, cy + 3, 6.0f, cloud);
+        home_fill_round_aa(cx - 9, cy + 2, 20, 8, 4, cloud);
         if (code >= 51) {
-            uint16_t drop = RGB565(84, 176, 246);
-            for (int i = 0; i < 3; i++) ui_fill_circle(cx - 8 + i * 8, cy + 18, 2, drop);
+            for (int i = 0; i < 3; i++)
+                home_fill_circle_aa(cx - 5 + i * 5, cy + 12, 1.4f, RGB565(84, 176, 246));
         }
     }
 }
@@ -5244,29 +5806,29 @@ static void home_draw_mascot(int x, int y)
 static void render_home_page(void)
 {
     if (!g_page) return;
+    /* 柔和淡紫蓝渐变背景 */
     for (int y = 0; y < LS_H; y++) {
-        int r = 102 + (218 - 102) * y / (LS_H - 1);
-        int g = 206 + (242 - 206) * y / (LS_H - 1);
-        ui_fill_rect(0, y, LS_W, 1, RGB565(r, g, 255));
+        int r = 228 + (244 - 228) * y / (LS_H - 1);
+        int g = 232 + (238 - 232) * y / (LS_H - 1);
+        int b = 250;
+        ui_fill_rect(0, y, LS_W, 1, RGB565(r, g, b));
     }
-    ui_fill_circle(720, 458, 145, RGB565(176, 232, 202));
-    ui_fill_circle(30, 472, 150, RGB565(188, 238, 216));
-    ui_fill_circle(430, 482, 130, RGB565(202, 242, 226));
+    ui_fill_circle(74, 438, 150, RGB565(222, 236, 252));
+    ui_fill_circle(730, 436, 150, RGB565(232, 238, 252));
+    ui_fill_circle(570, 46, 70, RGB565(238, 232, 250));
+
+    uint16_t c_ink = RGB565(34, 50, 84);
+    uint16_t c_dim = RGB565(92, 104, 136);
 
     time_t tt = time(NULL);
     time_t local = (time_t)((long long)tt + (long long)g_cfg.utc_offset * 3600);
     struct tm tmv;
     gmtime_r(&local, &tmv);
-    static const char *wdays[7] = { "日", "一", "二", "三", "四", "五", "六" };
-    char timebuf[16], datebuf[64];
-    snprintf(timebuf, sizeof(timebuf), "%02d:%02d", tmv.tm_hour, tmv.tm_min);
-    snprintf(datebuf, sizeof(datebuf), "%d月%d日 星期%s", tmv.tm_mon + 1, tmv.tm_mday, wdays[tmv.tm_wday < 0 || tmv.tm_wday > 6 ? 0 : tmv.tm_wday]);
-    uint16_t c_ink = RGB565(18, 46, 78);
-    uint16_t c_dim = RGB565(48, 84, 118);
-    ui_draw_text(26, 10, timebuf, 48, c_ink);
-    ui_draw_text(28, 65, datebuf, 15, c_dim);
+    char timebuf[16];
+    snprintf(timebuf, sizeof(timebuf), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
+    ui_draw_text_centered(400, 19, timebuf, 34, c_ink);
 
-    /* 中上部天气状态 */
+    /* 天气：与电池/WiFi 同一行，统一字体大小 */
     char city[48] = "", cond[32] = "", temp[24] = "", hum[16] = "";
     int wvalid = 0, wcode = -1;
     pthread_mutex_lock(&g_weather_mutex);
@@ -5279,70 +5841,85 @@ static void render_home_page(void)
         snprintf(hum, sizeof(hum), "%s", g_weather_hum);
     }
     pthread_mutex_unlock(&g_weather_mutex);
-    home_draw_weather_icon(226, 40, wcode);
+    home_draw_weather_icon(64, 36, wcode);
     if (wvalid) {
         char wline[128];
-        if (hum[0]) snprintf(wline, sizeof(wline), "%s  %s %s  湿度 %s", city, cond, temp, hum);
+        if (hum[0]) snprintf(wline, sizeof(wline), "%s  %s %s  湿度%s", city, cond, temp, hum);
         else snprintf(wline, sizeof(wline), "%s  %s %s", city, cond, temp);
-        ui_draw_text(254, 20, city, 17, c_ink);
-        char line2[80];
-        if (hum[0]) snprintf(line2, sizeof(line2), "%s %s · 湿度 %s", cond, temp, hum);
-        else snprintf(line2, sizeof(line2), "%s %s", cond, temp);
-        ui_draw_text(254, 44, line2, 13, c_dim);
+        ui_draw_text(86, 26, wline, 16, c_ink);
     } else {
-        ui_draw_text(254, 20, "正在获取天气…", 16, c_ink);
-        ui_draw_text(254, 44, "自动定位地区", 13, c_dim);
+        ui_draw_text(86, 26, "正在获取天气…", 16, c_dim);
     }
 
-    /* 右上状态：WiFi 图标 + 电池图标/电量 */
+    /* 右上状态栏：WiFi + 电池 + 电量，统一高度与字号 */
     int wifi = read_wifi_connected();
     int charging = 0;
     int pct = read_battery_pct(&charging);
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
-    uint16_t c_icon = RGB565(40, 78, 112);
-    /* WiFi 弧形信号 */
-    uint16_t wc = wifi ? RGB565(30, 120, 190) : RGB565(120, 135, 150);
-    for (int i = 0; i < 3; i++) {
-        int rr = 8 + i * 6;
-        ui_fill_circle(608, 46, rr, wc);
-        ui_fill_circle(608, 46, rr - 2, RGB565(102, 206, 255));
-    }
-    ui_fill_circle(608, 46, 3, wc);
-    if (!wifi) { ui_fill_rect(598, 36, 22, 20, RGB565(150, 178, 200)); }
-    /* 电池图标 */
-    int bx = 640, by = 29, bw = 46, bh = 22;
-    ui_round_panel(bx, by, bw, bh, 6, RGB565(255, 255, 255), c_icon);
-    ui_fill_round_rect(bx + bw, by + 6, 4, 10, 2, c_icon);
+    uint16_t c_icon = RGB565(44, 66, 104);
+    home_draw_wifi(608, 35, wifi, wifi ? RGB565(32, 130, 224) : RGB565(142, 152, 174));
+    int bx = 640, by = 26, bw = 44, bh = 20;
+    home_fill_round_aa(bx, by, bw, bh, 6, c_icon);
+    home_fill_round_aa(bx + 2, by + 2, bw - 4, bh - 4, 4, RGB565(255, 255, 255));
+    home_fill_round_aa(bx + bw, by + 5, 4, 10, 2, c_icon);
     int fillw = (bw - 8) * pct / 100;
     if (fillw < 2) fillw = 2;
-    ui_fill_round_rect(bx + 4, by + 4, fillw, bh - 8, 3, pct <= 20 ? RGB565(246, 110, 100) : RGB565(64, 196, 142));
+    home_fill_round_aa(bx + 4, by + 4, fillw, bh - 8, 3,
+                       pct <= 20 ? RGB565(246, 110, 100) : RGB565(64, 196, 142));
     char btxt[32];
-    snprintf(btxt, sizeof(btxt), "%d%%%s", pct, charging ? "+" : "");
-    ui_draw_text(696, 29, btxt, 18, c_ink);
+    snprintf(btxt, sizeof(btxt), "%d%%", pct);
+    ui_draw_text(692, 26, btxt, 16, c_ink);
 
-    /* 5×2 圆角卡片 */
-    static const char *labels[10] = {
-        "找小智", "学习", "听读", "今日播报", "画板",
-        "便签", "伙伴", "时钟", "闹钟", "设置"
+    static const int cols[4] = { 127, 309, 491, 673 };
+    static const int rows[2] = { 162, 328 };
+    static const char *labels0[8] = {
+        "找小智", "百科", "听读", "今日播报", "画板", "便签", "伙伴", "时钟"
     };
-    static const uint16_t icon_bg[10] = {
-        RGB565(46, 156, 246), RGB565(74, 196, 154), RGB565(246, 130, 108), RGB565(70, 166, 236), RGB565(86, 144, 244),
-        RGB565(255, 190, 68), RGB565(250, 150, 76), RGB565(74, 172, 236), RGB565(72, 192, 140), RGB565(98, 126, 236)
+    static const char *labels1[8] = {
+        "系统设置", "文件", "微聊", "通话", "娱乐", "时钟设置", "闹钟", "学习"
     };
-    for (int i = 0; i < 10; i++) {
-        int col = i % 5, row = i / 5;
-        int x = 20 + col * 154;
-        int y = 112 + row * 136;
-        home_draw_card(x, y, 143, 124, labels[i], i, icon_bg[i]);
+    static const uint16_t top0[8] = {
+        RGB565(64, 184, 255), RGB565(72, 206, 156), RGB565(255, 128, 110), RGB565(88, 194, 255),
+        RGB565(118, 146, 255), RGB565(255, 206, 86), RGB565(255, 166, 96), RGB565(72, 196, 248)
+    };
+    static const uint16_t bot0[8] = {
+        RGB565(30, 142, 242), RGB565(30, 174, 126), RGB565(240, 88, 88), RGB565(40, 156, 240),
+        RGB565(86, 104, 238), RGB565(246, 168, 46), RGB565(248, 124, 62), RGB565(28, 156, 226)
+    };
+    static const uint16_t top1[8] = {
+        RGB565(132, 128, 255), RGB565(255, 206, 92), RGB565(72, 212, 152), RGB565(92, 176, 255),
+        RGB565(236, 108, 214), RGB565(64, 206, 198), RGB565(84, 208, 142), RGB565(104, 148, 255)
+    };
+    static const uint16_t bot1[8] = {
+        RGB565(96, 86, 232), RGB565(248, 166, 40), RGB565(28, 178, 114), RGB565(48, 140, 240),
+        RGB565(180, 84, 226), RGB565(26, 172, 178), RGB565(36, 176, 110), RGB565(64, 108, 236)
+    };
+
+    for (int i = 0; i < 8; i++) {
+        int cx = cols[i % 4], cy = rows[i / 4];
+        if (g_home_page == 0)
+            home_draw_tile(cx, cy, labels0[i], i, top0[i], bot0[i]);
+        else
+            home_draw_tile(cx, cy, labels1[i], 8 + i, top1[i], bot1[i]);
+    }
+
+    /* 页码指示点 */
+    for (int i = 0; i < 2; i++) {
+        int dx = 400 + (i == 0 ? -14 : 14);
+        if (i == g_home_page)
+            home_fill_round_aa(dx - 10, 452, 20, 8, 4, RGB565(64, 136, 244));
+        else
+            home_fill_circle_aa(dx, 456, 4.0f, RGB565(188, 196, 222));
     }
 
     if (g_home_msg[0] && mono_ms() < g_home_msg_until_ms) {
         int mw = ui_text_width(g_home_msg, 16);
         int bx2 = 400 - mw / 2 - 18;
         if (bx2 < 20) bx2 = 20;
-        ui_round_panel(bx2, 424, mw + 36, 32, 16, RGB565(255, 255, 255), RGB565(120, 196, 240));
-        ui_draw_text(bx2 + 18, 431, g_home_msg, 16, RGB565(28, 80, 124));
+        home_fill_round_aa(bx2, 416, mw + 36, 32, 16, RGB565(140, 170, 230));
+        home_fill_round_aa(bx2 + 2, 418, mw + 32, 28, 14, RGB565(255, 255, 255));
+        ui_draw_text(bx2 + 18, 423, g_home_msg, 16, RGB565(38, 64, 112));
     }
 }
 
@@ -5370,7 +5947,8 @@ static int enter_home(const char *reason)
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
         if (fb_open() != 0) return -1;
-        if (fb_backup_save() != 0) return -1;
+        /* HOME overlays launcher; launcher redraws on resume, avoid keeping 1.5MB fb backup */
+        fb_backup_free();
         int pid = find_pid_by_comm("launcher");
         if (pid <= 0) { fb_backup_free(); return -1; }
         int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
@@ -5399,6 +5977,8 @@ static int enter_home(const char *reason)
         wait_launcher_stopped(pid, 200);
         g_launcher_pid = pid;
         launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+        applist_watchdog_extend_all(60000);
+        g_all_wd_refresh_ms = mono_ms();
         g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
         if (g_saved_brightness <= 0) g_saved_brightness = 400;
         g_clock_front = fb_read_pan_page();
@@ -5420,50 +6000,172 @@ static int enter_home(const char *reason)
     g_home_render_date = -1;
     g_home_render_pct = -1;
     g_home_render_wifi = -1;
+    g_home_render_sec = -1;
+    g_home_page = 0;
+    g_home_swipe_dir = 0;
+    g_home_hold_until_ms = 0;
+    g_home_fast_return = 0;
     g_tap_pending = 0;
     g_abs_tap_ready = 0;
     g_abs_tap_armed = 0;
     render_home_ui();
+    power_state_update();
+    write_sysfs_int(BL_BRIGHTNESS, power_effective_bright(g_saved_brightness > 0 ? g_saved_brightness : read_file_int(BL_BRIGHTNESS, 400)));
     write_sysfs_int(BL_POWER, 0);
     set_key_backlight(1);
     log_msg("enter HOME (%s): launcher pid=%d", reason ? reason : "?", g_launcher_pid);
     return 0;
 }
 
+static int home_manager_launch_app(const char *app)
+{
+    unsigned char pkt[0x450];
+    memset(pkt, 0, sizeof(pkt));
+    unsigned int *msg = (unsigned int *)(pkt + 0x48);
+    msg[0] = 0x20; /* manager: launch app */
+    strncpy((char *)(msg + 1), app, 0x400 - 1);
+    *(unsigned int *)(pkt + 0x44c) = (unsigned int)getpid();
+    mqd_t q = mq_open("/manager_mq", O_WRONLY | O_NONBLOCK);
+    if (q == (mqd_t)-1) return -1;
+    int r = mq_send(q, (const char *)pkt, sizeof(pkt), 0);
+    mq_close(q);
+    return r == 0 ? 0 : -1;
+}
+
+/* launcher 进程当前是否正在运行某个应用模块（setting.so/browser.so/wechat.so...）。
+ * 官方应用退出回到桌面后，xclock 才重新进入自定义 HOME，避免盖住官方界面。 */
+static int home_launcher_app_active(void)
+{
+    int pid = find_pid_by_comm("launcher");
+    if (pid <= 0) return 0;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/maps", pid);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return 0;
+    char line[512];
+    int active = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        char *p = strstr(line, "/usr/lib/");
+        if (!p) continue;
+        if (!strstr(p, ".so")) continue;
+        char *base = strrchr(p, '/');
+        base = base ? base + 1 : p;
+        if (strncmp(base, "lib", 3) != 0) { active = 1; break; }
+    }
+    fclose(fp);
+    return active;
+}
+
+static void home_launch_official(const char *app)
+{
+    log_msg("home launch official app: %s", app);
+    g_home_official_seen = 0;
+    set_backlight_off();
+
+    /* 记录自定义 HOME 画面，退出 HOME 后等 launcher 画出自己的桌面作为参考帧 */
+    static uint16_t home_sig[XWAKE_SIG_N];
+    static uint16_t desk_ref[XWAKE_SIG_N];
+    static uint16_t cur_sig[XWAKE_SIG_N];
+    int hp = fb_read_pan_page();
+    if (hp < 0) hp = 0;
+    int have_home = (xwake_sample_page(hp, home_sig, NULL, NULL) == 0);
+
+    leave_home_to_launcher_ex(app, 1);
+
+    uint64_t t0 = mono_ms();
+    while (mono_ms() - t0 < 700) {
+        msleep(20);
+        int p = fb_read_pan_page();
+        if (p < 0) p = 0;
+        if (!have_home) break;
+        if (xwake_sample_page(p, cur_sig, NULL, NULL) == 0 &&
+            xwake_diff(cur_sig, home_sig, 10) >= XWAKE_SIG_N / 40)
+            break;
+    }
+    msleep(60);
+    int dp = fb_read_pan_page();
+    if (dp < 0) dp = 0;
+    int have_desk = (xwake_sample_page(dp, desk_ref, NULL, NULL) == 0);
+
+    if (home_manager_launch_app(app) != 0)
+        log_msg("home launch official app failed: %s", app);
+    g_home_hold_until_ms = mono_ms() + 5000;
+    g_home_fast_return = 1;
+    int active = 0;
+    for (int i = 0; i < 350; i++) {
+        if (home_launcher_app_active()) { active = 1; break; }
+        msleep(10);
+    }
+    if (active) {
+        g_home_official_seen = 1;
+        /* 等应用真正画出不同画面后再亮屏，避免 .so 已加载但仍是原版桌面时闪屏 */
+        int painted = 0;
+        if (have_desk) {
+            for (int i = 0; i < 300; i++) {
+                int p = fb_read_pan_page();
+                if (p < 0) p = 0;
+                if (xwake_sample_page(p, cur_sig, NULL, NULL) == 0 &&
+                    xwake_diff(cur_sig, desk_ref, 10) >= XWAKE_SIG_N / 25) {
+                    painted = 1;
+                    break;
+                }
+                msleep(10);
+            }
+        }
+        if (!painted)
+            log_msg("home launch official app: UI frame wait%s (%s)",
+                    have_desk ? " timeout" : " skipped", app);
+        msleep(painted ? 180 : 450);
+        g_home_hold_until_ms = mono_ms() + 150;
+    } else {
+        log_msg("home launch official app timeout waiting app module: %s", app);
+        g_home_hold_until_ms = mono_ms() + 1500;
+    }
+    set_backlight_on();
+}
+
 static void home_handle_tap(int tx, int ty)
 {
     g_home_last_activity_ms = mono_ms();
-    log_msg("home tap x=%d y=%d", tx, ty);
-    if (ty < 112 || ty >= 380) return;
-    int col = (tx - 20) / 154;
-    int row = (ty - 112) / 136;
-    if (col < 0 || col > 4 || row < 0 || row > 1) return;
-    int x = 20 + col * 154, y = 112 + row * 136;
-    if (tx < x || tx >= x + 143 || ty < y || ty >= y + 124) return;
-    int idx = row * 5 + col;
-    if (idx == 0) {
-        home_set_msg("正在唤醒小智…");
-        touch_wakeup_trigger();
-        return;
-    }
-    if (idx == 1) { home_set_msg("学习功能后续接入小智资料"); return; }
-    if (idx == 2) { home_set_msg("听读功能后续接入"); return; }
-    if (idx == 3) { home_set_msg("今日播报后续接入"); return; }
-    if (idx == 4) { home_set_msg("画板功能后续接入"); return; }
-    if (idx == 5) { home_set_msg("便签功能后续接入"); return; }
-    if (idx == 6) { home_set_msg("伙伴功能后续接入"); return; }
-    if (idx == 7) {
-        if (enter_clock("home-tile") != 0) home_set_msg("进入时钟失败");
-        return;
-    }
-    if (idx == 8) {
-        int r = enter_alarm();
-        if (r != 0) home_set_msg("进入闹钟失败");
-        return;
-    }
-    if (idx == 9) {
-        enter_settings();
-        return;
+    log_msg("home tap x=%d y=%d page=%d", tx, ty, g_home_page);
+    static const int cols[4] = { 127, 309, 491, 673 };
+    static const int rows[2] = { 162, 328 };
+    int col = -1, row = -1;
+    for (int c = 0; c < 4; c++)
+        if (tx >= cols[c] - 58 && tx <= cols[c] + 58) col = c;
+    for (int r = 0; r < 2; r++)
+        if (ty >= rows[r] - 62 && ty <= rows[r] + 88) row = r;
+    if (col < 0 || row < 0) return;
+    int idx = row * 4 + col;
+    if (g_home_page == 0) {
+        if (idx == 0) {
+            log_msg("home tap find-xiaozhi -> trigger assistant wake (keep HOME until sair active)");
+            touch_wakeup_trigger();
+            return;
+        }
+        if (idx == 1) { home_set_msg("百科功能后续接入"); return; }
+        if (idx == 2) { home_set_msg("听读功能后续接入"); return; }
+        if (idx == 3) { home_set_msg("今日播报后续接入"); return; }
+        if (idx == 4) { home_set_msg("画板功能后续接入"); return; }
+        if (idx == 5) { home_set_msg("便签功能后续接入"); return; }
+        if (idx == 6) { home_set_msg("伙伴功能后续接入"); return; }
+        if (idx == 7) {
+            if (enter_clock("home-tile") != 0) home_set_msg("进入时钟失败");
+            return;
+        }
+    } else {
+        if (idx == 0) { home_launch_official("setting"); return; }
+        if (idx == 1) { home_launch_official("browser"); return; }
+        if (idx == 2) { home_launch_official("wechat"); return; }
+        if (idx == 3) { home_launch_official("videochat"); return; }
+        if (idx == 4) { home_launch_official("amuse"); return; }
+        if (idx == 5) { enter_settings(); return; }
+        if (idx == 6) {
+            int r = enter_alarm();
+            if (r != 0) home_set_msg("进入闹钟失败");
+            return;
+        }
+        if (idx == 7) { home_launch_official("learn"); return; }
     }
 }
 
@@ -5503,20 +6205,23 @@ static void render_settings_page(void)
     ui_round_panel(636, 22, 136, 36, 12, RGB565(20, 42, 68), c_line);
     ui_draw_text_centered(704, 31, "待机时钟", 16, c_accent);
 
-    static const char *labels[6] = {
-        "\u65f6\u949f\u98ce\u683c", "\u65e0\u64cd\u4f5c\u8fdb\u5165\u65f6\u949f", "\u65f6\u949f\u663e\u793a\u65f6\u957f", "\u8bed\u97f3\u7ed3\u675f\u56de\u65f6\u949f", "\u5f85\u673a\u65f6\u949f\u5f00\u5173", "\u4f4e\u7535\u91cf\u7701\u7535"
+    static const char *labels[7] = {
+        "\u65f6\u949f\u98ce\u683c", "\u65e0\u64cd\u4f5c\u8fdb\u5165\u65f6\u949f", "\u65f6\u949f\u663e\u793a\u65f6\u957f", "\u8bed\u97f3\u7ed3\u675f\u56de\u65f6\u949f", "\u5f85\u673a\u65f6\u949f\u5f00\u5173", "\u4f4e\u7535\u91cf\u7701\u7535", "\u65f6\u949f\u6c38\u4e45\u663e\u793a"
     };
     char val[64];
 
-    for (int i = 0; i < 6; i++) {
+    for (int i = 0; i < 7; i++) {
         int y = SET_ROW_Y0 + i * SET_ROW_STEP;
-        int sel = (i == g_settings_sel);
+        int dis = (i == 2 && g_set_cfg.clock_always);
+        int sel = (i == g_settings_sel) && !dis;
         ui_round_panel(SET_ROW_X, y, SET_ROW_W, SET_ROW_H, 11,
-                       sel ? c_card_sel : c_card, sel ? c_accent : c_line);
+                       dis ? RGB565(17, 23, 34) : (sel ? c_card_sel : c_card),
+                       dis ? RGB565(38, 46, 60) : (sel ? c_accent : c_line));
         if (sel)
             ui_fill_round_rect(SET_ROW_X + 3, y + 8, 5, SET_ROW_H - 16, 2, c_accent);
 
-        ui_draw_text(54, y + 9, labels[i], 19, sel ? c_txt : c_dim);
+        ui_draw_text(54, y + 9, labels[i], 19,
+                     dis ? RGB565(88, 98, 116) : (sel ? c_txt : c_dim));
 
         if (i == 0) {
             snprintf(val, sizeof(val), "%s", g_themes[g_set_cfg.style].name);
@@ -5528,29 +6233,37 @@ static void render_settings_page(void)
             snprintf(val, sizeof(val), "%d \u79d2", g_set_cfg.voice_end_sec);
         } else if (i == 4) {
             snprintf(val, sizeof(val), "%s", g_set_cfg.enabled ? "\u5f00\u542f" : "\u5173\u95ed");
-        } else {
+        } else if (i == 5) {
             snprintf(val, sizeof(val), "%s", g_set_cfg.power_save ? "\u5f00\u542f" : "\u5173\u95ed");
+        } else {
+            snprintf(val, sizeof(val), "%s", g_set_cfg.clock_always ? "\u5f00\u542f" : "\u5173\u95ed");
         }
-        ui_draw_text_centered(404, y + 9, val, 19, sel ? c_txt : c_val);
+        ui_draw_text_centered(404, y + 9, val, 19,
+                              dis ? RGB565(88, 98, 116) : (sel ? c_txt : c_val));
 
         if (i >= 4) {
-            int on = (i == 4) ? g_set_cfg.enabled : g_set_cfg.power_save;
+            int on = (i == 4) ? g_set_cfg.enabled : ((i == 5) ? g_set_cfg.power_save : g_set_cfg.clock_always);
             ui_fill_round_rect(572, y + 8, 62, 24, 12, on ? c_on : c_off);
             int knob_x = on ? (572 + 62 - 12) : (572 + 12);
             ui_fill_circle(knob_x, y + 20, 9, c_txt);
             ui_draw_text(648, y + 10, on ? "开" : "关", 17, on ? c_mint : c_dim);
         } else {
             /* 左侧减号按钮、右侧加号按钮；点击行内其他任何位置默认加 */
-            ui_round_panel(530, y + 4, 48, 32, 9, c_btn, c_btn_line);
-            ui_draw_text_centered(554, y + 8, "-", 23, c_txt);
-            ui_round_panel(590, y + 4, 48, 32, 9, c_plus, c_plus_line);
-            ui_draw_text_centered(614, y + 8, "+", 23, c_txt);
+            uint16_t btn_bg = dis ? RGB565(24, 31, 44) : c_btn;
+            uint16_t btn_line = dis ? RGB565(42, 50, 64) : c_btn_line;
+            uint16_t plus_bg = dis ? RGB565(24, 31, 44) : c_plus;
+            uint16_t plus_line = dis ? RGB565(42, 50, 64) : c_plus_line;
+            uint16_t btn_txt = dis ? RGB565(76, 86, 102) : c_txt;
+            ui_round_panel(530, y + 4, 48, 32, 9, btn_bg, btn_line);
+            ui_draw_text_centered(554, y + 8, "-", 23, btn_txt);
+            ui_round_panel(590, y + 4, 48, 32, 9, plus_bg, plus_line);
+            ui_draw_text_centered(614, y + 8, "+", 23, btn_txt);
         }
     }
 
     /* 底部按钮 */
     int by = 400;
-    if (g_settings_sel == 6) {
+    if (g_settings_sel == 7) {
         ui_fill_round_rect(432, by, 150, 46, 12, c_accent);
         ui_fill_round_rect(434, by + 2, 146, 42, 10, RGB565(35, 45, 62));
     } else {
@@ -5558,7 +6271,7 @@ static void render_settings_page(void)
     }
     ui_draw_text_centered(507, by + 10, "取消", 21, c_txt);
 
-    if (g_settings_sel == 7) {
+    if (g_settings_sel == 8) {
         ui_fill_round_rect(596, by, 180, 46, 12, RGB565(255, 214, 130));
         ui_fill_round_rect(598, by + 2, 176, 42, 10, RGB565(26, 112, 190));
     } else {
@@ -5598,7 +6311,8 @@ static void settings_finish(int save)
                                       1, g_themes[style_i].id,
                                       1, g_set_cfg.power_save, g_set_cfg.power_save_pct,
                                       g_set_cfg.power_save_bright, g_set_cfg.power_save_clock_sec,
-                                      0, NULL, 0, 0, 0, 0);
+                                      0, NULL, 0, 0, 0, 0,
+                                      1, g_set_cfg.clock_always);
         log_msg("settings saved rc=%d: ENABLE=%d IDLE=%d CLOCK=%d VOICE=%d STYLE=%s",
                 rc, g_set_cfg.enabled, g_set_cfg.idle_sec, g_set_cfg.clock_sec,
                 g_set_cfg.voice_end_sec,  g_themes[style_i].id);
@@ -5620,12 +6334,15 @@ static void settings_finish(int save)
     g_last_render_check_ms = t;
     g_cat_phase_ms = 0;
     g_cat_last_ms = t;
+    clock_schedule_lights();
+    if (g_cfg.clock_always && lights_led_master_enabled()) set_top_led(1);
     render_clock_into_fb();
 }
 
 static void settings_adjust(int i, int dir)
 {
     int left = (dir < 0);
+    if (i == 2 && g_set_cfg.clock_always) return; /* 永久显示时，显示时长无效 */
     if (i == 0) {
         if (left) g_set_cfg.style = (style_id_t)((g_set_cfg.style + STYLE_COUNT - 1) % STYLE_COUNT);
         else g_set_cfg.style = (style_id_t)((g_set_cfg.style + 1) % STYLE_COUNT);
@@ -5645,6 +6362,8 @@ static void settings_adjust(int i, int dir)
         g_set_cfg.enabled = !g_set_cfg.enabled;
     } else if (i == 5) {
         g_set_cfg.power_save = !g_set_cfg.power_save;
+    } else if (i == 6) {
+        g_set_cfg.clock_always = !g_set_cfg.clock_always;
     }
 }
 
@@ -5660,11 +6379,15 @@ static void settings_handle_tap(int x, int y)
     }
 
     /* 7 行设置项：点击行可选中，数值行只有明确点击 - / + 按钮才调整，其他区域不修改数值 */
-    if (y < SET_ROW_Y0 || y >= SET_ROW_Y0 + SET_ROW_STEP * 6) return;
+    if (y < SET_ROW_Y0 || y >= SET_ROW_Y0 + SET_ROW_STEP * 7) return;
     if (x < 8 || x >= LS_W - 8) return;
     int row = (y - SET_ROW_Y0) / SET_ROW_STEP;
-    if (row < 0 || row > 5) return;
+    if (row < 0 || row > 6) return;
     g_settings_sel = row;
+    if (row == 2 && g_set_cfg.clock_always) {
+        render_settings_ui();
+        return;
+    }
 
     if (row >= 4) {
         /* 开关项：点击行内任何位置都切换 */
@@ -5844,6 +6567,9 @@ static int enter_message(void)
         }
         wait_launcher_stopped(pid, 200);
         g_launcher_pid = pid;
+        launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+        applist_watchdog_extend_all(60000);
+        g_all_wd_refresh_ms = mono_ms();
         g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
         if (g_saved_brightness <= 0) g_saved_brightness = 400;
         write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
@@ -6201,6 +6927,7 @@ static int enter_alarm(void)
 {
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     int from_home = (g_state == ST_HOME);
+    int from_clock = (g_state == ST_CLOCK);
     if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
         if (fb_open() != 0) return -1;
         if (fb_backup_save() != 0) return -1;
@@ -6224,6 +6951,9 @@ static int enter_alarm(void)
         }
         wait_launcher_stopped(pid, 200);
         g_launcher_pid = pid;
+        launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+        applist_watchdog_extend_all(60000);
+        g_all_wd_refresh_ms = mono_ms();
         g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
         if (g_saved_brightness <= 0) g_saved_brightness = 400;
         write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
@@ -6240,6 +6970,8 @@ static int enter_alarm(void)
     g_state = ST_ALARM;
     g_alarm_from_screen_off = from_screen_off;
     g_alarm_from_home = from_home;
+    g_alarm_from_clock = from_clock;
+    g_alarm_swipe_dir = 0;
     g_alarm_resume_pending = 0;
     g_alarm_return_due_ms = 0;
     g_alarm_ui_ms = mono_ms();
@@ -6254,7 +6986,7 @@ static int enter_alarm(void)
 
 static int config_set_style(style_id_t sid)
 {
-    return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0);
+    return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, 0, 0);
 }
 
 static int send_all(int fd, const void *buf, size_t len)
@@ -7221,6 +7953,9 @@ static int enter_chat(void)
         }
         wait_launcher_stopped(pid, 200);
         g_launcher_pid = pid;
+        launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+        applist_watchdog_extend_all(60000);
+        g_all_wd_refresh_ms = mono_ms();
         g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
         if (g_saved_brightness <= 0) g_saved_brightness = 400;
         write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
@@ -7273,12 +8008,12 @@ static void web_api_styles(int fd)
     int pos = 0;
     pos = json_append(out, sizeof(out), pos,
                       "{\"ok\":true,\"current\":\"%s\",\"enabled\":%d,\"idle_sec\":%d,"
-                      "\"clock_sec\":%d,\"voice_end_sec\":%d,"
+                      "\"clock_sec\":%d,\"clock_always\":%d,\"voice_end_sec\":%d,"
                       "\"utc_offset\":%d,\"power_save\":%d,\"power_save_pct\":%d,"
                       "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
                       "\"sleep_mode\":%d,\"low_power_sec\":%d,\"styles\":[",
                       g_themes[g_cfg.style].id, g_cfg.enabled, g_cfg.idle_sec,
-                      g_cfg.clock_sec, g_cfg.voice_end_sec,
+                      g_cfg.clock_sec, g_cfg.clock_always, g_cfg.voice_end_sec,
                       g_cfg.utc_offset, g_cfg.power_save, g_cfg.power_save_pct,
                       g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
                       g_cfg.sleep_mode, g_cfg.low_power_sec);
@@ -7311,26 +8046,30 @@ static const char *state_id_name(state_t st)
 
 static void web_api_status(int fd)
 {
-    char out[768];
+    char out[1024];
     char name[128];
     json_escape_basic(g_themes[g_cfg.style].name, name, sizeof(name));
     int charging = 0;
     int pct = read_battery_pct(&charging);
     int wifi = read_wifi_connected();
+    int low_bat = (g_cfg.power_save && !charging && pct > 0 && pct <= g_cfg.power_save_pct) ? 1 : 0;
+    int crit_bat = (g_cfg.power_save && !charging && pct > 0 && pct <= POWER_CRITICAL_PCT) ? 1 : 0;
     snprintf(out, sizeof(out),
              "{\"ok\":true,\"online\":true,\"style\":\"%s\",\"style_name\":\"%s\","
-             "\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,\"voice_end_sec\":%d,"
+             "\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,\"clock_always\":%d,\"voice_end_sec\":%d,"
              "\"power_save\":%d,\"power_save_pct\":%d,"
              "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
              "\"state\":\"%s\",\"clock_active\":%d,\"screen_off\":%d,"
-             "\"low_power\":%d,\"sleep_mode\":%d,\"low_power_sec\":%d,"
+             "\"low_power\":%d,\"sleeping\":%d,\"low_battery\":%d,\"critical_battery\":%d,"
+             "\"sleep_mode\":%d,\"low_power_sec\":%d,"
              "\"pct\":%d,\"charging\":%d,\"wifi\":%d}",
              g_themes[g_cfg.style].id, name,
-             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec,
+             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.clock_always, g_cfg.voice_end_sec,
              g_cfg.power_save, g_cfg.power_save_pct,
              g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
              state_id_name(g_state), g_state == ST_CLOCK ? 1 : 0, g_state == ST_SCREEN_OFF ? 1 : 0,
-             g_sleep_active ? 1 : 0, g_cfg.sleep_mode, g_cfg.low_power_sec,
+             g_sleep_active ? 1 : 0, g_sleep_active ? 1 : 0, low_bat, crit_bat,
+             g_cfg.sleep_mode, g_cfg.low_power_sec,
              pct, charging ? 1 : 0, wifi ? 1 : 0);
     web_send_json(fd, "200 OK", out);
 }
@@ -7399,6 +8138,7 @@ static int json_get_int_field(const char *body, const char *key, int *out)
 static void web_api_config(int fd, const char *body)
 {
     int enabled = 0, idle = 0, clock = 0, voice = 0;
+    int clock_always = 0;
     int power_save = 0, power_pct = 0, power_bright = 0, power_clock = 0;
     int sleep_mode = 0, low_power_sec = 0;
     char chat_url[192] = {0};
@@ -7412,6 +8152,7 @@ static void web_api_config(int fd, const char *body)
     int has_en = json_get_int_field(body, "enabled", &enabled);
     int has_idle = json_get_int_field(body, "idle_sec", &idle);
     int has_clock = json_get_int_field(body, "clock_sec", &clock);
+    int has_always = json_get_int_field(body, "clock_always", &clock_always);
     int has_voice = json_get_int_field(body, "voice_end_sec", &voice);
     int has_psave = json_get_int_field(body, "power_save", &power_save);
     int has_ppct = json_get_int_field(body, "power_save_pct", &power_pct);
@@ -7419,7 +8160,7 @@ static void web_api_config(int fd, const char *body)
     int has_pclock = json_get_int_field(body, "power_save_clock_sec", &power_clock);
     int has_sleep = json_get_int_field(body, "sleep_mode", &sleep_mode);
     int has_lpsec = json_get_int_field(body, "low_power_sec", &low_power_sec);
-    if (!has_en && !has_idle && !has_clock && !has_voice &&
+    if (!has_en && !has_idle && !has_clock && !has_always && !has_voice &&
         !has_psave && !has_ppct && !has_pbright && !has_pclock && !has_chat &&
         !has_sleep && !has_lpsec) {
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"no config fields\"}");
@@ -7465,6 +8206,10 @@ static void web_api_config(int fd, const char *body)
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"sleep_mode must be 0/1\"}");
         return;
     }
+    if (has_always && (clock_always < 0 || clock_always > 1)) {
+        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"clock_always must be 0/1\"}");
+        return;
+    }
     if (has_lpsec && (low_power_sec < 0 || low_power_sec > 3600)) {
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"low_power_sec out of range 0-3600\"}");
         return;
@@ -7478,19 +8223,20 @@ static void web_api_config(int fd, const char *body)
                              has_pclock ? power_clock : g_cfg.power_save_clock_sec,
                              has_chat, has_chat ? chat_url : g_cfg.chat_url,
                              has_sleep, has_sleep ? sleep_mode : g_cfg.sleep_mode,
-                             has_lpsec, has_lpsec ? low_power_sec : g_cfg.low_power_sec) != 0) {
+                             has_lpsec, has_lpsec ? low_power_sec : g_cfg.low_power_sec,
+                             has_always, has_always ? clock_always : g_cfg.clock_always) != 0) {
         web_send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save config failed\"}");
         return;
     }
     char resp[1024];
     snprintf(resp, sizeof(resp),
              "{\"ok\":true,\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,"
-             "\"voice_end_sec\":%d,"
+             "\"clock_always\":%d,\"voice_end_sec\":%d,"
              "\"power_save\":%d,\"power_save_pct\":%d,"
              "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
              "\"sleep_mode\":%d,\"low_power_sec\":%d}",
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec,
-             g_cfg.voice_end_sec,
+             g_cfg.clock_always, g_cfg.voice_end_sec,
              g_cfg.power_save, g_cfg.power_save_pct,
              g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
              g_cfg.sleep_mode, g_cfg.low_power_sec);
@@ -7920,22 +8666,39 @@ int main(int argc, char **argv)
             }
         }
         config_watch_tick(now);
-        if (g_state == ST_SCREEN_OFF && g_cfg.sleep_mode && g_cfg.low_power_sec > 0) {
+        if (g_state == ST_SCREEN_OFF) {
+            power_poll_tick(now);
             if (g_screen_off_since_ms == 0)
                 g_screen_off_since_ms = now;
-            if (!g_sleep_active && now - g_screen_off_since_ms >= (uint64_t)g_cfg.low_power_sec * 1000ull)
-                sleep_mode_enter();
+            uint64_t sleep_delay_ms = 0;
+            if (g_cfg.sleep_mode && g_cfg.low_power_sec > 0)
+                sleep_delay_ms = (uint64_t)g_cfg.low_power_sec * 1000ull;
+            if (g_pwr_critical) {
+                uint64_t crit_ms = (uint64_t)POWER_CRITICAL_SLEEP_SEC * 1000ull;
+                if (sleep_delay_ms == 0 || crit_ms < sleep_delay_ms)
+                    sleep_delay_ms = crit_ms;
+            }
+            if (g_sleep_active && !g_cfg.sleep_mode && !g_pwr_critical)
+                sleep_mode_leave("disabled");
+            else if (!g_sleep_active && sleep_delay_ms > 0 &&
+                     now - g_screen_off_since_ms >= sleep_delay_ms)
+                sleep_mode_enter(g_pwr_critical);
         } else {
             if (g_sleep_active)
                 sleep_mode_leave(g_state == ST_SCREEN_OFF ? "disabled" : "wake");
             g_screen_off_since_ms = 0;
         }
-        if (g_sleep_active && now - g_sleep_wd_refresh_ms >= 1000) {
+        /* While launcher/sair are frozen by xclock (HOME/CLOCK/SLEEP), keep every
+         * app_running_list watchdog entry alive; otherwise paused keeper processes
+         * let smart_player/mqtt_handle expire and manager reboots the device. */
+        if ((g_sleep_active || g_launcher_pid > 0) && now - g_all_wd_refresh_ms >= 5000) {
+            g_all_wd_refresh_ms = now;
             g_sleep_wd_refresh_ms = now;
             if (g_sleep_sair_pid > 0)
-                launcher_watchdog_extend(g_sleep_sair_pid, "sair", 45000);
+                launcher_watchdog_extend(g_sleep_sair_pid, "sair", 60000);
             if (g_sleep_launcher_pid > 0)
-                launcher_watchdog_extend(g_sleep_launcher_pid, "launcher", 45000);
+                launcher_watchdog_extend(g_sleep_launcher_pid, "launcher", 60000);
+            applist_watchdog_extend_all(60000);
         }
         if (g_launcher_pid > 0) {
             if (now - g_last_wd_refresh_ms >= 1000) {
@@ -7949,7 +8712,7 @@ int main(int argc, char **argv)
         }
 
         /* 每 200ms 读一次 sair 状态 */
-        if (now - g_prev_sair_poll_ms >= 200) {
+        if (!g_sleep_active && now - g_prev_sair_poll_ms >= 200) {
             g_prev_sair_poll_ms = now;
             int idle = 0;
             if (read_sair_state(&idle)) {
@@ -8220,22 +8983,33 @@ int main(int argc, char **argv)
                 }
             }
 
-            if (home_enabled() && g_sair_idle && !sair_active && !g_alarm_resume_pending &&
-                mono_ms() - g_startup_ms >= 1500) {
-                int hr = enter_home("default");
-                if (hr == 0) {
-                    g_voice_end_ms = 0;
-                    g_manual_dismiss_ms = 0;
-                    g_home_fail_log_ms = 0;
-                    continue;
-                }
-                if (hr == -2) {
-                    msleep(80);
-                    continue;
-                }
-                if (now - g_home_fail_log_ms >= 3000) {
-                    g_home_fail_log_ms = now;
-                    log_msg("enter HOME failed (%d), fallback normal", hr);
+            {
+                int launcher_app_now = home_enabled() ? home_launcher_app_active() : 0;
+                if (launcher_app_now)
+                    g_home_official_seen = 1;
+                if (home_enabled() && g_sair_idle && !sair_active && !g_alarm_resume_pending &&
+                    mono_ms() - g_startup_ms >= 1500 &&
+                    mono_ms() >= g_home_hold_until_ms &&
+                    !launcher_app_now) {
+                    int hide_desktop = g_home_official_seen;
+                    if (hide_desktop) set_backlight_off();
+                    int hr = enter_home(hide_desktop ? "app-exit" : "default");
+                    if (hr == 0) {
+                        g_home_official_seen = 0;
+                        g_voice_end_ms = 0;
+                        g_manual_dismiss_ms = 0;
+                        g_home_fail_log_ms = 0;
+                        continue;
+                    }
+                    if (hide_desktop) set_backlight_on();
+                    if (hr == -2) {
+                        msleep(80);
+                        continue;
+                    }
+                    if (now - g_home_fail_log_ms >= 3000) {
+                        g_home_fail_log_ms = now;
+                        log_msg("enter HOME failed (%d), fallback normal", hr);
+                    }
                 }
             }
 
@@ -8265,7 +9039,7 @@ int main(int argc, char **argv)
                 /* sair 活跃或时钟功能关闭时, 丢弃预览标记 */
                 g_web_show_request = 0;
             }
-            wait_for_events(200);
+            wait_for_events(g_home_fast_return ? 10 : 200);
         } else if (g_state == ST_CLOCK) {
             if (g_web_show_request) {
                 g_web_show_request = 0;
@@ -8275,8 +9049,35 @@ int main(int argc, char **argv)
                 g_cat_phase_ms = 0;
                 g_cat_last_ms = t;
                 render_clock_into_fb();
+                clock_restore_lights();
+                clock_schedule_lights();
                 log_msg("web preview: re-render clock");
                 continue;
+            }
+            clock_maybe_dim_lights(now);
+            if (g_clock_lights_dimmed) {
+                if (g_tap_pending || g_abs_tap_ready || input_event) {
+                    g_tap_pending = 0;
+                    g_abs_tap_ready = 0;
+                    g_abs_tap_armed = 0;
+                    g_abs_active = 0;
+                    g_clock_input_guard_ms = mono_ms() + 600;
+                    clock_restore_lights();
+                    clock_schedule_lights();
+                    log_msg("clock permanent: screen tap -> keys/top led on");
+                    continue;
+                }
+                if (key_input && key_code != GOODIX_KEY_WAKE) {
+                    clock_restore_lights();
+                    clock_schedule_lights();
+                    log_msg("clock permanent: key %d -> keys/top led on", key_code);
+                    continue;
+                }
+                if (sair_active || g_sim_wake || key_input) {
+                    clock_restore_lights();
+                    clock_schedule_lights();
+                    log_msg("clock permanent: wake -> keys/top led on");
+                }
             }
             if (now < g_clock_input_guard_ms && !key_input) {
                 g_tap_pending = 0;
@@ -8285,7 +9086,41 @@ int main(int argc, char **argv)
                 wait_for_events(30);
                 continue;
             }
-            if (g_tap_pending || g_abs_tap_ready) {
+            if (g_clock_swipe_dir) {
+                int sw = g_clock_swipe_dir;
+                g_clock_swipe_dir = 0;
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                if (sw < 0) {
+                    log_msg("clock swipe right -> HOME");
+                    g_sim_wake = 0;
+                    g_voice_end_ms = 0;
+                    if (g_clock_lights_dimmed && lights_led_master_enabled()) set_top_led(1);
+                    g_clock_lights_dimmed = 0;
+                    g_clock_lights_dim_at_ms = 0;
+                    if (home_enabled()) {
+                        if (enter_home("clock-swipe") != 0)
+                            leave_clock_to_menu("clock-swipe", 1);
+                    } else {
+                        leave_clock_to_menu("clock-swipe", 1);
+                    }
+                    load_config();
+                    continue;
+                }
+                if (sw > 0) {
+                    log_msg("clock swipe left -> ALARM");
+                    g_sim_wake = 0;
+                    g_voice_end_ms = 0;
+                    if (enter_alarm() != 0) {
+                        log_msg("clock swipe enter alarm failed");
+                    } else {
+                        load_config();
+                        continue;
+                    }
+                }
+                continue;
+            }
+            if ((g_tap_pending || g_abs_tap_ready) && !g_abs_active) {
                 int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
                 int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
                 g_tap_pending = 0;
@@ -8333,15 +9168,16 @@ int main(int argc, char **argv)
                 continue;
             }
             {
+                int low_power_now = g_pwr_low || g_pwr_critical;
                 int pixel_cat = ((int)g_cfg.style == STYLE_PIXEL);
                 int aquarium = ((int)g_cfg.style == STYLE_AQUARIUM);
                 uint64_t cat_phase = (now >= g_clock_start_ms) ? ((now - g_clock_start_ms) % 10000ull) : 0;
-                if (pixel_cat && (now - g_cat_last_ms >= 60 || cat_phase < g_cat_phase_ms)) {
+                if (!low_power_now && pixel_cat && (now - g_cat_last_ms >= 60 || cat_phase < g_cat_phase_ms)) {
                     g_cat_last_ms = now;
                     g_cat_phase_ms = cat_phase;
                     render_clock_into_fb();
                 }
-                if (aquarium && now - g_aq_last_ms >= 140) {
+                if (!low_power_now && aquarium && now - g_aq_last_ms >= 200) {
                     g_aq_last_ms = now;
                     render_clock_into_fb();
                 }
@@ -8357,7 +9193,20 @@ int main(int argc, char **argv)
                 int charging = 0;
                 int pct = read_battery_pct(&charging);
                 int wifi = read_wifi_connected();
-                int secChanged = style_shows_seconds((int)g_cfg.style) &&
+                int was_low = g_pwr_low, was_critical = g_pwr_critical;
+                g_pwr_charging = charging;
+                g_pwr_pct = pct;
+                int ps = g_cfg.power_save && !charging && pct > 0;
+                g_pwr_low = (ps && pct <= g_cfg.power_save_pct) ? 1 : 0;
+                g_pwr_critical = (ps && pct <= POWER_CRITICAL_PCT) ? 1 : 0;
+                int low_power_now = g_pwr_low || g_pwr_critical;
+                if (g_pwr_low != was_low || g_pwr_critical != was_critical) {
+                    int eb = power_effective_bright(g_saved_brightness > 0 ? g_saved_brightness : read_file_int(BL_BRIGHTNESS, 400));
+                    write_sysfs_int(BL_BRIGHTNESS, eb);
+                    log_msg("clock power state changed: pct=%d charging=%d low=%d critical=%d bright=%d",
+                            pct, charging, g_pwr_low, g_pwr_critical, eb);
+                }
+                int secChanged = !low_power_now && style_shows_seconds((int)g_cfg.style) &&
                                  tmv.tm_sec != g_render_second;
                 if (minute != g_render_minute || secChanged || dateKey != g_render_date ||
                     pct != g_render_pct || wifi != g_render_wifi || charging != g_render_charging ||
@@ -8365,7 +9214,6 @@ int main(int argc, char **argv)
                     g_cat_phase_ms = (now >= g_clock_start_ms) ? ((now - g_clock_start_ms) % 10000ull) : 0;
                     render_clock_into_fb();
                 }
-                /* 看门狗兜底: 余量不足时提前进入息屏, 恢复 launcher */
                 int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
                 if (wd >= 0 && wd < WD_EXIT_MS) {
                     log_msg("launcher watchdog margin low (%lld ms), enter screen off early", (long long)wd);
@@ -8373,11 +9221,16 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
-            if (now - g_clock_start_ms >= (uint64_t)g_clock_effective_sec * 1000ull) {
-                leave_clock(1, 1, "timeout");
-                continue;
+            {
+                int eff_sec = power_effective_clock_sec(g_clock_effective_sec);
+                int always_on = g_cfg.clock_always && !g_pwr_critical;
+                if (!always_on &&
+                    now - g_clock_start_ms >= (uint64_t)eff_sec * 1000ull) {
+                    leave_clock(1, 1, g_pwr_critical ? "low-battery-timeout" : "timeout");
+                    continue;
+                }
             }
-            wait_for_events(((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 70 : 100));
+            wait_for_events((g_pwr_low || g_pwr_critical) ? 500 : (((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 100 : 100)));
         } else if (g_state == ST_HOME) {
             if (g_web_show_request) {
                 g_web_show_request = 0;
@@ -8388,12 +9241,43 @@ int main(int argc, char **argv)
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 g_home_last_activity_ms = now;
-                log_msg("HOME paused for voice");
-                leave_clock_to_voice_wake("home-voice");
+                log_msg("HOME paused for voice -> resume launcher (seamless freeze until eyes)");
+                leave_home_to_voice_wake("home-voice");
+                /* launcher 暂停期间可能未处理首轮 MSG_SAIR_AWAKE，恢复后补发一次 */
+                {
+                    int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+                    if (fd >= 0) close(fd);
+                }
                 load_config();
                 continue;
             }
-            if (g_abs_tap_ready || g_tap_pending) {
+            if (g_home_swipe_dir) {
+                int sw = g_home_swipe_dir;
+                g_home_swipe_dir = 0;
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                if (sw > 0 && g_home_page == 0) {
+                    g_home_page = 1;
+                    log_msg("home page -> 1");
+                    render_home_ui();
+                } else if (sw < 0 && g_home_page == 1) {
+                    g_home_page = 0;
+                    log_msg("home page -> 0");
+                    render_home_ui();
+                } else if (sw < 0 && g_home_page == 0) {
+                    g_clock_swipe_dir = 0;
+                    log_msg("home swipe right -> CLOCK");
+                    if (enter_clock("home-swipe") != 0) {
+                        home_set_msg("进入时钟失败");
+                    } else {
+                        load_config();
+                        continue;
+                    }
+                }
+                g_home_last_activity_ms = now;
+                continue;
+            }
+            if ((g_abs_tap_ready || g_tap_pending) && !g_abs_active) {
                 int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
                 int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
                 g_abs_tap_ready = 0;
@@ -8405,8 +9289,7 @@ int main(int argc, char **argv)
                 g_home_last_activity_ms = now;
                 g_sim_wake = 0;
                 if (key_input && key_code == GOODIX_KEY_WAKE) {
-                    log_msg("home wake key=%d -> assistant wake", key_code);
-                    home_set_msg("正在唤醒小智…");
+                    log_msg("home wake key=%d -> trigger assistant wake (keep HOME until sair active)", key_code);
                     touch_wakeup_trigger();
                 } else if (key_input) {
                     log_msg("home key=%d ignored", key_code);
@@ -8422,24 +9305,43 @@ int main(int argc, char **argv)
                 g_weather_update_pending = 0;
                 render_home_ui();
             }
-            if (now - g_home_last_tick_ms >= 500) {
+            if (now - g_home_last_tick_ms >= 200) {
                 g_home_last_tick_ms = now;
                 time_t tt = time(NULL);
                 time_t local = (time_t)((long long)tt + (long long)g_cfg.utc_offset * 3600);
                 struct tm tmv;
                 gmtime_r(&local, &tmv);
                 int minute = tmv.tm_hour * 60 + tmv.tm_min;
+                int second = tmv.tm_sec;
                 int dateKey = (tmv.tm_mon + 1) * 100 + tmv.tm_mday;
                 int charging = 0;
                 int pct = read_battery_pct(&charging);
                 int wifi = read_wifi_connected();
-                if (minute != g_home_render_min || dateKey != g_home_render_date ||
+                int was_low = g_pwr_low, was_critical = g_pwr_critical;
+                g_pwr_charging = charging;
+                g_pwr_pct = pct;
+                int ps = g_cfg.power_save && !charging && pct > 0;
+                g_pwr_low = (ps && pct <= g_cfg.power_save_pct) ? 1 : 0;
+                g_pwr_critical = (ps && pct <= POWER_CRITICAL_PCT) ? 1 : 0;
+                int low_power_now = g_pwr_low || g_pwr_critical;
+                if (g_pwr_low != was_low || g_pwr_critical != was_critical) {
+                    int eb = power_effective_bright(g_saved_brightness > 0 ? g_saved_brightness : read_file_int(BL_BRIGHTNESS, 400));
+                    write_sysfs_int(BL_BRIGHTNESS, eb);
+                    log_msg("home power state changed: pct=%d charging=%d low=%d critical=%d bright=%d",
+                            pct, charging, g_pwr_low, g_pwr_critical, eb);
+                }
+                int secChanged = !low_power_now && second != g_home_render_sec;
+                if (minute != g_home_render_min || secChanged ||
+                    dateKey != g_home_render_date ||
                     pct != g_home_render_pct || wifi != g_home_render_wifi) {
                     g_home_render_min = minute;
+                    g_home_render_sec = second;
                     g_home_render_date = dateKey;
                     g_home_render_pct = pct;
                     g_home_render_wifi = wifi;
                     render_home_ui();
+                } else {
+                    g_home_render_sec = second;
                 }
             }
             if (g_cfg.enabled && g_sair_idle && !sair_active &&
@@ -8502,7 +9404,20 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            if (g_abs_tap_ready || g_tap_pending) {
+            if (g_alarm_swipe_dir) {
+                int sw = g_alarm_swipe_dir;
+                g_alarm_swipe_dir = 0;
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                if (sw < 0) {
+                    log_msg("alarm swipe right -> back");
+                    leave_alarm_screen("alarm-swipe");
+                    load_config();
+                    continue;
+                }
+                continue;
+            }
+            if ((g_abs_tap_ready || g_tap_pending) && !g_abs_active) {
                 int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
                 int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
                 g_abs_tap_ready = 0;
@@ -8772,22 +9687,22 @@ int main(int argc, char **argv)
             }
             if (key_input) {
                 if (key_code == GOODIX_KEY_HOME) {
-                    if (g_settings_sel == 6) {
+                    if (g_settings_sel == 7) {
                         settings_finish(0);
                         continue;
                     }
-                    if (g_settings_sel == 7) {
+                    if (g_settings_sel == 8) {
                         settings_finish(1);
                         continue;
                     }
-                    g_settings_sel = (g_settings_sel + 1) % 8;
+                    g_settings_sel = (g_settings_sel + 1) % 9;
                     g_settings_last_touch_ms = now;
                     log_msg("settings HOME select=%d", g_settings_sel);
                     render_settings_ui();
                     continue;
                 }
                 if (key_code == 114 || key_code == 115) {
-                    if (g_settings_sel < 6)
+                    if (g_settings_sel < 7)
                         settings_adjust(g_settings_sel, key_code == 115 ? 1 : -1);
                     g_settings_last_touch_ms = now;
                     log_msg("settings key=%d row=%d dir=%d", key_code, g_settings_sel, key_code == 115 ? 1 : -1);
@@ -8822,7 +9737,7 @@ int main(int argc, char **argv)
                     g_abs_active = 0;
                     g_abs_fired = 0;
                     g_sim_wake = 0;
-                    wait_for_events(180);
+                    wait_for_events(5000);
                     continue;
                 }
                 log_msg("sleep mode: manual wake (input=%d key=%d tap=%d)", input_event, key_input, g_tap_pending);
@@ -8899,7 +9814,7 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            wait_for_events(g_sleep_active ? 180 : 40);
+            wait_for_events(g_sleep_active ? 5000 : 100);
         }
     }
 

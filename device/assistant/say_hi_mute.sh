@@ -1,7 +1,7 @@
 #!/bin/sh
-# say_hi_mute.sh - 静音原厂 say_hi 唤醒提示音，让 sair 转发小智云端唤醒回复。
-# 原厂 rootfs 是只读 squashfs，不修改原文件；用 bind mount 将 /var/upgrade/silent_hi.wav
-# 覆盖到 /usr/local/resource/say_hi_wav/tts_hi_0..5.wav，重启后由 test.sh 自动重新挂载。
+# say_hi_mute.sh - 静音原厂本地 say_hi 唤醒提示音，由 sair 让小智云端生成唤醒回复
+# 原厂 rootfs 是 squashfs，无法修改原文件，使用 bind mount 把
+# /usr/local/resource/say_hi_wav/tts_hi_0..5.wav 替换为静音 wav。
 SRC=/var/upgrade/silent_hi.wav
 DIR=/usr/local/resource/say_hi_wav
 LOG=/var/upgrade/say_hi_mute.log

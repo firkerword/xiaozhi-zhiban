@@ -33,12 +33,12 @@ while true; do
     # process; xclock -d forks and exits 0 immediately.
     ./xclock </dev/null >> "$LOG" 2>&1
     rc=$?
-    # If xclock died while it had SIGSTOPped the launcher, release launcher first.
-    for p in $(pidof launcher); do
+    # If xclock died while it had SIGSTOPped launcher or sair (SLEEP mode), release them first.
+    for p in $(pidof launcher) $(pidof sair_main) $(pidof sair); do
         st=$(awk '{print $3}' /proc/$p/stat 2>/dev/null)
         if [ "$st" = "T" ]; then
             kill -CONT "$p" 2>/dev/null
-            echo "[$(date '+%Y-%m-%d %H:%M:%S')] supervisor: resumed launcher pid=$p" >> "$LOG"
+            echo "[$(date '+%Y-%m-%d %H:%M:%S')] supervisor: resumed stopped pid=$p" >> "$LOG"
         fi
     done
     if [ -f "$FLAG" ]; then

@@ -62,6 +62,8 @@
 #include "mcp_handler.h"
 #include "api_server.h"
 #include "app_context.h"
+#include "platform_power.h"
+#include "gravity_sensor.h"
 
 /* 解决某些工具链缺少 __nan 链接符号的问题 */
 int __isnan(double x) { return x != x; }
@@ -990,6 +992,30 @@ static void broadcast_sair_awake(int wakeup_result)
 }
 
 /**
+ * @brief 唤醒前直接请求 manager 启动 wiki 应用（原生 AI 对话场景/字幕框宿主）。
+ * 仅靠 0x235 广播时，若 wiki 尚未运行，launcher 的二次拉起路径可能失败而只显示
+ * idle_box 待机眼睛，导致 0x233 字幕消息无人处理（蓝色字幕框不显示）。
+ * 使用与 launcher 相同的 manager 消息格式，但绕过其失败路径。
+ */
+static void launch_wiki_for_voice(void)
+{
+    unsigned char pkt[0x450];
+    memset(pkt, 0, sizeof(pkt));
+    unsigned int *msg = (unsigned int *)(pkt + 0x48);
+    msg[0] = 0x20; /* APPLIB request launch app */
+    strcpy((char *)(msg + 1), "wiki");
+    *(unsigned int *)(pkt + 0x44c) = (unsigned int)getpid();
+    mqd_t q = mq_open("/manager_mq", O_WRONLY | O_NONBLOCK);
+    if (q == (mqd_t)-1) {
+        PLOG_W("IPC", "launch wiki: mq_open manager_mq failed: %s", strerror(errno));
+        return;
+    }
+    int r = mq_send(q, (const char *)pkt, sizeof(pkt), 0);
+    mq_close(q);
+    PLOG_I("IPC", "launch wiki request ret=%d", r);
+}
+
+/**
  * @brief 广播助手会话结束消息
  */
 static void broadcast_sair_end(void)
@@ -1149,11 +1175,620 @@ static void *recorder_thread_func(void *arg)
  */
 static int tts_audio_count = 0;
 
+/* ---- 云端唤醒回复语音本地缓存 ----
+ * 首次唤醒仍走云端 listen detect 生成回复；TTS 音频到达时抓包保存到
+ * /var/upgrade/greeting_cache.bin。后续唤醒直接用本地缓存播放这条云端语音，
+ * 同时后台建立云端连接，播完立即进入聆听，避免每次唤醒等云端 LLM+TTS。 */
+#define GREET_CACHE_SLOTS           5
+#define GREET_CACHE_PATH_FMT        "/var/upgrade/greeting_cache_%d.bin"
+#define GREET_CACHE_TMP_FMT         "/var/upgrade/greeting_cache_%d.tmp"
+#define GREET_CACHE_LEGACY_PATH     "/var/upgrade/greeting_cache.bin"
+#define GREET_CACHE_MAGIC           0x54524758u /* "XGRT" */
+#define GREET_CACHE_VERSION         1u
+#define GREET_CACHE_MAX_PACKETS     400
+#define GREET_CACHE_MAX_BYTES       65536
+#define GREET_CAPTURE_TIMEOUT_MS    10000
+#define GREET_START_DELAY_MS        1000 /* 亮屏/眼睛画面就绪后留出唤醒动画时间，避免声音抢在眼睛动画前 */
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint32_t version;
+    uint32_t sample_rate;
+    uint32_t frame_ms;
+    uint32_t count;
+    uint32_t total_bytes;
+    char text[128];
+} greet_cache_hdr_t;
+
+/* 抓包状态 */
+static int g_greet_capturing = 0;
+static int g_greet_cap_failed = 0;
+static uint8_t *g_greet_cap_buf = NULL;
+static size_t g_greet_cap_len = 0;
+static size_t g_greet_cap_cap = 0;
+static uint32_t g_greet_cap_count = 0;
+static char g_greet_cap_text[128];
+static uint64_t g_greet_cap_deadline_ms = 0;
+
+/* 缓存播放状态 */
+static int g_cached_greet_active = 0;
+static int g_cached_greet_audio_done = 0;
+static int g_cached_greet_proto_ready = 0;
+static pthread_t g_greet_play_thread;
+static volatile int g_greet_play_running = 0;
+static volatile int g_greet_play_abort = 0;
+static volatile int g_greet_play_finished = 0;
+static volatile int g_greet_play_go = 0;
+static uint64_t g_greet_kick_at_ms = 0;
+static uint8_t *g_greet_play_file = NULL;
+static greet_cache_hdr_t g_greet_play_hdr;
+static int g_greet_last_slot = -1;
+
+static void greet_cache_slot_path(int slot, char *out, size_t out_size)
+{
+    snprintf(out, out_size, GREET_CACHE_PATH_FMT, slot);
+}
+
+static void greet_cache_slot_tmp_path(int slot, char *out, size_t out_size)
+{
+    snprintf(out, out_size, GREET_CACHE_TMP_FMT, slot);
+}
+
+static void greet_capture_reset(void)
+{
+    if (g_greet_cap_buf)
+    {
+        free(g_greet_cap_buf);
+        g_greet_cap_buf = NULL;
+    }
+    g_greet_cap_len = 0;
+    g_greet_cap_cap = 0;
+    g_greet_cap_count = 0;
+    g_greet_cap_failed = 0;
+    g_greet_cap_text[0] = '\0';
+    g_greet_capturing = 0;
+    g_greet_cap_deadline_ms = 0;
+}
+
+static void greet_capture_begin(void)
+{
+    greet_capture_reset();
+    g_greet_capturing = 1;
+    g_greet_cap_deadline_ms = get_time_ms() + GREET_CAPTURE_TIMEOUT_MS;
+    PLOG_I("GREET", "开始缓存云端唤醒回复");
+}
+
+static void greet_capture_cancel(void)
+{
+    if (g_greet_capturing)
+    {
+        PLOG_I("GREET", "取消唤醒回复缓存(保留旧缓存)");
+    }
+    greet_capture_reset();
+}
+
+static void greet_capture_add(const uint8_t *data, size_t len)
+{
+    if (!g_greet_capturing || g_greet_cap_failed || !data || len == 0 || len > 4096)
+        return;
+    if (g_greet_cap_count >= GREET_CACHE_MAX_PACKETS ||
+        g_greet_cap_len + 2 + len > GREET_CACHE_MAX_BYTES)
+    {
+        g_greet_cap_failed = 1;
+        PLOG_W("GREET", "唤醒回复超过缓存上限(%u帧/%u字节), 放弃本次保存",
+               (unsigned)(g_greet_cap_count + 1), (unsigned)(g_greet_cap_len + len));
+        return;
+    }
+    size_t need = g_greet_cap_len + 2 + len;
+    if (need > g_greet_cap_cap)
+    {
+        size_t ncap = g_greet_cap_cap ? g_greet_cap_cap : 8192;
+        while (ncap < need) ncap *= 2;
+        if (ncap > GREET_CACHE_MAX_BYTES) ncap = GREET_CACHE_MAX_BYTES;
+        uint8_t *nbuf = (uint8_t *)realloc(g_greet_cap_buf, ncap);
+        if (!nbuf)
+        {
+            g_greet_cap_failed = 1;
+            PLOG_W("GREET", "缓存内存分配失败");
+            return;
+        }
+        g_greet_cap_buf = nbuf;
+        g_greet_cap_cap = ncap;
+    }
+    g_greet_cap_buf[g_greet_cap_len++] = (uint8_t)(len & 0xff);
+    g_greet_cap_buf[g_greet_cap_len++] = (uint8_t)((len >> 8) & 0xff);
+    memcpy(g_greet_cap_buf + g_greet_cap_len, data, len);
+    g_greet_cap_len += len;
+    g_greet_cap_count++;
+}
+
+static void greet_capture_text(const char *text)
+{
+    if (!g_greet_capturing || !text || !text[0] || g_greet_cap_text[0])
+        return;
+    size_t n = strlen(text);
+    if (n > sizeof(g_greet_cap_text) - 1) n = sizeof(g_greet_cap_text) - 1;
+    while (n > 0 && (((unsigned char)text[n]) & 0xc0) == 0x80) n--;
+    memcpy(g_greet_cap_text, text, n);
+    g_greet_cap_text[n] = '\0';
+}
+
+static int greet_write_all(int fd, const void *buf, size_t len)
+{
+    const uint8_t *p = (const uint8_t *)buf;
+    while (len > 0)
+    {
+        ssize_t w = write(fd, p, len);
+        if (w < 0)
+        {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        p += w;
+        len -= (size_t)w;
+    }
+    return 0;
+}
+
+static void greet_capture_save(uint32_t sample_rate, uint32_t frame_ms)
+{
+    if (!g_greet_capturing)
+        return;
+    if (g_greet_cap_failed || g_greet_cap_count == 0 || g_greet_cap_len == 0)
+    {
+        if (!g_greet_cap_failed)
+            PLOG_W("GREET", "云端唤醒回复无音频, 未保存缓存");
+        greet_capture_reset();
+        return;
+    }
+    greet_cache_hdr_t h;
+    memset(&h, 0, sizeof(h));
+    h.magic = GREET_CACHE_MAGIC;
+    h.version = GREET_CACHE_VERSION;
+    h.sample_rate = (sample_rate >= 8000 && sample_rate <= 48000) ? sample_rate : 24000;
+    h.frame_ms = (frame_ms >= 10 && frame_ms <= 120) ? frame_ms : 60;
+    h.count = g_greet_cap_count;
+    h.total_bytes = (uint32_t)g_greet_cap_len;
+    strncpy(h.text, g_greet_cap_text, sizeof(h.text) - 1);
+    int free_slot = -1;
+    for (int i = 0; i < GREET_CACHE_SLOTS; i++)
+    {
+        char pth[128];
+        greet_cache_slot_path(i, pth, sizeof(pth));
+        if (access(pth, F_OK) != 0) { free_slot = i; break; }
+    }
+    if (free_slot < 0)
+    {
+        PLOG_I("GREET", "唤醒回复缓存已满(%d条), 保留现有缓存", GREET_CACHE_SLOTS);
+        greet_capture_reset();
+        return;
+    }
+    char tmp_path[128], dst_path[128];
+    greet_cache_slot_tmp_path(free_slot, tmp_path, sizeof(tmp_path));
+    greet_cache_slot_path(free_slot, dst_path, sizeof(dst_path));
+    int fd = open(tmp_path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    int ok = 0;
+    if (fd >= 0)
+    {
+        if (greet_write_all(fd, &h, sizeof(h)) == 0 &&
+            greet_write_all(fd, g_greet_cap_buf, g_greet_cap_len) == 0)
+        {
+            fsync(fd);
+            ok = 1;
+        }
+        close(fd);
+    }
+    if (ok && rename(tmp_path, dst_path) == 0)
+    {
+        PLOG_I("GREET", "唤醒回复缓存已保存到槽%d: %u帧 %u字节 sr=%u frame=%ums text='%s'",
+               free_slot, (unsigned)h.count, (unsigned)h.total_bytes,
+               (unsigned)h.sample_rate, (unsigned)h.frame_ms, h.text);
+    }
+    else
+    {
+        unlink(tmp_path);
+        PLOG_W("GREET", "唤醒回复缓存保存失败 (槽%d)", free_slot);
+    }
+    greet_capture_reset();
+}
+
+static int greet_cache_header_valid(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return 0;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(greet_cache_hdr_t) ||
+        st.st_size > (off_t)(sizeof(greet_cache_hdr_t) + GREET_CACHE_MAX_BYTES)) {
+        close(fd);
+        return 0;
+    }
+    greet_cache_hdr_t h;
+    ssize_t n = read(fd, &h, sizeof(h));
+    close(fd);
+    if (n != (ssize_t)sizeof(h)) return 0;
+    if (h.magic != GREET_CACHE_MAGIC || h.version != GREET_CACHE_VERSION ||
+        h.sample_rate < 8000 || h.sample_rate > 48000 ||
+        h.frame_ms < 10 || h.frame_ms > 120 ||
+        h.count == 0 || h.count > GREET_CACHE_MAX_PACKETS ||
+        h.total_bytes == 0 || h.total_bytes > GREET_CACHE_MAX_BYTES ||
+        (off_t)(sizeof(h) + (size_t)h.total_bytes) != st.st_size)
+        return 0;
+    return 1;
+}
+
+static int greet_cache_list_slots(int *slots, int max_slots)
+{
+    int n = 0;
+    for (int i = 0; i < GREET_CACHE_SLOTS && n < max_slots; i++)
+    {
+        char pth[128];
+        greet_cache_slot_path(i, pth, sizeof(pth));
+        if (greet_cache_header_valid(pth))
+            slots[n++] = i;
+    }
+    if (n == 0 && greet_cache_header_valid(GREET_CACHE_LEGACY_PATH))
+    {
+        char slot0[128];
+        greet_cache_slot_path(0, slot0, sizeof(slot0));
+        if (rename(GREET_CACHE_LEGACY_PATH, slot0) == 0 && greet_cache_header_valid(slot0))
+        {
+            PLOG_I("GREET", "旧版单条唤醒缓存已迁移到槽0");
+            slots[n++] = 0;
+        }
+        else if (access(slot0, F_OK) == 0 && greet_cache_header_valid(slot0))
+        {
+            unlink(GREET_CACHE_LEGACY_PATH);
+            slots[n++] = 0;
+        }
+    }
+    return n;
+}
+
+static int greet_cache_load_slot(int slot, uint8_t **out_buf, greet_cache_hdr_t *out_hdr)
+{
+    char path[128];
+    greet_cache_slot_path(slot, path, sizeof(path));
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size < (off_t)sizeof(greet_cache_hdr_t) ||
+        st.st_size > (off_t)(sizeof(greet_cache_hdr_t) + GREET_CACHE_MAX_BYTES))
+    {
+        close(fd);
+        return -1;
+    }
+    size_t size = (size_t)st.st_size;
+    uint8_t *buf = (uint8_t *)malloc(size);
+    if (!buf)
+    {
+        close(fd);
+        return -1;
+    }
+    size_t got = 0;
+    while (got < size)
+    {
+        ssize_t r = read(fd, buf + got, size - got);
+        if (r < 0)
+        {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    close(fd);
+    if (got != size)
+    {
+        free(buf);
+        return -1;
+    }
+    greet_cache_hdr_t h;
+    memcpy(&h, buf, sizeof(h));
+    if (h.magic != GREET_CACHE_MAGIC || h.version != GREET_CACHE_VERSION ||
+        h.sample_rate < 8000 || h.sample_rate > 48000 ||
+        h.frame_ms < 10 || h.frame_ms > 120 ||
+        h.count == 0 || h.count > GREET_CACHE_MAX_PACKETS ||
+        h.total_bytes == 0 || h.total_bytes > GREET_CACHE_MAX_BYTES ||
+        sizeof(h) + (size_t)h.total_bytes != size)
+    {
+        free(buf);
+        return -1;
+    }
+    /* 校验包记录完整性 */
+    const uint8_t *p = buf + sizeof(h);
+    size_t rem = (size_t)h.total_bytes;
+    uint32_t cnt = 0;
+    while (rem > 0)
+    {
+        if (rem < 2) { free(buf); return -1; }
+        uint16_t len = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+        p += 2;
+        rem -= 2;
+        if (len == 0 || len > 4096 || len > rem) { free(buf); return -1; }
+        p += len;
+        rem -= len;
+        cnt++;
+        if (cnt > GREET_CACHE_MAX_PACKETS) { free(buf); return -1; }
+    }
+    if (cnt != h.count) { free(buf); return -1; }
+    h.text[sizeof(h.text) - 1] = '\0';
+    *out_buf = buf;
+    *out_hdr = h;
+    return 0;
+}
+
+static int greet_cache_load_random(uint8_t **out_buf, greet_cache_hdr_t *out_hdr)
+{
+    int slots[GREET_CACHE_SLOTS];
+    int n = greet_cache_list_slots(slots, GREET_CACHE_SLOTS);
+    if (n <= 0)
+        return -1;
+    static unsigned rng = 1;
+    rng = rng * 1664525u + 1013904223u + (unsigned)get_time_ms() + (unsigned)getpid();
+    int first = (int)((rng >> 8) % (unsigned)n);
+    if (n > 1 && slots[first] == g_greet_last_slot)
+        first = (first + 1) % n;
+    for (int k = 0; k < n; k++)
+    {
+        int idx = (first + k) % n;
+        int slot = slots[idx];
+        if (n > 1 && slot == g_greet_last_slot && k < n - 1)
+            continue;
+        if (greet_cache_load_slot(slot, out_buf, out_hdr) == 0)
+        {
+            g_greet_last_slot = slot;
+            PLOG_I("GREET", "选中缓存槽%d/%d", slot, n);
+            return slot;
+        }
+    }
+    return -1;
+}
+
+static void greet_play_join_and_free(void)
+{
+    if (g_greet_play_running)
+    {
+        g_greet_play_abort = 1;
+        pthread_join(g_greet_play_thread, NULL);
+        g_greet_play_running = 0;
+    }
+    if (g_greet_play_file)
+    {
+        free(g_greet_play_file);
+        g_greet_play_file = NULL;
+    }
+    g_greet_play_finished = 0;
+    g_greet_play_go = 0;
+    g_greet_kick_at_ms = 0;
+}
+
+static void *greet_play_thread_func(void *arg)
+{
+    (void)arg;
+    app_context_t *app = &g_app;
+    const greet_cache_hdr_t *h = &g_greet_play_hdr;
+    uint32_t count = h->count;
+    uint32_t frame_ms = h->frame_ms ? h->frame_ms : 60;
+    const uint8_t *p = g_greet_play_file + sizeof(greet_cache_hdr_t);
+    uint32_t sent = 0;
+
+    /* 等主线程完成 Speaking 状态切换（含亮屏/眼睛等待与字幕状态），保证声音与动画同步 */
+    while (!g_greet_play_go && !g_greet_play_abort)
+        usleep(2000);
+    uint64_t start = get_time_ms();
+    if (!g_greet_play_abort)
+        PLOG_I("GREET", "本地缓存唤醒回复开始播放");
+
+    while (sent < count && !g_greet_play_abort)
+    {
+        uint16_t len = (uint16_t)(p[0] | ((uint16_t)p[1] << 8));
+        const uint8_t *data = p + 2;
+        p += 2 + len;
+        int ok = 0;
+        for (int tries = 0; tries < 20 && !g_greet_play_abort; tries++)
+        {
+            if (audio_player_write_opus(&app->player, data, len, 0) == 0)
+            {
+                ok = 1;
+                break;
+            }
+            usleep(5000);
+        }
+        if (!ok)
+        {
+            PLOG_W("GREET", "缓存播放写入失败: 帧 %u/%u", (unsigned)(sent + 1), (unsigned)count);
+            break;
+        }
+        sent++;
+        if (sent >= 4 && !g_greet_play_abort)
+        {
+            /* 首 4 帧预缓冲，之后按帧时长节流写入，避免一次灌满音频缓冲 */
+            uint64_t target = start + (uint64_t)(sent - 4) * frame_ms;
+            while (!g_greet_play_abort)
+            {
+                uint64_t now = get_time_ms();
+                if (now >= target) break;
+                uint64_t d = target - now;
+                if (d > 20) d = 20;
+                usleep((useconds_t)(d * 1000));
+            }
+        }
+    }
+    if (!g_greet_play_abort)
+    {
+        uint64_t end_ms = start + (uint64_t)count * frame_ms + 180;
+        while (!g_greet_play_abort)
+        {
+            uint64_t now = get_time_ms();
+            if (now >= end_ms) break;
+            uint64_t d = end_ms - now;
+            if (d > 20) d = 20;
+            usleep((useconds_t)(d * 1000));
+        }
+    }
+    g_greet_play_running = 0;
+    g_greet_play_finished = 1;
+    PLOG_I("GREET", "缓存播放线程结束: sent=%u/%u abort=%d",
+           (unsigned)sent, (unsigned)count, g_greet_play_abort);
+    return NULL;
+}
+
+static void greet_cached_enter_listening(app_context_t *app)
+{
+    if (!g_cached_greet_active)
+        return;
+    g_cached_greet_active = 0;
+    g_cached_greet_audio_done = 0;
+    g_cached_greet_proto_ready = 0;
+    if (app->player_initialized && app->proto.server_sample_rate > 0 &&
+        app->player.sample_rate != app->proto.server_sample_rate)
+    {
+        PLOG_I("GREET", "缓存播完, 采样率切换到云端 %d", app->proto.server_sample_rate);
+        audio_player_set_sample_rate(&app->player, app->proto.server_sample_rate);
+    }
+    subtitle_show_status("小智正在聆听");
+    state_machine_transition(&app->sm, kStateListening);
+}
+
+static int greet_cache_start(app_context_t *app)
+{
+    uint8_t *buf = NULL;
+    greet_cache_hdr_t h;
+    if (greet_cache_load_random(&buf, &h) < 0)
+        return -1;
+
+    if (!app->player_initialized)
+    {
+        if (audio_player_init(&app->player, (int)h.sample_rate, 1) != 0)
+        {
+            free(buf);
+            PLOG_W("GREET", "播放器初始化失败, 回退云端唤醒回复");
+            return -1;
+        }
+        app->player_initialized = 1;
+        audio_player_set_volume(&app->player, 60);
+    }
+    else if (app->player.sample_rate != (int)h.sample_rate)
+    {
+        audio_player_set_sample_rate(&app->player, (int)h.sample_rate);
+    }
+
+    g_greet_play_file = buf;
+    g_greet_play_hdr = h;
+    g_greet_play_abort = 0;
+    g_greet_play_finished = 0;
+    g_greet_play_go = 0;
+    g_greet_kick_at_ms = 0;
+    g_greet_play_running = 1;
+    g_cached_greet_active = 1;
+    g_cached_greet_audio_done = 0;
+    g_cached_greet_proto_ready = 0;
+
+    app->player.aborted = false;
+    app->player.ts_queue = NULL; /* 缓存帧 timestamp=0，不污染云端时间戳队列 */
+    audio_player_reset_decoder(&app->player);
+    if (audio_player_start(&app->player) != 0)
+    {
+        PLOG_W("GREET", "播放器启动失败, 回退云端唤醒回复");
+        g_cached_greet_active = 0;
+        g_greet_play_running = 0;
+        g_greet_play_file = NULL;
+        free(buf);
+        return -1;
+    }
+    app->last_tts_audio_ms = get_time_ms();
+    if (app->recorder_initialized)
+    {
+        audio_precache_stop(&app->recorder_mod.precache);
+        if (audio_recorder_module_is_sending(&app->recorder_mod))
+            audio_recorder_module_stop_sending(&app->recorder_mod);
+    }
+    if (pthread_create(&g_greet_play_thread, NULL, greet_play_thread_func, NULL) != 0)
+    {
+        PLOG_W("GREET", "缓存播放线程创建失败, 回退云端唤醒回复");
+        audio_player_stop(&app->player);
+        g_cached_greet_active = 0;
+        g_greet_play_running = 0;
+        g_greet_play_file = NULL;
+        free(buf);
+        return -1;
+    }
+    state_machine_transition(&app->sm, kStateSpeaking);
+    PLOG_I("GREET", "本地缓存唤醒回复准备播放: %u帧 %ums sr=%u text='%s'",
+           (unsigned)h.count, (unsigned)h.frame_ms, (unsigned)h.sample_rate, (unsigned)h.text);
+    return 0;
+}
+
+/* 亮屏/眼睛画面就绪后再留出一段动画时间，随后才放行缓存音频线程 */
+static void greet_playback_kick(void)
+{
+    if (g_cached_greet_active && g_greet_play_running)
+    {
+        g_greet_kick_at_ms = get_time_ms() + GREET_START_DELAY_MS;
+        PLOG_I("GREET", "眼睛画面就绪, 延迟 %dms 后播放缓存语音", GREET_START_DELAY_MS);
+    }
+}
+
+static void greet_cached_reset(app_context_t *app)
+{
+    (void)app;
+    g_cached_greet_active = 0;
+    g_cached_greet_audio_done = 0;
+    g_cached_greet_proto_ready = 0;
+    greet_play_join_and_free();
+}
+
+static void greet_cache_tick(app_context_t *app)
+{
+    if (g_greet_capturing && get_time_ms() > g_greet_cap_deadline_ms)
+    {
+        PLOG_W("GREET", "云端唤醒回复等待超时, 取消缓存");
+        greet_capture_reset();
+    }
+    if (g_cached_greet_active && g_greet_play_running &&
+        !g_greet_play_go && g_greet_kick_at_ms &&
+        get_time_ms() >= g_greet_kick_at_ms)
+    {
+        if (g_greet_play_hdr.text[0])
+            subtitle_set(SUBTITLE_TYPE_TTS, g_greet_play_hdr.text);
+        g_greet_kick_at_ms = 0;
+        g_greet_play_go = 1;
+    }
+    if (!g_cached_greet_active || !g_greet_play_finished)
+        return;
+    if (g_greet_play_running)
+        return;
+    g_greet_play_finished = 0;
+    greet_play_join_and_free();
+    g_cached_greet_audio_done = 1;
+    app->last_tts_audio_ms = get_time_ms();
+    if (app->player_initialized)
+        audio_player_stop(&app->player);
+    subtitle_finish_typing();
+    subtitle_schedule_hide(SUBTITLE_HIDE_MS);
+    PLOG_I("GREET", "本地缓存唤醒回复播放完成 proto_ready=%d", g_cached_greet_proto_ready);
+    if (g_cached_greet_proto_ready && protocol_handler_is_connected(&app->proto))
+    {
+        greet_cached_enter_listening(app);
+    }
+    else
+    {
+        subtitle_show_status("小智正在思考…");
+    }
+}
+
 static void on_proto_audio(audio_packet_t *packet, void *user_data)
 {
     app_context_t *app = (app_context_t *)user_data;
     if (!app || !packet)
         return;
+
+    if (g_cached_greet_active)
+    {
+        PLOG_D("PROTO", "缓存唤醒回复播放期间忽略云端音频, size=%d", packet->payload_size);
+        return;
+    }
 
     tts_audio_count++;
 
@@ -1163,6 +1798,9 @@ static void on_proto_audio(audio_packet_t *packet, void *user_data)
                packet->timestamp, packet->payload_size);
         return;
     }
+
+    if (g_greet_capturing)
+        greet_capture_add(packet->payload, packet->payload_size);
 
     xiaozhi_state_t state = state_machine_get_state(&app->sm);
 
@@ -1224,9 +1862,17 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
         {
             if (app->player.sample_rate != app->proto.server_sample_rate)
             {
-                PLOG_I("PROTO", "采样率变化: %d -> %d, 重建解码器",
-                       app->player.sample_rate, app->proto.server_sample_rate);
-                audio_player_set_sample_rate(&app->player, app->proto.server_sample_rate);
+                if (g_cached_greet_active)
+                {
+                    PLOG_I("PROTO", "采样率变化: %d -> %d, 缓存播放中延迟切换",
+                           app->player.sample_rate, app->proto.server_sample_rate);
+                }
+                else
+                {
+                    PLOG_I("PROTO", "采样率变化: %d -> %d, 重建解码器",
+                           app->player.sample_rate, app->proto.server_sample_rate);
+                    audio_player_set_sample_rate(&app->player, app->proto.server_sample_rate);
+                }
             }
             app->player.ts_queue = &app->proto.ts_queue;
         }
@@ -1262,7 +1908,17 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
             audio_recorder_module_set_proto(&app->recorder_mod, &app->proto);
         }
 
-        state_machine_transition(&app->sm, kStateListening);
+        if (g_cached_greet_active)
+        {
+            g_cached_greet_proto_ready = 1;
+            PLOG_I("GREET", "云端连接就绪, 等待本地缓存唤醒回复播完再进入聆听");
+            if (g_cached_greet_audio_done)
+                greet_cached_enter_listening(app);
+        }
+        else
+        {
+            state_machine_transition(&app->sm, kStateListening);
+        }
     }
     else if (strcmp(type_str, "tts") == 0)
     {
@@ -1288,9 +1944,16 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
                 audio_player_reset_decoder(&app->player);
                 if (cur != kStateSpeaking)
                 {
-                    state_machine_transition(&app->sm, kStateSpeaking);
+                    /* 云端 tts start 早于首句音频到达（LLM/TTS 生成中）。
+                     * 此处不提前切 Speaking/表情动画，也不提前开播放轨道；
+                     * 等 on_proto_audio 收到首包音频时再切 Speaking 并立即播放，
+                     * 避免“动画先出来、声音过一会儿才响”。 */
+                    subtitle_show_status("小智正在思考…");
                 }
-                audio_player_start(&app->player);
+                else
+                {
+                    audio_player_start(&app->player);
+                }
             }
         }
         else if (strcmp(state_str, "stop") == 0)
@@ -1302,14 +1965,24 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
             else
             {
                 PLOG_I("PROTO", "TTS 结束 (正常完成)");
+                if (g_greet_capturing)
+                    greet_capture_save(app->proto.server_sample_rate, app->proto.server_frame_duration);
                 bool wait_play = (app->listening_mode != LISTENING_MODE_REALTIME);
                 audio_player_stop_with_wait(&app->player, wait_play);
                 /* 打字机兜底完成(末句音频播完后整句必然显示完), 并安排延迟清屏 */
                 subtitle_finish_typing();
                 subtitle_schedule_hide(SUBTITLE_HIDE_MS);
                 xiaozhi_state_t cur_state = state_machine_get_state(&app->sm);
-                if (cur_state != kStateCleaning)
+                if (platform_song_has_pending())
                 {
+                    PLOG_I("PROTO", "TTS 结束且有待播歌曲: 先结束本轮会话, 回到 Idle 后播放");
+                    if (cur_state != kStateCleaning)
+                        state_machine_transition(&app->sm, kStateCleaning);
+                }
+                else if (cur_state != kStateCleaning)
+                {
+                    if (cur_state != kStateSpeaking)
+                        subtitle_show_status("小智正在聆听");
                     state_machine_transition(&app->sm, kStateListening);
                 }
             }
@@ -1321,6 +1994,8 @@ static void on_proto_json(const char *json, size_t len, void *user_data)
             PLOG_I("PROTO", "TTS sentence_start: text='%.64s'", tts_text);
             if (tts_text[0])
             {
+                if (g_greet_capturing)
+                    greet_capture_text(tts_text);
                 subtitle_set(SUBTITLE_TYPE_TTS, tts_text);
             }
         }
@@ -1756,7 +2431,9 @@ static void *connect_thread_func(void *arg)
 
     app->connecting = 0;
     app->connect_thread_active = 0;
-    state_machine_transition(&app->sm, kStateConnecting);
+    /* 缓存唤醒回复播放中状态已是 Speaking，不能再切回 Connecting（会重复起连接线程） */
+    if (!g_cached_greet_active)
+        state_machine_transition(&app->sm, kStateConnecting);
 
     PLOG_I("CONN", "连接线程完成");
     return NULL;
@@ -2161,6 +2838,9 @@ static void do_session_cleanup(app_context_t *app, uint64_t now, uint64_t prev_s
 
     app->last_cleaning_end_time_ms = now;
     app->in_session = 0;
+    greet_capture_cancel();
+    if (g_cached_greet_active || g_greet_play_running || g_greet_play_file)
+        greet_cached_reset(app);
 
     if (app->proto_initialized)
     {
@@ -2311,7 +2991,8 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
                 if (wi == last_wake_idx) wi = (wi + 1) % wn;
                 last_wake_idx = wi;
                 PLOG_I("WAKEUP", "小智唤醒回复提示词: %s", wake_texts[wi]);
-                protocol_handler_send_wake_detected(&app->proto, wake_texts[wi]);
+                if (protocol_handler_send_wake_detected(&app->proto, wake_texts[wi]) == 0)
+                    greet_capture_begin();
             }
             if (app->listening_mode == LISTENING_MODE_REALTIME && from == kStateSpeaking)
             {
@@ -2417,7 +3098,10 @@ static void on_state_changed(xiaozhi_state_t from, xiaozhi_state_t to, void *use
             audio_precache_stop(&app->recorder_mod.precache);
             audio_recorder_module_stop_sending(&app->recorder_mod);
         }
-        /* 停止并释放播放器音轨 */
+        /* 停止缓存播放线程/抓包，再停止并释放播放器音轨 */
+        greet_capture_cancel();
+        if (g_cached_greet_active || g_greet_play_running || g_greet_play_file)
+            greet_cached_reset(app);
         if (app->player_initialized)
         {
             audio_player_stop(&app->player);
@@ -2443,6 +3127,15 @@ static void check_timeouts(app_context_t *app)
 {
     uint64_t now = get_time_ms();
     xiaozhi_state_t state = state_machine_get_state(&app->sm);
+
+    /* 缓存唤醒回复播放期间也在等云端 hello；超时则走清理 */
+    if (g_cached_greet_active && !g_cached_greet_proto_ready && app->in_session &&
+        now - app->session_start_ms > HELLO_TIMEOUT_MS + 5000)
+    {
+        PLOG_W("TIMEOUT", "缓存唤醒等待云端连接超时");
+        state_machine_transition(&app->sm, kStateCleaning);
+        return;
+    }
 
     /* 会话总超时检查（Speaking状态下TTS活跃时暂停计时） */
     if (app->in_session && now - app->session_start_ms > g_app.session_timeout_ms)
@@ -2597,6 +3290,13 @@ static void process_pending_wakeup(app_context_t *app)
         return;
     }
     app->pending_wakeup = 0;
+    /* 唤醒小智时先停掉正在播放的歌曲/提示音并取消待播，避免歌声盖住对话 */
+    if (platform_media_is_playing() || platform_song_has_pending())
+    {
+        platform_song_cancel();
+        platform_media_stop();
+        PLOG_I("WAKEUP", "已停止正在播放的歌曲/提示音");
+    }
 
     xiaozhi_state_t state = state_machine_get_state(&app->sm);
     int was_screen_off = display_ctrl_is_off();
@@ -2607,6 +3307,8 @@ static void process_pending_wakeup(app_context_t *app)
     {
         PLOG_I("WAKEUP", "Speaking 中检测到用户打断!");
         g_wake_interrupt_ms = get_time_ms();
+        if (!suppress_broadcast)
+            launch_wiki_for_voice();
         if (suppress_broadcast)
             display_ctrl_wake_display("voice-interrupt");
         else
@@ -2697,6 +3399,7 @@ static void process_pending_wakeup(app_context_t *app)
     app->last_wakeup_ms = now;
     app->in_session = 1;
     app->session_start_ms = now;
+    greet_capture_cancel();
     app->wake_audio_gate_until_ms = 0; /* 原厂 say_hi 已静音；云端唤醒回复由 sair Speaking 播放，无需固定 1.2s 上行延迟 */
 
     if (app->recorder_initialized && app->precache_enabled)
@@ -2704,6 +3407,10 @@ static void process_pending_wakeup(app_context_t *app)
         audio_precache_start(&app->recorder_mod.precache);
         PLOG_I("WAKEUP", "音频预缓存已启动, 唤醒后音频将被缓存");
     }
+
+    /* 尽早异步请求 manager 启动 wiki 场景，与亮屏/建连并行，避免串行等待拖慢唤醒 */
+    if (!suppress_broadcast)
+        launch_wiki_for_voice();
 
     if (suppress_broadcast)
         display_ctrl_wake_display("voice-wake");
@@ -2717,8 +3424,17 @@ static void process_pending_wakeup(app_context_t *app)
     }
 
     state_machine_transition(&app->sm, kStateConnecting);
-    if (!suppress_broadcast)
+
+    if (!suppress_broadcast) {
+        int cached_greet_started = (greet_cache_start(app) == 0);
+        if (cached_greet_started) {
+            PLOG_I("WAKEUP", "使用本地缓存播放小智唤醒回复");
+        }
         display_ctrl_wake_voice_finish("voice-wake");
+        if (cached_greet_started) {
+            greet_playback_kick();
+        }
+    }
 }
 
 /**
@@ -3338,6 +4054,12 @@ int main(int argc, char *argv[])
     /* 初始化触摸按键模块 */
     ret = touch_key_init(&app->touch_key, on_key_event, app);
     PLOG_I("INIT", "touch_key_init 返回值=%d", ret);
+
+    /* 重力感应：摇一摇联动小智语音唤醒/打断/停歌（阻塞读，静止零唤醒） */
+    if (gravity_sensor_start() == 0)
+        PLOG_I("INIT", "gravity_sensor_start 成功");
+    else
+        PLOG_W("INIT", "gravity_sensor_start 失败（不影响其他功能）");
     heap_check("post-touch");
 
     /* 初始化MCP设备控制模块 */
@@ -3513,6 +4235,9 @@ int main(int argc, char *argv[])
                 }
             }
         }
+
+        /* 唤醒回复缓存: 抓包超时/本地缓存播放完成推进状态 */
+        greet_cache_tick(app);
 
         /* 字幕打字机推进 + 自动清屏 */
         subtitle_typing_tick();
@@ -3742,13 +4467,9 @@ int main(int argc, char *argv[])
             if (stat("/tmp/sair_rebroadcast_awake", &trigger_st) == 0)
             {
                 unlink("/tmp/sair_rebroadcast_awake");
-                xiaozhi_state_t st = state_machine_get_state(&app->sm);
-                if (st == kStateConnecting || st == kStateListening || st == kStateSpeaking)
-                {
-                    PLOG_I("IPC", "xclock resumed launcher, rebroadcast MSG_SAIR_AWAKE (state=%s)",
-                           state_machine_get_state_name(st));
-                    broadcast_sair_awake(0);
-                }
+                /* 首次 0x235 已进入 launcher 消息队列，恢复后会被处理并播放一次原厂本地唤醒音。
+                 * 这里不再补发 0x235，避免 launcher 收到两次而播两遍唤醒提示音。 */
+                PLOG_I("IPC", "xclock resumed launcher; skip duplicate MSG_SAIR_AWAKE (keep single wake sound)");
             }
         }
 
@@ -3773,6 +4494,22 @@ int main(int argc, char *argv[])
                     int changed = config_manager_reload(&app->config);
                     (void)changed;
                 }
+            }
+        }
+
+        /* 唱歌歌曲：会话清理进入 Idle 后再起播；若工具调用后没有 TTS 回复，
+         * Listening 等待 3 秒自动结束会话，避免把播放中的歌声上行当用户说话 */
+        if (platform_song_has_pending())
+        {
+            xiaozhi_state_t ps = state_machine_get_state(&app->sm);
+            if (ps == kStateIdle)
+            {
+                platform_song_play_pending();
+            }
+            else if (ps == kStateListening && platform_song_pending_elapsed_ms() >= 3000)
+            {
+                PLOG_I("PW", "待播歌曲 3 秒无 TTS 回复，结束会话后播放");
+                state_machine_transition(&app->sm, kStateCleaning);
             }
         }
 

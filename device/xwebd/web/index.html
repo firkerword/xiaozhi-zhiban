@@ -87,6 +87,7 @@ button,input,select,textarea{font-family:inherit}
 .sticker img{display:block;width:100%;aspect-ratio:1/1;object-fit:contain;image-rendering:pixelated;background:#000;border-radius:6px}
 .form-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px 11px}
 .field{display:flex;flex-direction:column;gap:6px;font-size:12.5px;color:var(--dim);min-width:0}
+.field.disabled{opacity:.42;pointer-events:none}
 .field input,.field select,.input{width:100%;height:38px;background:var(--input-bg);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:0 10px;font-size:13.5px;line-height:1.2;outline:none;min-width:0}
 .field input:focus,.field select:focus,.input:focus{border-color:var(--accent)}
 .range{display:flex;align-items:center;gap:10px}
@@ -303,17 +304,21 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
           <div class="clock-section-title">待机与省电</div>
           <div class="form-grid cols2">
             <label class="field">待机时钟功能<span class="switch-field"><span>自动进入待机时钟</span><input id="clkEnabled" class="switch" type="checkbox" checked></span></label>
+            <label class="field">常亮不熄屏<span class="switch-field"><span>常亮时钟</span><input id="clkClockAlways" class="switch" type="checkbox"></span></label>
+            <label class="field">休眠模式<span class="switch-field"><span>深度休眠</span><input id="clkSleepMode" class="switch" type="checkbox" checked></span></label>
+            <label class="field">休眠等待（秒）<input id="clkSleepSec" type="number" min="5" max="3600" step="1" placeholder="60"></label>
             <label class="field">低电量省电<span class="switch-field"><span>低电量时省电</span><input id="clkPowerSave" class="switch" type="checkbox" checked></span></label>
             <label class="field">省电电量阈值（%）<input id="clkPowerPct" type="number" min="5" max="50"></label>
             <label class="field">省电显示时长（秒）<input id="clkPowerClock" type="number" min="2" max="45"></label>
           </div>
         </div>
       </div>
+      <div class="hint" id="clockPowerHint" style="margin-top:12px;line-height:1.8"></div>
       <div class="bright-pair">
-        <div>
+        <div id="clkPowerBrightBox">
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">省电模式亮度</span><b id="powerBrightPct" style="color:var(--accent);font-size:14px">--%</b></div>
           <input id="clkPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:var(--accent)">
-          <div class="hint" style="margin-top:6px">低电量省电时背光上限（1–100%），随「保存时间设置」写入</div>
+          <div class="hint" style="margin-top:6px">低电量省电时背光上限（1–100%），随「保存时间设置」写入；≤10% 临界省电自动限制约 9%</div>
         </div>
         <div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px"><span style="font-size:13px;font-weight:700">屏幕亮度</span><b id="brightPct" style="color:var(--accent);font-size:14px">--%</b></div>
@@ -559,8 +564,20 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       $('dot').classList.add('on');
       $('sub').textContent = '设备在线 · ' + (sys.wifi_ip || HOST) + ' · xwebd v' + (ver.version || '--');
       var battPct = bt.capacity != null ? bt.capacity : sys.battery_cap;
-      var clockStateMap = {normal:'正常桌面',clock:'时钟',screen_off:'息屏',settings:'设置',message:'消息',chat:'微聊'};
-      var clkTxt = clk && clk.ok ? ((clockStateMap[clk.state] || clk.state || '--') + (clk.style_name ? ' · ' + clk.style_name : '')) : '未连接';
+      var clockStateMap = {normal:'正常桌面',clock:'时钟',screen_off:'息屏',settings:'设置',message:'消息',chat:'微聊',home:'自定义桌面',alarm:'闹钟'};
+      var clkTxt = '未连接';
+      var pwrTxt = '--';
+      if(clk && clk.ok){
+        var clkState = clockStateMap[clk.state] || clk.state || '--';
+        if(clk.sleeping) clkState = '深度休眠';
+        else if(clk.clock_always && clk.state === 'clock' && !clk.critical_battery) clkState = '常亮时钟';
+        clkTxt = clkState + (clk.style_name ? ' · ' + clk.style_name : '');
+        if(clk.critical_battery) pwrTxt = '临界省电（≤10%）';
+        else if(clk.low_battery) pwrTxt = '低电量省电';
+        else if(clk.sleeping) pwrTxt = '深度休眠 · 语音唤醒暂停';
+        else if(clk.charging) pwrTxt = '充电中 · 正常';
+        else pwrTxt = '正常';
+      }
       var memTotal = Number(sys.mem_total_kb || 0), memFree = Number(sys.mem_free_kb || 0), memCached = Number(sys.mem_cached_kb || 0);
       var diskTotal = Number(sys.disk_total_kb || 0), diskUsed = Number(sys.disk_used_kb || Math.max(0, diskTotal - Number(sys.disk_free_kb || 0)));
       var memUsed = Math.max(0, memTotal - memFree - memCached);
@@ -575,7 +592,8 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         ['CPU', sys.cpu || '--'], ['CPU 占用', sys.cpu_usage != null ? sys.cpu_usage + '%' : '--'],
         envStat,
         ['运行时间', fmtUp(sys.uptime_s)], ['电量', battPct != null ? battPct + '%' : '--'],
-        ['待机时钟', clkTxt], ['语音助手', sys.assistant_running ? ('运行中 ' + (sys.assistant_version || 'Idle')) : (sys.assistant_installed ? '未运行' : '未安装')],
+        ['待机时钟', clkTxt], ['省电状态', pwrTxt],
+        ['语音助手', sys.assistant_running ? ('运行中 ' + (sys.assistant_version || 'Idle')) : (sys.assistant_installed ? '未运行' : '未安装')],
         ['内核', (sys.kernel || '--').split(' ').slice(0,3).join(' ')],
         ['内存占用', fmtMB(memUsed) + ' / ' + fmtMB(memTotal) + ' · ' + memUsePct + '%', memUsePct],
         ['存储占用', fmtMB(diskUsed) + ' / ' + fmtMB(diskTotal) + ' · ' + diskUsePct + '%', diskUsePct]
@@ -652,12 +670,44 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     }catch(e){ $('styles').innerHTML = '<div class="err" style="grid-column:1/-1">无法读取时钟风格：' + esc(e.message) + '</div>'; }
     loadBrightness();
   }
+  function clkSetDisabled(id, on){
+    var el = $(id); if(!el) return;
+    el.disabled = !!on;
+    var f = el.closest ? el.closest('.field') : null;
+    if(f) f.classList.toggle('disabled', !!on);
+  }
+  function updateClockUi(){
+    var always = !!($('clkClockAlways') && $('clkClockAlways').checked);
+    var psave = !!($('clkPowerSave') && $('clkPowerSave').checked);
+    var sleepOn = !!($('clkSleepMode') && $('clkSleepMode').checked);
+    clkSetDisabled('clkClock', always);
+    clkSetDisabled('clkPowerPct', !psave);
+    clkSetDisabled('clkPowerClock', always || !psave);
+    clkSetDisabled('clkPowerBright', !psave);
+    clkSetDisabled('clkSleepSec', !sleepOn);
+    var pbBox = $('clkPowerBrightBox');
+    if(pbBox){ pbBox.style.opacity = psave ? '' : '0.42'; pbBox.style.pointerEvents = psave ? '' : 'none'; }
+    var h = $('clockPowerHint'); if(!h) return;
+    var pct = Math.max(5, Math.min(50, Number($('clkPowerPct') && $('clkPowerPct').value) || 20));
+    var pclock = Math.max(2, Math.min(45, Number($('clkPowerClock') && $('clkPowerClock').value) || 10));
+    var sleepSec = Math.max(5, Math.min(3600, Number($('clkSleepSec') && $('clkSleepSec').value) || 60));
+    var clockSec = Math.max(2, Math.min(45, Number($('clkClock') && $('clkClock').value) || 30));
+    var lines = [];
+    lines.push(always ? '时钟显示：<b>常亮不熄屏</b>（未充电 ≤10% 时仍会强制退出常亮并进入省电）' : ('时钟显示：显示 <b>' + clockSec + '</b> 秒后息屏'));
+    if(psave) lines.push('低电量省电：未充电 ≤<b>' + pct + '%</b> 时降亮度、时钟缩短到 <b>' + pclock + '</b> 秒并关闭动画/秒刷新；≤<b>10%</b> 临界时亮度 80、时钟 5 秒、强制退出常亮、息屏 10 秒后强制休眠');
+    else lines.push('低电量省电：<b>已关闭</b>（不降亮度/不缩短显示，临界保护也不生效）');
+    lines.push(sleepOn ? ('休眠模式：息屏等待 <b>' + sleepSec + '</b> 秒后冻结语音唤醒与后台、降低 CPU，按唤醒键/触摸恢复') : '休眠模式：<b>已关闭</b>（仅未充电 ≤10% 临界时强制休眠）');
+    h.innerHTML = lines.join('<br>');
+  }
   function fillClockSettings(d){
     function sv(id,v){ var el=$(id); if(el && v != null) el.value = v; }
     sv('clkIdle', d.idle_sec != null ? d.idle_sec : 30);
     sv('clkClock', d.clock_sec != null ? d.clock_sec : 30);
     sv('clkVoiceEnd', d.voice_end_sec != null ? d.voice_end_sec : 20);
     var ce = $('clkEnabled'); if(ce) ce.checked = Number(d.enabled != null ? d.enabled : 1) !== 0;
+    var ca = $('clkClockAlways'); if(ca) ca.checked = Number(d.clock_always != null ? d.clock_always : 0) !== 0;
+    var sm = $('clkSleepMode'); if(sm) sm.checked = Number(d.sleep_mode != null ? d.sleep_mode : 1) !== 0;
+    sv('clkSleepSec', d.low_power_sec != null ? d.low_power_sec : 60);
     var cp = $('clkPowerSave'); if(cp) cp.checked = Number(d.power_save != null ? d.power_save : 1) !== 0;
     sv('clkPowerPct', d.power_save_pct != null ? d.power_save_pct : 20);
     var pbRaw = Number(d.power_save_bright != null ? d.power_save_bright : 200);
@@ -665,6 +715,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     sv('clkPowerBright', pbPct);
     var pbo = $('powerBrightPct'); if(pbo) pbo.textContent = pbPct + '%';
     sv('clkPowerClock', d.power_save_clock_sec != null ? d.power_save_clock_sec : 10);
+    updateClockUi();
   }
   async function saveClockSettings(){
     var btn = $('btnClockSave'); btnBusy(btn, true, '保存中…');
@@ -672,15 +723,24 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       await getJson(CLOCK + '/api/config', jsonOpts('POST', {
         idle_sec:Number($('clkIdle').value), clock_sec:Number($('clkClock').value),
         voice_end_sec:Number($('clkVoiceEnd').value),
-        enabled:$('clkEnabled').checked ? 1 : 0, power_save:$('clkPowerSave').checked ? 1 : 0,
+        enabled:$('clkEnabled').checked ? 1 : 0,
+        clock_always:$('clkClockAlways').checked ? 1 : 0,
+        sleep_mode:$('clkSleepMode').checked ? 1 : 0,
+        low_power_sec:Math.max(5, Math.min(3600, Number($('clkSleepSec').value) || 60)),
+        power_save:$('clkPowerSave').checked ? 1 : 0,
         power_save_pct:Number($('clkPowerPct').value),
         power_save_bright:Math.max(10, Math.min(900, Math.round(Number($('clkPowerBright').value) * 9))),
         power_save_clock_sec:Number($('clkPowerClock').value)
       }));
       btnBusy(btn, false, '保存时间设置');
-      toast('时间设置已保存'); loadStyles();
+      toast('时间设置已保存'); loadStyles(); loadStatus();
     }catch(e){ btnBusy(btn, false, '保存时间设置'); toast('保存失败：' + e.message); }
   }
+  ['clkClockAlways','clkPowerSave','clkSleepMode','clkPowerPct','clkPowerClock','clkSleepSec','clkClock'].forEach(function(id){
+    var el = $(id); if(!el) return;
+    el.addEventListener('input', updateClockUi);
+    el.addEventListener('change', updateClockUi);
+  });
   async function loadBrightness(){
     try{
       var d = await getJson('/api/backlight');

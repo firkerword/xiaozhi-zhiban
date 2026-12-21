@@ -528,8 +528,12 @@ int xwplug_handle_install(int fd, const char *body, const char *query)
     src[i] = '\0';
     if (access(src, R_OK) != 0) return send_error(fd, 404, "source not found");
 
-    /* 同名插件先卸(幂等升级) */
+    /* 先检查插件表容量，避免拷贝完才发现 table full 留下孤儿二进制 */
     xwplug_t *old = find_plug(name);
+    if (!old && g_plug_count >= XWPLUG_MAX)
+        return send_error(fd, 507, "plugin table full");
+
+    /* 同名插件先卸(幂等升级) */
     if (old) {
         stop_plug(old, 1);
         unlink(old->bin_path);

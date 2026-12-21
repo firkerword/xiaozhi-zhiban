@@ -86,8 +86,9 @@ def save_host(host):
         return False
     p = config_path()
     try:
-        p.write_text(json.dumps({"host": host}, ensure_ascii=False, indent=2) + "\n",
-                     encoding="utf-8", newline="\n")
+        # Path.write_text(newline=...) 仅 Python 3.10+ 支持，使用 open 兼容旧版 Python
+        with open(str(p), "w", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({"host": host}, ensure_ascii=False, indent=2) + "\n")
         return True
     except Exception:
         return False
@@ -384,6 +385,7 @@ def interactive_install():
     else:
         if adb:
             print("已找到 adb，但当前没有在线 USB 设备。")
+            print("若这是首次安装（设备还没有 xwebd），请检查 USB 数据线/驱动，并在设备上允许 USB 调试。")
         else:
             print("未找到 adb（请确认仓库 platform-tools 目录完整）。")
         print("将尝试无线安装（要求设备已运行 xwebd）。\n")
@@ -393,6 +395,27 @@ def interactive_install():
         if not host:
             print("已取消安装：需要输入设备 IP，或连接 USB ADB 后重试。")
             return
+        for attempt in range(3):
+            print("目标设备 IP: %s（无线安装要求设备已运行 xwebd，端口 %d）" % (host, HTTP_PORT))
+            if port_open(host, HTTP_PORT, 2.5):
+                break
+            print("无法连接设备 xwebd: http://%s:%d/" % (host, HTTP_PORT))
+            print("可能原因：使用了上次保存的旧 IP / 设备 IP 已变化、电脑与设备不在同一局域网，")
+            print("          或设备尚未安装 xwebd（首次安装必须使用 USB ADB）。")
+            if attempt >= 2:
+                print("无线安装已取消：请先设置正确的设备 IP，或改用 USB ADB 连接。")
+                return
+            if not ask_yes_no("是否重新输入设备 IP？", True):
+                print("已取消安装。")
+                return
+            new_host = prompt_for_host()
+            if not new_host:
+                print("已取消安装。")
+                return
+            host = new_host
+            save_host(host)
+        if not port_open(host, TELNET_PORT, 2.5):
+            print("设备 xwebd 在线，但 Telnet :%d 未开放；安装脚本会尝试通过 xwebd 接口临时开启后重连。" % TELNET_PORT)
 
     want_reboot = ask_yes_no("安装完成后自动重启设备使新文件生效？", True)
     if want_reboot is None:

@@ -128,6 +128,8 @@ def main():
     ap.add_argument("--clock-port", type=int, default=8090)
     ap.add_argument("--dry-run", action="store_true", help="只检查/对比 MD5，不修改设备")
     ap.add_argument("--force", action="store_true", help="忽略 MD5，强制重传所有组件")
+    ap.add_argument("--enable-wxbridge", action="store_true",
+                    help="部署/启用自定义 mqtt_handle 外壳（默认关闭；该外壳曾触发 mqtt_handle 看门狗重启）")
     ap.add_argument("--no-open", action="store_true", help="升级完成后不自动打开 Web 控制页面")
     args = ap.parse_args()
 
@@ -287,6 +289,8 @@ def main():
         else:
             log("更新 xclock（上传 -> 替换 -> supervisor 自动重启）...")
             tr.run("mkdir -p /var/upgrade/clock")
+        # 唱歌本地兼容目录（无 HAOS 用户放 MP3）；HAOS 用户的单曲下载缓存目录
+        tr.run("mkdir -p /var/upgrade/music /var/upgrade/music_cache")
             http_upload(host, args.http_port, p_xclock, "clock/xclock_new")
             tr.run("chmod 755 /var/upgrade/clock/xclock_new")
             lmd5 = md5_file(p_xclock)
@@ -388,6 +392,19 @@ def main():
             (ROOT / "device" / "alarm_reminder" / "alarm.wav", UPGRADE + "/alarm.wav", 644),
             (ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3",
              UPGRADE + "/use_limit_exhausted.mp3", 644),
+            (ROOT / "device" / "assistant" / "say_hi_mute.sh", UPGRADE + "/say_hi_mute.sh", 755),
+            (ROOT / "device" / "assistant" / "resources" / "silent_hi.wav",
+             UPGRADE + "/silent_hi.wav", 644),
+            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_0.bin",
+             UPGRADE + "/greeting_cache_0.bin", 644),
+            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_1.bin",
+             UPGRADE + "/greeting_cache_1.bin", 644),
+            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_2.bin",
+             UPGRADE + "/greeting_cache_2.bin", 644),
+            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_3.bin",
+             UPGRADE + "/greeting_cache_3.bin", 644),
+            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_4.bin",
+             UPGRADE + "/greeting_cache_4.bin", 644),
         ]
         for local_p, remote_p, mode in extras:
             upload_if_changed(local_p, remote_p, mode)
@@ -446,11 +463,14 @@ def main():
             upload_if_changed(ROOT / "device" / "xclock" / "xclock.conf",
                               UPGRADE + "/clock/xclock.conf", 644)
 
-        # ---------------- 8b) wxbridge（本地微聊后端，supervisor 布局时热更新） ----------------
+        # ---------------- 8b) wxbridge（本地微聊后端，仅显式 --enable-wxbridge 时部署/更新） ----------------
+        # 注意：自定义 mqtt_handle 外壳曾触发 mqtt_handle 看门狗超时重启，默认不再自动安装。
         p_wx_bin = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle"
         p_wx_sup = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle_supervisor"
         p_wx_html = ROOT / "device" / "wxbridge" / "index.html"
-        if p_wx_bin.exists() or p_wx_sup.exists() or p_wx_html.exists():
+        if not getattr(args, "enable_wxbridge", False):
+            log("跳过 wxbridge 自定义 mqtt_handle（默认关闭；需要时加 --enable-wxbridge）")
+        elif p_wx_bin.exists() or p_wx_sup.exists() or p_wx_html.exists():
             if p_wx_html.exists():
                 upload_if_changed(p_wx_html, UPGRADE + "/wxbridge/index.html", 644)
             rc_chk, out_chk = tr.run(
@@ -505,7 +525,8 @@ def main():
         else:
             tmp_asr = ROOT / ".upgrade_asr_patch.sh"
             try:
-                tmp_asr.write_text(ASR_PATCH_SCRIPT, encoding="utf-8", newline="\n")
+                with open(str(tmp_asr), "w", encoding="utf-8", newline="\n") as _f:
+                    _f.write(ASR_PATCH_SCRIPT)
                 http_upload(host, args.http_port, tmp_asr, ".upgrade_asr_patch.sh")
                 tr.run("chmod 755 /var/upgrade/.upgrade_asr_patch.sh")
                 rc, out = tr.run("sh /var/upgrade/.upgrade_asr_patch.sh; rm -f /var/upgrade/.upgrade_asr_patch.sh")
@@ -640,7 +661,8 @@ def main():
         # ---------------- 8d) 启动项 / 默认配置 / 菜单确认标记（与首次安装保持一致）----------------
         tmp_post = ROOT / ".upgrade_post.sh"
         try:
-            tmp_post.write_text(POST_SCRIPT, encoding="utf-8", newline="\n")
+            with open(str(tmp_post), "w", encoding="utf-8", newline="\n") as _f:
+                _f.write(POST_SCRIPT)
             if args.dry_run:
                 log("将同步 /var/upgrade/test.sh 启动项、默认配置与菜单确认标记")
             else:

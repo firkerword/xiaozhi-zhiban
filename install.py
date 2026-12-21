@@ -53,6 +53,12 @@ def log(msg):
     print("[install] " + msg, flush=True)
 
 
+def write_text_lf(path, text):
+    # Path.write_text(newline=...) 仅 Python 3.10+ 支持，旧版 Python 用 open 兼容
+    with open(str(path), "w", encoding="utf-8", newline="\n") as f:
+        f.write(text)
+
+
 def _should_open_browser(no_open=False):
     if no_open:
         return False
@@ -124,7 +130,7 @@ def stop_adb_server(adb):
     if not adb:
         return
     try:
-        subprocess.run([adb, "kill-server"], capture_output=True, timeout=8)
+        subprocess.run([adb, "kill-server"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=8)
         log("已停止 adb 后台服务，释放工具目录占用")
     except Exception:
         pass
@@ -140,10 +146,10 @@ def adb_forward_web_open(adb, serial, port=8080, timeout=120, delay=4.0):
     deadline = time.time() + timeout
     while time.time() < deadline:
         try:
-            r = subprocess.run(base + ["shell", "true"], capture_output=True, timeout=4)
+            r = subprocess.run(base + ["shell", "true"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=4)
             if r.returncode == 0:
                 subprocess.run(base + ["forward", "tcp:%d" % port, "tcp:%d" % port],
-                               capture_output=True, timeout=5)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
                 if wait_web_online("127.0.0.1", port, timeout=5, delay=0.0):
                     return True
         except Exception:
@@ -176,7 +182,7 @@ class AdbTransport:
         remote = "%s; echo %s:$?" % (cmd, marker)
         try:
             r = subprocess.run(self._base() + ["shell", remote],
-                               capture_output=True, timeout=timeout)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         except subprocess.TimeoutExpired:
             if strict:
                 raise ConnectionError("ADB shell 超时（设备可能正在重启）")
@@ -196,7 +202,7 @@ class AdbTransport:
             raise RuntimeError("创建远程目录失败: %s" % remote)
         try:
             r = subprocess.run(self._base() + ["push", str(local), tmp],
-                               capture_output=True, timeout=120)
+                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         except subprocess.TimeoutExpired:
             raise RuntimeError("ADB push 超时: %s" % local)
         if r.returncode != 0:
@@ -222,11 +228,55 @@ class NetworkTransport:
         self.sock = None
         self.connect()
 
+    def _enable_telnet_via_xwebd(self):
+        """xwebd 在线但 Telnet 未开启时，尝试通过 xwebd 接口临时开启 Telnet。"""
+        if not self._check_http():
+            return False
+        try:
+            body = json.dumps({"service": "telnet", "action": "enable"}).encode("utf-8")
+            req = urllib.request.Request(
+                "http://%s:%d/api/services/toggle" % (self.host, self.http_port),
+                data=body,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=6) as r:
+                if r.status not in (200, 201):
+                    return False
+        except Exception:
+            return False
+        time.sleep(1.0)
+        return True
+
     def connect(self):
+        s = None
+        last_err = None
         try:
             s = socket.create_connection((self.host, self.telnet_port), timeout=5)
         except OSError as e:
-            raise RuntimeError("连接设备 Telnet %s:%d 失败: %s" % (self.host, self.telnet_port, e))
+            last_err = e
+            if self._enable_telnet_via_xwebd():
+                log("设备 xwebd 在线但 Telnet 未开放，已通过 xwebd 开启 Telnet 服务并重连")
+                try:
+                    s = socket.create_connection((self.host, self.telnet_port), timeout=5)
+                except OSError as e2:
+                    last_err = e2
+        if s is None:
+            msg = "连接设备 Telnet %s:%d 失败: %s" % (self.host, self.telnet_port, last_err)
+            if self._check_http():
+                msg += (
+                    "\n设备 xwebd (http://%s:%d) 可以访问，但 Telnet:%d 仍无法连接。"
+                    "\n请在设备 Web 控制页确认 Telnet 服务已启用，或改用 USB ADB 安装。"
+                    % (self.host, self.http_port, self.telnet_port)
+                )
+            else:
+                msg += (
+                    "\n同时无法访问设备 xwebd (http://%s:%d)。请检查："
+                    "\n  1) 设备 IP 是否正确、电脑与设备是否在同一局域网（IP 可能已变化）；"
+                    "\n  2) 设备是否已安装并运行 xwebd；首次安装（还没有 xwebd）必须使用 USB ADB 连接电脑。"
+                    % (self.host, self.http_port)
+                )
+            raise RuntimeError(msg)
         s.settimeout(0.25)
         deadline = time.time() + 1.0
         while time.time() < deadline:
@@ -421,6 +471,8 @@ fi
 for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
+# 唱歌：本地兼容目录（无 HAOS 放 MP3）+ HA 单曲下载缓存目录
+mkdir -p /var/upgrade/music /var/upgrade/music_cache 2>/dev/null || true
 echo "test_sh_ok"
 '''
 
@@ -472,7 +524,7 @@ def find_running_adb():
         r = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
              "(Get-Process adb -ErrorAction SilentlyContinue | Where-Object { $_.Path } | Select-Object -First 1).Path"],
-            capture_output=True, timeout=12)
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
         for line in r.stdout.decode("utf-8", "replace").splitlines():
             line = line.strip().strip('"')
             if line and os.path.isfile(line):
@@ -481,7 +533,7 @@ def find_running_adb():
         pass
     try:
         r = subprocess.run(["wmic", "process", "where", "name='adb.exe'", "get", "ExecutablePath", "/value"],
-                           capture_output=True, timeout=12)
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=12)
         for line in r.stdout.decode("utf-8", "replace").splitlines():
             if line.lower().startswith("executablepath="):
                 p = line.split("=", 1)[1].strip()
@@ -529,7 +581,7 @@ def find_adb(arg):
 
 def adb_first_device(adb):
     try:
-        r = subprocess.run([adb, "devices"], capture_output=True, timeout=10)
+        r = subprocess.run([adb, "devices"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
     except Exception:
         return None
     out = r.stdout.decode("utf-8", "replace")
@@ -545,7 +597,7 @@ def adb_wlan_ip(adb, serial=None):
     base = [adb] + (["-s", serial] if serial else [])
     for cmd in ("ip -4 addr show wlan0 2>/dev/null", "ifconfig wlan0 2>/dev/null"):
         try:
-            r = subprocess.run(base + ["shell", cmd], capture_output=True, timeout=10)
+            r = subprocess.run(base + ["shell", cmd], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
         except Exception:
             continue
         out = (r.stdout + r.stderr).decode("utf-8", "replace")
@@ -589,6 +641,8 @@ def main():
     ap.add_argument("--telnet-port", type=int, default=23)
     ap.add_argument("--http-port", type=int, default=8080)
     ap.add_argument("--no-reboot", action="store_true", help="安装完成后不自动重启")
+    ap.add_argument("--enable-wxbridge", action="store_true",
+                    help="部署/启用自定义 mqtt_handle 外壳（默认关闭；该外壳曾触发 mqtt_handle 看门狗重启）")
     ap.add_argument("--no-menu", action="store_true", help="不安装 launcher 菜单插件")
     ap.add_argument("--no-backup", action="store_true", help="跳过安装前备份")
     ap.add_argument("--dry-run", action="store_true", help="只显示将执行的操作，不修改设备")
@@ -634,7 +688,7 @@ def main():
         else:
             if adb:
                 try:
-                    r = subprocess.run([adb, "devices"], capture_output=True, timeout=10)
+                    r = subprocess.run([adb, "devices"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
                     lines = r.stdout.decode("utf-8", "replace").strip().splitlines()
                     states = []
                     for line in lines[1:]:
@@ -688,7 +742,7 @@ def main():
     if not args.no_backup:
         tmp = ROOT / ".install_pre.sh"
         try:
-            tmp.write_text(PRE_SCRIPT, encoding="utf-8", newline="\n")
+            write_text_lf(tmp, PRE_SCRIPT)
             if args.dry_run:
                 log("将执行备份（预脚本 -> /var/upgrade/install_backup_%s）" % ts)
             else:
@@ -793,7 +847,7 @@ def main():
     # 2b. DUI libsair_asr compatibility patch (old firmware auth check workaround)
     tmp_asr = ROOT / ".install_asr_patch.sh"
     try:
-        tmp_asr.write_text(ASR_PATCH_SCRIPT, encoding="utf-8", newline="\n")
+        write_text_lf(tmp_asr, ASR_PATCH_SCRIPT)
         if args.dry_run:
             log("将应用 DUI libsair_asr.so 兼容补丁 -> /var/upgrade/libsair_asr.so")
         else:
@@ -813,6 +867,18 @@ def main():
     mp3 = ROOT / "device" / "assistant" / "resources" / "use_limit_exhausted.mp3"
     if mp3.exists():
         upload_file(transport, mp3, UPGRADE + "/use_limit_exhausted.mp3", 644, args.dry_run)
+    say_hi_sh = ROOT / "device" / "assistant" / "say_hi_mute.sh"
+    if say_hi_sh.exists():
+        upload_file(transport, say_hi_sh, UPGRADE + "/say_hi_mute.sh", 755, args.dry_run)
+    silent_hi = ROOT / "device" / "assistant" / "resources" / "silent_hi.wav"
+    if silent_hi.exists():
+        upload_file(transport, silent_hi, UPGRADE + "/silent_hi.wav", 644, args.dry_run)
+    greet_dir = ROOT / "device" / "assistant" / "resources" / "greeting_variants"
+    if greet_dir.is_dir():
+        for i in range(5):
+            gp = greet_dir / ("greeting_%d.bin" % i)
+            if gp.exists():
+                upload_file(transport, gp, UPGRADE + "/greeting_cache_%d.bin" % i, 644, args.dry_run)
 
     # 2b. battery voice reminders (low battery / full charge)
     batt_dir = ROOT / "device" / "battery_reminder"
@@ -846,9 +912,12 @@ def main():
     if xclock_meta.exists():
         upload_file(transport, xclock_meta, UPGRADE + "/plugins/xclock.json", 644, args.dry_run, quiet=True)
     # 4b. local wechat bridge (keeps original wechat.so UI, replaces dead vendor cloud)
+    # 注意：自定义 mqtt_handle 外壳曾触发 mqtt_handle 看门狗超时重启，默认不再自动安装。
     wxh = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle"
     wxs = ROOT / "device" / "wxbridge" / "prebuilt" / "mqtt_handle_supervisor"
-    if wxh.exists():
+    if not getattr(args, "enable_wxbridge", False):
+        log("跳过 wxbridge 自定义 mqtt_handle（默认关闭；需要时加 --enable-wxbridge）")
+    elif wxh.exists():
         if wxs.exists():
             upload_file(transport, wxs, UPGRADE + "/mqtt_handle", 755, args.dry_run)
             upload_file(transport, wxh, UPGRADE + "/mqtt_handle.bin", 755, args.dry_run)
@@ -896,7 +965,7 @@ def main():
     # 6. 修补 test.sh 启动项
     tmp_post = ROOT / ".install_post.sh"
     try:
-        tmp_post.write_text(POST_SCRIPT, encoding="utf-8", newline="\n")
+        write_text_lf(tmp_post, POST_SCRIPT)
         if args.dry_run:
             log("将修补 /var/upgrade/test.sh 启动项（telnetd / USB ADB / xwebd / boot_watchdog / xclock / menu_plugin_apply）")
         else:
