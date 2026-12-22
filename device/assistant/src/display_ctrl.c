@@ -18,7 +18,57 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
+#include <dirent.h>
 #include <stdint.h>
+
+/* xclock 在 CLOCK/HOME 等自定义界面会用 SIGSTOP 暂停 launcher；此时亮屏态唤醒
+ * 不应再向 msg_server 发送 0x2c30/0x2c2e 屏保退出指令，否则 launcher 恢复后会
+ * 先退出屏保画出原版桌面过渡帧，再处理 0x235 进入对话眼睛。 */
+static int launcher_is_xclock_stopped(void)
+{
+    DIR *d = opendir("/proc");
+    if (!d) return 0;
+    struct dirent *e;
+    int found = 0;
+    while ((e = readdir(d)) != NULL && !found) {
+        if (e->d_name[0] < '0' || e->d_name[0] > '9') continue;
+        char path[96], comm[32] = {0}, statbuf[256] = {0};
+        snprintf(path, sizeof(path), "/proc/%s/comm", e->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (!fgets(comm, sizeof(comm), f)) { fclose(f); continue; }
+        fclose(f);
+        comm[strcspn(comm, "\r\n")] = '\0';
+        if (strcmp(comm, "launcher") != 0) continue;
+        snprintf(path, sizeof(path), "/proc/%s/stat", e->d_name);
+        f = fopen(path, "r");
+        if (!f) continue;
+        size_t n = fread(statbuf, 1, sizeof(statbuf) - 1, f);
+        fclose(f);
+        statbuf[n] = '\0';
+        char *rp = strrchr(statbuf, ')');
+        if (rp && rp[1] == ' ' && (rp[2] == 'T' || rp[2] == 't'))
+            found = 1;
+    }
+    closedir(d);
+    return found;
+}
+
+/* xclock 在语音唤醒缓存过渡期间会创建该标记并主动关闭面板，
+ * 防止 launcher 恢复时翻出的原版桌面过渡帧被提前亮屏暴露。 */
+#define XCLOCK_VOICE_HOLD_PATH "/tmp/xclock_voice_eye_hold"
+static int xclock_voice_hold_active(void)
+{
+    struct stat st;
+    if (stat(XCLOCK_VOICE_HOLD_PATH, &st) != 0)
+        return 0;
+    if (time(NULL) - st.st_mtime > 5) {
+        unlink(XCLOCK_VOICE_HOLD_PATH);
+        return 0;
+    }
+    return 1;
+}
 
 #define BL_BASE       "/sys/class/backlight/owl_backlight/"
 #define BL_POWER      BL_BASE "bl_power"
@@ -665,10 +715,17 @@ int display_ctrl_wake_voice_begin(const char *reason)
     }
     if (!was_off) {
         key_bl_set(1);
-        /* 亮屏态可能停在 launcher 桌面/菜单/自定义 HOME/时钟，先通知 msg_server 退出再广播唤醒，
-         * 同时也要等待对话眼睛画面出现后再进入语音回复，避免声音抢在眼睛动画前。 */
-        PLOG_I("DISP", "语音唤醒等待画面 (%s): 亮屏态退出 launcher 桌面/屏保", why);
-        wake_launcher_screensaver(0);
+        /* 亮屏态可能停在 launcher 桌面/菜单/自定义 HOME/时钟。
+         * 若 launcher 正被 xclock SIGSTOP 接管（CLOCK/HOME 等），跳过屏保退出指令，
+         * 避免恢复后先画出原版桌面过渡帧；由 xclock 的缓存眼睛过渡接管。
+         * 否则仍先通知 msg_server 退出屏保再广播唤醒。 */
+        int xclock_stopped = launcher_is_xclock_stopped();
+        if (xclock_stopped) {
+            PLOG_I("DISP", "语音唤醒等待画面 (%s): xclock接管中，跳过 launcher 屏保退出指令", why);
+        } else {
+            PLOG_I("DISP", "语音唤醒等待画面 (%s): 亮屏态退出 launcher 桌面/屏保", why);
+            wake_launcher_screensaver(0);
+        }
         sys_screensaver_exit();
         sys_screensaver_forbid(1);
         if (g_dc.wake_pending) return 1;
@@ -754,6 +811,13 @@ void display_ctrl_wake_display(const char *reason)
         g_dc.manual_off = 0;
         return;
     }
+    if (xclock_voice_hold_active()) {
+        /* xclock 正在做缓存眼睛->实时眼睛过渡，面板由 xclock 控制，勿提前亮屏 */
+        g_dc.last_activity_ms = now_ms();
+        g_dc.manual_off = 0;
+        sys_screensaver_forbid(1);
+        return;
+    }
     const char *why = reason ? reason : "voice";
     int bl_off = (read_bl_power() == 1);
     int was_off = g_dc.screen_off || bl_off;
@@ -793,6 +857,8 @@ void display_ctrl_wake_display(const char *reason)
 void display_ctrl_keep_awake(void)
 {
     if (g_dc.manual_off || g_dc.wake_pending)
+        return;
+    if (xclock_voice_hold_active())
         return;
     if (read_bl_power() == 1)
     {

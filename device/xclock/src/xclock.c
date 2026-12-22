@@ -4699,6 +4699,19 @@ static int xwake_diff(const uint16_t *a, const uint16_t *b, int tol)
  * ?? pan ???????????/??? HOME???????????????
  * ???????????????????????????? launcher ??? */
 #define VOICE_UI_READY_MARKER "/tmp/sair_voice_ui_ready"
+/* 语音唤醒过渡保护：launcher 恢复后会先用原版桌面/过渡帧频繁翻页，
+ * 此时由 xclock 保持黑屏直到实时眼睛出现，并通知 sair display_ctrl 不要提前亮屏。 */
+#define XWAKE_VOICE_HOLD "/tmp/xclock_voice_eye_hold"
+
+static void xwake_voice_hold(int on)
+{
+    if (on) {
+        int fd = open(XWAKE_VOICE_HOLD, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) close(fd);
+    } else {
+        unlink(XWAKE_VOICE_HOLD);
+    }
+}
 
 #define XWAKE_TARGET_MARKER VOICE_UI_READY_MARKER
 typedef struct {
@@ -4852,6 +4865,7 @@ static uint64_t voice_wait_eyes_cached(const xwake_refs_t *refs, eye_cache_t *ca
     int live_streak = 0, cache_eye_streak = 0;
     int restores = 0, pan_changes = 0;
     int last_diff = 0, last_lum = 0, last_nb = 0;
+    int bad_frames = 0, max_bad_lum = 0;
     int last_pan = fb_read_pan_page();
     while (mono_ms() - t0 < 1600) {
         if (!g_fb || cache_page < 0) break;
@@ -4891,7 +4905,12 @@ static uint64_t voice_wait_eyes_cached(const xwake_refs_t *refs, eye_cache_t *ca
              * 与缓存不同的实时眼睛帧才接管，避免把初始缓存镜像误判为实时画面。 */
             int differs_cache = (xwake_diff(cur, cache->sig, 10) > 4);
             last_diff = d; last_lum = lum; last_nb = nb;
-            if (changed && differs_cache && xwake_eye_like(lum, nb, cyan)) {
+            int eye_like = xwake_eye_like(lum, nb, cyan);
+            if (differs_cache && !eye_like) {
+                bad_frames++;
+                if (lum > max_bad_lum) max_bad_lum = lum;
+            }
+            if (changed && differs_cache && eye_like) {
                 live_streak++;
                 if (live_streak >= 2) { target = other; break; }
             } else {
@@ -4909,8 +4928,8 @@ static uint64_t voice_wait_eyes_cached(const xwake_refs_t *refs, eye_cache_t *ca
     if (target_out) *target_out = target;
     if (forced_out) *forced_out = pan_changes;
     uint64_t waited = mono_ms() - t0;
-    log_msg("voice eye wait(cached): %llums target=%d restores=%d pan_changes=%d other(diff=%d lum=%d nb=%d)",
-            (unsigned long long)waited, target, restores, pan_changes,
+    log_msg("voice eye wait(cached): %llums target=%d restores=%d pan_changes=%d bad=%d maxbadlum=%d other(diff=%d lum=%d nb=%d)",
+            (unsigned long long)waited, target, restores, pan_changes, bad_frames, max_bad_lum,
             last_diff, last_lum, last_nb);
     return waited;
 }
@@ -4982,7 +5001,9 @@ static void leave_clock_to_voice_wake(const char *reason)
     unlink(VOICE_UI_READY_MARKER);
     eye_cache_t cache;
     int cache_used = (eye_cache_open(&cache) == 0 && eye_cache_show(&cache) == 0);
-    if (!cache_used) write_sysfs_int(BL_POWER, 1);
+    if (!cache_used) {
+        write_sysfs_int(BL_POWER, 1);
+    }
     fb_backup_free();
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
@@ -5049,7 +5070,9 @@ static void leave_home_to_voice_wake(const char *reason)
     unlink(VOICE_UI_READY_MARKER);
     eye_cache_t cache;
     int cache_used = (eye_cache_open(&cache) == 0 && eye_cache_show(&cache) == 0);
-    if (!cache_used) write_sysfs_int(BL_POWER, 1);
+    if (!cache_used) {
+        write_sysfs_int(BL_POWER, 1);
+    }
     fb_backup_free();
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
@@ -5191,6 +5214,7 @@ static void wake_from_external_backlight(void)
 
 static void cleanup_on_exit(void)
 {
+    xwake_voice_hold(0);
     sleep_mode_leave("exit");
     if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_HOME) {
         fb_backup_restore_free();
