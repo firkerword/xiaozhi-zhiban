@@ -428,7 +428,7 @@ def diagnose(tr, host, http_port, via_adb):
     if not wake_res_ok:
         info["warnings"].append("wake_resource_missing")
 
-    _rc_m, mout = tr.run("awk '($1 ~ /^\\/var\\/upgrade\\// || $1 ~ /^\\/tmp\\//) && ($2==\"/usr/lib/libsair_asr.so\" || $2 ~ /^\\/usr\\/local\\/resource\\/duilite/) {printf \"%s%s\\n\", \"MNT\", \"LINE:\"$0}' /proc/mounts 2>/dev/null | head -n 5")
+    _rc_m, mout = tr.run("awk '($1==\"/dev/nand0p5\" || $1 ~ /^\\/var\\/upgrade\\// || $1 ~ /^\\/tmp\\//) && ($2==\"/usr/lib/libsair_asr.so\" || $2 ~ /^\\/usr\\/local\\/resource\\/duilite/) {printf \"%s%s\\n\", \"MNT\", \"LINE:\"$0}' /proc/mounts 2>/dev/null | head -n 5")
     conflict_mounts = []
     for ln in (mout or "").replace("\r", "").splitlines():
         if not ln.startswith("MNTLINE:"):

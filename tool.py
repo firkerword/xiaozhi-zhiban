@@ -451,7 +451,7 @@ def check_device(host):
             else:
                 print("  [提示] 日志中未找到语音唤醒/ASR 相关记录（可刷机/重启后再看）")
 
-            bind_n = _tr_count(tr, "BIND", "awk '$1 ~ /^\\/var\\/upgrade\\// && $2 !~ /^\\/usr\\/local\\/resource\\/say_hi_wav\\// {n++} END{print n+0}' /proc/mounts 2>/dev/null")
+            bind_n = _tr_count(tr, "BIND", "awk '($1==\"/dev/nand0p5\" || $1 ~ /^\\/var\\/upgrade\\//) && $2!=\"/var/upgrade\" && $2 !~ /^\\/usr\\/local\\/resource\\/say_hi_wav\\// && $2 !~ /^\\/usr\\/local\\/resource\\/swf\\// && $2 !~ /^\\/usr\\/local\\/resource\\/launcher\\// && $2 !~ /^\\/usr\\/lib\\/(after_sales|enshrine|recommand|evaluation)\\.so$/ {n++} END{print n+0}' /proc/mounts 2>/dev/null")
             if bind_n > 0:
                 print("  [警告] 检测到 %d 个旧插件绑定挂载（可能来自之前安装的其他改造版本，建议重装/重启清理）" % bind_n)
                 warns += 1
@@ -492,7 +492,7 @@ def check_device(host):
 def interactive_install():
     print("\n================ 一键刷机（新手向导） ================")
     print("适用：第一次刷机 / 完整重装 / 设备之前装过其他类似插件")
-    print("流程：检查安装包 -> 连接设备 -> 备份旧文件 -> 覆盖标准组件 -> 自动重启 -> 打开控制台\n")
+    print("流程：检查安装包 -> 连接设备 -> 清空旧改造回原厂状态 -> 刷入标准组件 -> 自动重启 -> 打开控制台\n")
 
     # 1) 本地安装包完整性检查
     profile = None
@@ -543,11 +543,13 @@ def interactive_install():
             return
         save_host(host)
 
-    print("\n即将执行一键刷机：")
-    print("  - 自动备份设备原有配置/文件（不删除个人数据、歌曲、微聊记录）")
-    print("  - 检测并处理旧版类似插件/旧启动项，覆盖为本分享包标准组件")
-    print("  - 完成后自动重启设备，并尝试自动打开控制台网页\n")
-    if not ask_yes_no("确认开始一键刷机？", True):
+    print("\n即将执行一键刷机（原厂化清理后再刷）：")
+    print("  - 卸载旧插件绑定挂载、停止旧辅助服务、清空 /var/upgrade 旧改造/旧插件/旧配置/旧日志")
+    print("  - 不创建备份；旧歌曲、微聊记录、旧小智/MCP 配置会被清除，刷完后按教程重新绑定和设置")
+    print("  - 只清空 /var/upgrade 用户改造分区，不会重写原厂只读系统/内核")
+    print("  - 完成后自动重启设备，并尝试自动打开控制台网页")
+    print("  （如必须保留旧数据，可在命令行使用 install.py --host <IP> --keep-data）\n")
+    if not ask_yes_no("确认开始一键刷机（将清空旧改造且不备份）？", True):
         print("已取消安装。")
         return
 
@@ -669,11 +671,12 @@ def print_help():
 
 菜单说明：
   1. 一键刷机（首次安装 / 完整重装）
-     自动完成：安装包检查 → 连接设备 → 检查旧改造环境并备份 →
-      部署 xwebd / sair / xclock / 插件 / 启动项 → 自动重启 → 打开网页。
+     自动完成：安装包检查 → 连接设备 → 检查旧改造环境 → 卸载旧插件挂载、
+      清空 /var/upgrade 到原厂状态（不备份旧数据/旧插件）→ 部署 xwebd / sair / xclock /
+      插件 / 启动项 → 自动重启 → 打开网页。
      首次刷机/设备没有 xwebd 必须用 USB；已装过本工具的可输入 IP 无线刷机。
-     设备之前装过其他类似插件也没关系：会备份旧配置、清理重复启动项并覆盖标准组件，
-     不会删除个人数据/歌曲/微聊记录；刷完若唤醒异常请用 3 异常修复。
+     设备之前装过其他类似插件也没关系：会被清掉再刷标准组件，不会重写原厂只读系统/内核；
+     旧歌曲/微聊/旧配置会被清除，刷完按教程重新绑定；如必须保留数据可命令行加 --keep-data。
 
   2. 一键更新（无线热升级）
      不用重启设备，只上传有变化的核心组件。先选择“仅检查差异”可只读对比。

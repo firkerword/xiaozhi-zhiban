@@ -223,7 +223,7 @@ def audit_existing(transport, args):
             break
     core_n = count_token("CORE", "for f in sair xwebd clock/xclock menu_plugin_apply.sh; do [ -f /var/upgrade/$f ] && echo x; done | wc -l")
     plug_n = count_token("PLUG", "ls /var/upgrade/plugins/xwplug-* 2>/dev/null | wc -l")
-    mount_n = count_token("MOUNT", "awk '$1 ~ /^\\/var\\/upgrade\\// && $2 !~ /^\\/usr\\/local\\/resource\\/say_hi_wav\\// {n++} END{print n+0}' /proc/mounts 2>/dev/null")
+    mount_n = count_token("MOUNT", "awk '($1==\"/dev/nand0p5\" || $1 ~ /^\\/var\\/upgrade\\//) && $2!=\"/var/upgrade\" && $2 !~ /^\\/usr\\/local\\/resource\\/say_hi_wav\\// && $2 !~ /^\\/usr\\/local\\/resource\\/swf\\// && $2 !~ /^\\/usr\\/local\\/resource\\/launcher\\// && $2 !~ /^\\/usr\\/lib\\/(after_sales|enshrine|recommand|evaluation)\\.so$/ {n++} END{print n+0}' /proc/mounts 2>/dev/null")
     _, tsh_out = r("awk '{printf \"%s%s\\n\", \"TSH\", \"TAG:\"$0}' /var/upgrade/test.sh 2>/dev/null")
     unknown_lines = []
     for ln in tsh_out.splitlines():
@@ -496,6 +496,75 @@ class NetworkTransport:
                 pass
 
 
+CLEAN_FACTORY_SCRIPT = r"""#!/bin/sh
+# 一键刷机：先清理为原厂状态（仅清空 /var/upgrade 用户改造分区 + 卸载增强挂载 + 重置默认唤醒词）
+# 不重写原厂只读 rootfs / 内核 / 系统分区；xwebd 进程保留用于继续 HTTP 上传，重启后加载新组件。
+echo "[clean] start"
+
+# 1) 卸载之前改造/插件对原厂系统文件的绑定挂载（重启也会消失，这里立即卸掉以恢复原厂文件）
+for m in \
+  /usr/lib/after_sales.so \
+  /usr/lib/enshrine.so \
+  /usr/lib/recommand.so \
+  /usr/lib/evaluation.so \
+  /usr/local/resource/launcher/s800480_style_1/launcher_zh_CN.str \
+  /tmp/eyes_orig \
+  /usr/local/resource/say_hi_wav/tts_hi_0.wav \
+  /usr/local/resource/say_hi_wav/tts_hi_1.wav \
+  /usr/local/resource/say_hi_wav/tts_hi_2.wav \
+  /usr/local/resource/say_hi_wav/tts_hi_3.wav \
+  /usr/local/resource/say_hi_wav/tts_hi_4.wav \
+  /usr/local/resource/say_hi_wav/tts_hi_5.wav; do
+  umount "$m" 2>/dev/null || busybox umount "$m" 2>/dev/null
+done
+for m in $(awk '$1=="/dev/nand0p5" || $1 ~ /^\/var\/upgrade\// {print $2}' /proc/mounts 2>/dev/null); do
+  case "$m" in
+    /var/upgrade) continue ;;
+    /usr/lib/*|/usr/local/resource/*|/tmp/eyes_orig|/system/*)
+      umount "$m" 2>/dev/null || busybox umount "$m" 2>/dev/null ;;
+  esac
+done
+
+# 2) 停止旧版扩展辅助进程（保留 xwebd/telnetd 以便继续上传；不杀 manager 监管的 sair/launcher 等）
+touch /var/upgrade/clock/.xclock_stop 2>/dev/null || true
+for p in $(ps w 2>/dev/null | grep -E 'xclock_supervisor|boot_watchdog|memwatch\.sh|eventlogd' | grep -v grep | awk '{print $1}'); do
+  kill "$p" 2>/dev/null
+done
+sleep 1
+for p in $(pidof xclock); do
+  kill -TERM "$p" 2>/dev/null
+done
+for p in $(ps w 2>/dev/null | grep -E '/plugins/xwplug-|xwplug-[a-z]' | grep -v grep | awk '{print $1}'); do
+  kill "$p" 2>/dev/null
+done
+sleep 1
+# 如果 xclock 被杀时 launcher/sair 处于暂停态，恢复它们，避免看门狗超时
+for p in $(pidof launcher) $(pidof sair_main) $(pidof sair); do
+  st=$(awk '{print $3}' /proc/$p/stat 2>/dev/null)
+  [ "$st" = "T" ] && kill -CONT "$p" 2>/dev/null
+done
+
+# 3) 清空 /var/upgrade 改造分区内容（保留挂载点和原厂空的 download 目录），不创建备份
+for x in /var/upgrade/*; do
+  case "$x" in
+    /var/upgrade/download) continue ;;
+  esac
+  rm -rf "$x" 2>/dev/null
+done
+for x in /var/upgrade/.[!.]* /var/upgrade/..?*; do
+  [ -e "$x" ] && rm -rf "$x" 2>/dev/null
+done
+
+# 4) 清理 /tmp 旧运行态文件（重启后 tmpfs 也会清空）
+rm -f /tmp/saveprofile.txt /tmp/sair_*.json /tmp/sair_*.pid /tmp/sair_voice_ui_ready /tmp/xiaozhi_wakeup_trigger /tmp/eyes_orig 2>/dev/null
+rm -rf /tmp/eyes_merged /tmp/xwplug 2>/dev/null
+
+sync
+mkdir -p /var/upgrade 2>/dev/null || true
+echo "[clean] factory state cleared (only download kept)"
+exit 0
+"""
+
 PRE_SCRIPT = r'''#!/bin/sh
 TS="$1"
 BK="/var/upgrade/install_backup_$TS"
@@ -743,6 +812,8 @@ def main():
                     help="部署/启用自定义 mqtt_handle 外壳（默认关闭；该外壳曾触发 mqtt_handle 看门狗重启）")
     ap.add_argument("--no-menu", action="store_true", help="不安装 launcher 菜单插件")
     ap.add_argument("--no-backup", action="store_true", help="跳过安装前备份")
+    ap.add_argument("--keep-data", action="store_true",
+                    help="保留旧数据/配置并备份（默认一键刷机先清空 /var/upgrade 到原厂状态，不备份）")
     ap.add_argument("--allow-missing-profile", action="store_true",
                     help="允许缺少 saveprofile.txt 继续安装（旧固件可能导致语音唤醒失败，仅开发者使用）")
     ap.add_argument("--dry-run", action="store_true", help="只显示将执行的操作，不修改设备")
@@ -837,6 +908,31 @@ def main():
         log("环境检查异常（继续安装）: %s" % e)
 
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
+    clean_factory = not getattr(args, "keep_data", False)
+    if clean_factory:
+        if args.dry_run:
+            log("将执行原厂化清理：卸载旧插件绑定挂载、停止旧辅助进程、清空 /var/upgrade 旧改造/旧配置/旧插件（保留空 download 目录）、重置默认唤醒词；不备份旧数据")
+        else:
+            log("一键刷机：先清理 /var/upgrade 到原厂状态（不备份旧数据/旧插件，节省空间并避免旧改造冲突）...")
+            tmp_clean = ROOT / ".install_clean.sh"
+            try:
+                write_text_lf(tmp_clean, CLEAN_FACTORY_SCRIPT)
+                transport.upload(tmp_clean, UPGRADE + "/.install_clean.sh", 755)
+                rc, out = transport.run("sh /var/upgrade/.install_clean.sh", timeout=45)
+                for ln in (out or "").splitlines():
+                    s = ln.strip()
+                    if s.startswith("[clean]"):
+                        log("  " + s)
+                if rc != 0:
+                    log("原厂化清理脚本返回异常代码 %s（继续尝试上传标准组件）" % rc)
+                transport.run("rm -f /var/upgrade/.install_clean.sh")
+            finally:
+                try:
+                    tmp_clean.unlink()
+                except OSError:
+                    pass
+    else:
+        log("已指定 --keep-data：保留旧数据/配置并备份（旧版行为）")
     # 目录准备
     dirs = [
         UPGRADE,
@@ -855,8 +951,8 @@ def main():
                 log("创建目录失败 %s: %s" % (d, out[-200:]))
                 return 1
 
-    # 备份
-    if not args.no_backup:
+    # 数据保留模式才备份；默认一键刷机已按原厂化清空，不再占用空间备份
+    if not clean_factory and not args.no_backup:
         tmp = ROOT / ".install_pre.sh"
         try:
             write_text_lf(tmp, PRE_SCRIPT)
@@ -1027,6 +1123,13 @@ def main():
     wk = ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg"
     if wk.exists():
         upload_file(transport, wk, UPGRADE + "/wakecfg", 755, args.dry_run)
+        if clean_factory:
+            if args.dry_run:
+                log("将重置唤醒词配置为默认：主唤醒词 智伴智伴，清空自定义唤醒词")
+            else:
+                transport.run("/var/upgrade/wakecfg set 'zhi ban zhi ban' '0.28' >/dev/null 2>&1; "
+                              "/var/upgrade/wakecfg setcustom '' '' >/dev/null 2>&1; true")
+                log("已重置唤醒词为默认“智伴智伴”，清空自定义唤醒词")
 
     # 4. xclock
     upload_file(transport, ROOT / "device" / "xclock" / "prebuilt" / "xclock",
@@ -1121,11 +1224,13 @@ def main():
     if isinstance(transport, AdbTransport):
         log("USB 直连访问：%s forward tcp:%d tcp:%d 后打开 http://127.0.0.1:%d/（待机时钟同理转发 tcp:8090）。" % (
             os.path.basename(adb), args.http_port, args.http_port, args.http_port))
+    if clean_factory:
+        log("已按原厂状态清空旧改造分区并刷入标准组件（未保留旧数据/旧插件；不会重写原厂只读系统/内核）。")
     if asr_patch_ok:
         log("语音唤醒授权兼容补丁已就绪。")
     else:
         log("警告：语音唤醒授权兼容补丁未就绪；刷完后若唤醒无反应，请运行 tool.bat 选 3「异常修复 → 语音唤醒」。")
-    log("刷机后必做设置（按顺序）：")
+    log("刷机后必做设置（按顺序）：" + ("（原厂化清空后需重新绑定小智/配置 MCP/唤醒词）" if clean_factory else ""))
     log("  1) 打开控制台 http://<设备IP>:8080/ →「助手」页查看激活码")
     log("  2) 登录 https://xiaozhi.me 添加设备并绑定激活码，然后关闭 OTA 升级")
     log("  3) 在小智平台/助手页配置角色、MCP 与唤醒词（默认：智伴智伴 / 小智小智 / 你好小智）")
