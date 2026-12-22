@@ -396,6 +396,11 @@ def main():
             (ROOT / "device" / "assistant" / "resources" / "silent_hi.wav",
              UPGRADE + "/silent_hi.wav", 644),
         ]
+        wake_tone_dir = ROOT / "device" / "assistant" / "resources" / "wake_tones"
+        if wake_tone_dir.is_dir():
+            for tp in sorted(wake_tone_dir.glob("tone_*")):
+                if tp.is_file():
+                    extras.append((tp, UPGRADE + "/wake_tones/" + tp.name, 644))
         # 不预置/不覆盖 greeting_cache_*.bin：首次唤醒回复由设备按当前小智音色自动采集
         for local_p, remote_p, mode in extras:
             upload_if_changed(local_p, remote_p, mode)
@@ -539,6 +544,7 @@ def main():
             (ROOT / "plugins" / "builtin" / "xwplug-procs", UPGRADE + "/plugins/xwplug-procs"),
             (ROOT / "plugins" / "builtin" / "xwplug-alarm", UPGRADE + "/plugins/xwplug-alarm"),
             (ROOT / "plugins" / "builtin" / "xwplug-brief", UPGRADE + "/plugins/xwplug-brief"),
+            (ROOT / "plugins" / "builtin" / "xwplug-wake_reply", UPGRADE + "/plugins/xwplug-wake_reply"),
             (ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg", UPGRADE + "/plugins/xwplug-wakecfg"),
             (ROOT / "plugins" / "eyes-karen" / "xwplug-eyes", UPGRADE + "/plugins/xwplug-eyes"),
         ]
@@ -552,7 +558,7 @@ def main():
                 if upload_if_changed(local_p, remote_p, 755):
                     pname = os.path.basename(remote_p)[len("xwplug-"):]
                     updated_plugins.append(pname)
-            elif os.path.basename(remote_p) in ("xwplug-alarm", "xwplug-brief"):
+            elif os.path.basename(remote_p) in ("xwplug-alarm", "xwplug-brief", "xwplug-wake_reply"):
                 # New builtin plugin: install once on upgrade; if user later uninstalls it,
                 # the marker keeps it uninstalled.
                 pname = os.path.basename(remote_p)[len("xwplug-"):]

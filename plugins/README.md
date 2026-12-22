@@ -42,6 +42,7 @@ plugins/
 - `builtin/xwplug-alarm`：闹钟提醒（闹钟 / 倒计时 / 定时提醒 / 日程提醒 / 节日提醒；支持语音 MCP 与网页新增/编辑/删除/启停；到点响铃并弹出提醒界面；menu_plugin 菜单入口改为「闹钟」）
 - `builtin/xwplug-procs`：进程管理（进程清单查看与启停控制）
 - `builtin/xwplug-brief`：今日播报（日期/星期/天气 + HA 控制台 TTS 语音播报；按需子进程执行；卸载后自定义桌面「今日播报」图标自动消失）
+- `builtin/xwplug-wake_reply`：唤醒回复（选择人声回复或 5 种固定内置消息提示音，不随机；卸载插件后回退人声回复）
 
 ## 安装方式（无 HA 也可用）
 

@@ -24,6 +24,7 @@
 #include <sys/stat.h>
 #include <pthread.h>
 #include <sys/prctl.h>
+#include <dirent.h>
 
 /* 平台SDK外部接口：软看门狗控制 */
 extern int set_soft_watchdog_timeout(int timeout_ms);
@@ -177,7 +178,7 @@ static void *watchdog_thread_func(void *arg)
         /* 每60秒输出一次系统资源监控信息 */
         if (monitor_count % 6 == 0)
         {
-            int vsz = 0, rss = 0;
+            int vsz = 0, rss = 0, threads = 0, fds = 0;
             FILE *f = fopen("/proc/self/status", "r");
             if (f)
             {
@@ -188,11 +189,27 @@ static void *watchdog_thread_func(void *arg)
                         sscanf(line + 7, " %d", &vsz);
                     else if (strncmp(line, "VmRSS:", 6) == 0)
                         sscanf(line + 6, " %d", &rss);
+                    else if (strncmp(line, "Threads:", 8) == 0)
+                        sscanf(line + 8, " %d", &threads);
                 }
                 fclose(f);
             }
+            {
+                DIR *d = opendir("/proc/self/fd");
+                if (d)
+                {
+                    struct dirent *e;
+                    int n = 0;
+                    while ((e = readdir(d)) != NULL)
+                    {
+                        if (e->d_name[0] != '.') n++;
+                    }
+                    closedir(d);
+                    fds = n > 0 ? n - 1 : 0;
+                }
+            }
 
-            PLOG_I("MEM", "VSZ=%dKB RSS=%dKB", vsz, rss);
+            PLOG_I("MEM", "VSZ=%dKB RSS=%dKB THR=%d FD=%d", vsz, rss, threads, fds);
         }
 
         sleep(10);

@@ -1,11 +1,11 @@
 {
   "id": "brief",
   "name": "今日播报",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "type": "xwplug",
   "description": "一键语音播报今天日期、星期、天气与温馨提示（复用 HA 控制台 TTS，按需子进程执行，常驻内存极低）",
   "plugin_name": "brief",
   "plugin_binary": "builtin/xwplug-brief",
-  "plugin_size": 61064,
-  "plugin_sha256": "307043f091dc98fe22483d1fa9094f94153c3b9dbd058fee406297d126129034"
+  "plugin_size": 14076,
+  "plugin_sha256": "736d442039965b5aa5694c6c547b4c0ca7a232d108037ae03e0661c3db899011"
 }

@@ -1,9 +1,10 @@
 #!/bin/sh
 # memwatch.sh - lightweight memory / launcher / mqtt_handle monitor for 57MB RAM device.
-# - Heartbeat every 5 minutes, immediate anomaly logs every 10-15s.
+# - Heartbeat every 5 minutes, anomaly logs every minute.
 # - OOM score tuning: protects original system services from being OOM-killed.
 # - Never stops music_player or other launcher modules: manager treats their exit
 #   as abnormal and reboots the whole device (2026-12-21 02:46 OOM reboot incident).
+# - 2026-12-22: faster/aggressive reclaim under memory pressure to avoid kernel OOM/hang.
 LOG=/var/upgrade/memwatch.log
 PIDF=/tmp/memwatch.pid
 MAXSZ=32768
@@ -82,32 +83,41 @@ log_line "memwatch start free=${free}kB avail=${avail}kB cached=${cache}kB launc
 last_alert=$now
 last_beat=$now
 last_reclaim=0
-loop=0
 
 while true; do
     now=$(date +%s)
     tune_oom
     read_mem; free=$MEMFREE; cache=$MEMCACHED; avail=$MEMAVAIL
-    if [ -n "$free" ] && [ "$free" -lt 800 ] && [ $((now - last_reclaim)) -ge 10 ]; then
-        # Emergency reclaim only; never kill launcher modules (their exit reboots the device).
+
+    # Emergency reclaim: free below 1.2MB or available below 4.5MB with cache.
+    # drop_caches=3 frees pagecache + reclaimable slab to buy headroom fast.
+    if [ -n "$free" ] && [ -n "$avail" ] && [ -n "$cache" ] \
+       && { [ "$free" -lt 1200 ] || { [ "$avail" -lt 4500 ] && [ "$cache" -gt 1500 ]; }; } \
+       && [ $((now - last_reclaim)) -ge 8 ]; then
         last_reclaim=$now
-        echo 1 > /proc/sys/vm/drop_caches 2>/dev/null
+        echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
         read_mem; free2=$MEMFREE; avail2=$MEMAVAIL; cache2=$MEMCACHED
         log_line "EMERGENCY reclaim free_before=${free}kB free_after=${free2}kB avail_before=${avail}kB avail_after=${avail2}kB cached_before=${cache}kB cached_after=${cache2}kB"
+        if [ -n "$free2" ] && { [ "$free2" -lt 1000 ] || { [ -n "$avail2" ] && [ "$avail2" -lt 5000 ]; }; }; then
+            log_line "PRESSURE still_low free=${free2}kB avail=${avail2}kB cached=${cache2}kB"
+        fi
         free=$free2; avail=$avail2; cache=$cache2
     fi
-    lp=$(launcher_pids); set -- $lp; n=$#
-    wx=$(pidof mqtt_handle 2>/dev/null)
+
+    # Normal reclaim: 30s cooldown (was 120s), trigger earlier to avoid dropping into OOM.
     if [ -n "$free" ] && [ -n "$avail" ] && [ -n "$cache" ] \
-       && [ "$avail" -lt 10000 ] && [ "$cache" -gt 3000 ] \
-       && { [ "$free" -lt 2000 ] || [ "$avail" -lt 8000 ]; } \
-       && [ $((now - last_reclaim)) -ge 120 ]; then
+       && [ "$avail" -lt 10000 ] && [ "$cache" -gt 2500 ] \
+       && { [ "$free" -lt 2200 ] || [ "$avail" -lt 8200 ]; } \
+       && [ $((now - last_reclaim)) -ge 30 ]; then
         last_reclaim=$now
         echo 1 > /proc/sys/vm/drop_caches 2>/dev/null
         read_mem; free2=$MEMFREE; avail2=$MEMAVAIL; cache2=$MEMCACHED
         log_line "RECLAIM drop_caches free_before=${free}kB free_after=${free2}kB avail_before=${avail}kB avail_after=${avail2}kB cached_before=${cache}kB cached_after=${cache2}kB"
         free=$free2; avail=$avail2; cache=$cache2
     fi
+
+    lp=$(launcher_pids); set -- $lp; n=$#
+    wx=$(pidof mqtt_handle 2>/dev/null)
     alert=""
     if [ "$n" -gt 1 ]; then
         alert="MULTI_LAUNCHER"
@@ -115,11 +125,12 @@ while true; do
         alert="NO_LAUNCHER"
     elif [ -z "$wx" ]; then
         alert="NO_WXBRIDGE"
-    elif [ -n "$free" ] && [ "$free" -lt 2500 ]; then
+    elif [ -n "$free" ] && [ -n "$avail" ] \
+         && { [ "$free" -lt 3200 ] || [ "$avail" -lt 8000 ]; }; then
         alert="LOW_MEM"
     fi
     if [ -n "$alert" ]; then
-        if [ $((now - last_alert)) -ge 180 ]; then
+        if [ $((now - last_alert)) -ge 60 ]; then
             last_alert=$now
             detail=$(rss_summary)
             log_line "ALERT $alert free=${free}kB avail=${avail}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
@@ -129,7 +140,13 @@ while true; do
         detail=$(rss_summary)
         log_line "ok free=${free}kB avail=${avail}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
-    # Poll quickly right after boot and whenever memory is tight.
-    if [ "$loop" -lt 15 ] || { [ -n "$free" ] && [ "$free" -lt 1000 ]; }; then sleep 2; else sleep 10; fi
-    loop=$((loop + 1))
+
+    # Poll quickly when memory is tight; 5s under warning, 2s under severe pressure.
+    if [ -n "$free" ] && { [ "$free" -lt 1200 ] || { [ -n "$avail" ] && [ "$avail" -lt 4500 ]; }; }; then
+        sleep 2
+    elif [ -n "$free" ] && { [ "$free" -lt 3200 ] || { [ -n "$avail" ] && [ "$avail" -lt 8000 ]; }; }; then
+        sleep 5
+    else
+        sleep 10
+    fi
 done

@@ -85,6 +85,71 @@ static int heap_check(const char *tag)
     return 0;
 }
 
+/* ---- 唤醒/清理内存与资源快照：排查连续唤醒是否泄漏 ---- */
+typedef struct {
+    int rss_kb;
+    int vsz_kb;
+    int threads;
+    int fds;
+} proc_mem_snap_t;
+
+static proc_mem_snap_t g_wake_mem_start;
+static proc_mem_snap_t g_last_idle_mem;
+static int g_wake_mem_seq = 0;
+static int g_have_last_idle_mem = 0;
+
+static void proc_mem_snap(proc_mem_snap_t *s)
+{
+    if (!s) return;
+    memset(s, 0, sizeof(*s));
+    FILE *f = fopen("/proc/self/status", "r");
+    if (f)
+    {
+        char line[256];
+        while (fgets(line, sizeof(line), f))
+        {
+            if (strncmp(line, "VmSize:", 7) == 0)
+                sscanf(line + 7, " %d", &s->vsz_kb);
+            else if (strncmp(line, "VmRSS:", 6) == 0)
+                sscanf(line + 6, " %d", &s->rss_kb);
+            else if (strncmp(line, "Threads:", 8) == 0)
+                sscanf(line + 8, " %d", &s->threads);
+        }
+        fclose(f);
+    }
+    DIR *d = opendir("/proc/self/fd");
+    if (d)
+    {
+        struct dirent *e;
+        int n = 0;
+        while ((e = readdir(d)) != NULL)
+        {
+            if (e->d_name[0] == '.') continue;
+            n++;
+        }
+        closedir(d);
+        s->fds = n > 0 ? n - 1 : 0; /* 减去 opendir 自身占用的 fd */
+    }
+}
+
+static void proc_mem_log(const char *tag, const proc_mem_snap_t *ref)
+{
+    proc_mem_snap_t s;
+    proc_mem_snap(&s);
+    if (ref)
+    {
+        PLOG_I("MEMCHK", "%s rss=%dkB(d=%d) vsz=%dkB threads=%d(d=%d) fds=%d(d=%d)",
+               tag, s.rss_kb, s.rss_kb - ref->rss_kb, s.vsz_kb,
+               s.threads, s.threads - ref->threads,
+               s.fds, s.fds - ref->fds);
+    }
+    else
+    {
+        PLOG_I("MEMCHK", "%s rss=%dkB vsz=%dkB threads=%d fds=%d",
+               tag, s.rss_kb, s.vsz_kb, s.threads, s.fds);
+    }
+}
+
 /* 占位函数：dump接口的空实现，供applib框架调用 */
 void *dump_open(void *ctx, int type, void *data) { return NULL; }
 void dump_close(void *ctx) { (void)ctx; }
@@ -1216,6 +1281,10 @@ static int tts_audio_count = 0;
 #define GREET_CACHE_MAX_BYTES       65536
 #define GREET_CAPTURE_TIMEOUT_MS    10000
 #define GREET_START_DELAY_MS        250 /* 亮屏/眼睛画面就绪后留出唤醒动画时间，避免声音抢在眼睛动画前（原 1000ms 唤醒偏慢） */
+/* 唤醒回复方式插件：未安装插件时回退原有人声回复流程 */
+#define WAKE_REPLY_PLUGIN_PATH      "/var/upgrade/plugins/xwplug-wake_reply"
+#define WAKE_REPLY_CONF_PATH        "/var/upgrade/xwplug_wake_reply.conf"
+#define WAKE_TONE_PATH_FMT          "/var/upgrade/wake_tones/tone_%d.bin"
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -1471,10 +1540,8 @@ static int greet_cache_list_slots(int *slots, int max_slots)
     return n;
 }
 
-static int greet_cache_load_slot(int slot, uint8_t **out_buf, greet_cache_hdr_t *out_hdr)
+static int greet_cache_load_path(const char *path, uint8_t **out_buf, greet_cache_hdr_t *out_hdr)
 {
-    char path[128];
-    greet_cache_slot_path(slot, path, sizeof(path));
     int fd = open(path, O_RDONLY);
     if (fd < 0)
         return -1;
@@ -1543,6 +1610,41 @@ static int greet_cache_load_slot(int slot, uint8_t **out_buf, greet_cache_hdr_t 
     *out_buf = buf;
     *out_hdr = h;
     return 0;
+}
+
+static int greet_cache_load_slot(int slot, uint8_t **out_buf, greet_cache_hdr_t *out_hdr)
+{
+    char path[128];
+    greet_cache_slot_path(slot, path, sizeof(path));
+    return greet_cache_load_path(path, out_buf, out_hdr);
+}
+
+/* 读取唤醒回复插件配置：返回 1..5 表示使用固定内置提示音，0 表示人声回复。
+ * 插件未安装时一律回退人声回复。 */
+static int wake_reply_selected_tone(void)
+{
+    if (access(WAKE_REPLY_PLUGIN_PATH, X_OK) != 0)
+        return 0;
+    int tone_mode = 1;
+    int tone = 1;
+    FILE *f = fopen(WAKE_REPLY_CONF_PATH, "r");
+    if (f)
+    {
+        char line[128];
+        while (fgets(line, sizeof(line), f))
+        {
+            if (strncmp(line, "mode=", 5) == 0)
+                tone_mode = (strstr(line, "voice") != NULL) ? 0 : 1;
+            else if (strncmp(line, "tone=", 5) == 0)
+                tone = atoi(line + 5);
+        }
+        fclose(f);
+    }
+    if (!tone_mode)
+        return 0;
+    if (tone < 1 || tone > 5)
+        tone = 1;
+    return tone;
 }
 
 static int greet_cache_load_random(uint8_t **out_buf, greet_cache_hdr_t *out_hdr)
@@ -1682,8 +1784,28 @@ static int greet_cache_start(app_context_t *app)
 {
     uint8_t *buf = NULL;
     greet_cache_hdr_t h;
-    if (greet_cache_load_random(&buf, &h) < 0)
-        return -1;
+    int selected_tone = wake_reply_selected_tone();
+    int loaded = 0;
+    if (selected_tone > 0)
+    {
+        char tone_path[96];
+        snprintf(tone_path, sizeof(tone_path), WAKE_TONE_PATH_FMT, selected_tone);
+        if (greet_cache_load_path(tone_path, &buf, &h) == 0)
+        {
+            loaded = 1;
+            PLOG_I("GREET", "使用内置唤醒提示音 %d (固定不随机)", selected_tone);
+        }
+        else
+        {
+            PLOG_W("GREET", "内置提示音文件 %d 缺失, 回退人声/云端唤醒回复", selected_tone);
+        }
+    }
+    if (!loaded)
+    {
+        if (greet_cache_load_random(&buf, &h) < 0)
+            return -1;
+        PLOG_I("GREET", "使用人声唤醒回复缓存");
+    }
 
     if (!app->player_initialized)
     {
@@ -3426,6 +3548,13 @@ static void process_pending_wakeup(app_context_t *app)
     app->last_wakeup_ms = now;
     app->in_session = 1;
     app->session_start_ms = now;
+    {
+        g_wake_mem_seq++;
+        proc_mem_snap(&g_wake_mem_start);
+        char tag[64];
+        snprintf(tag, sizeof(tag), "wake#%d begin", g_wake_mem_seq);
+        proc_mem_log(tag, g_have_last_idle_mem ? &g_last_idle_mem : NULL);
+    }
     greet_capture_cancel();
     app->wake_audio_gate_until_ms = 0; /* 原厂 say_hi 已静音；云端唤醒回复由 sair Speaking 播放，无需固定 1.2s 上行延迟 */
 
@@ -4403,6 +4532,13 @@ int main(int argc, char *argv[])
             if (cur == kStateCleaning)
             {
                 state_machine_transition(&app->sm, kStateIdle);
+            }
+            {
+                char tag[64];
+                snprintf(tag, sizeof(tag), "wake#%d cleanup", g_wake_mem_seq);
+                proc_mem_log(tag, g_wake_mem_seq > 0 ? &g_wake_mem_start : NULL);
+                proc_mem_snap(&g_last_idle_mem);
+                g_have_last_idle_mem = 1;
             }
             if (g_wake_retry_pending) {
                 g_wake_retry_pending = 0;

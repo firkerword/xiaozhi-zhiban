@@ -4801,7 +4801,10 @@ static int eye_cache_show(eye_cache_t *c)
     if (!g_fb || !c || !c->map) return -1;
     int page = fb_read_pan_page();
     if (page < 0) page = 0;
+    /* 两页都铺上缓存眼睛：launcher 恢复/翻页时隐藏页不再残留旧原厂桌面帧，
+     * 避免切页瞬间闪一下原版桌面。 */
     memcpy((uint8_t *)g_fb + (size_t)page * PAGE_BYTES, c->map, PAGE_BYTES);
+    memcpy((uint8_t *)g_fb + (size_t)(page ^ 1) * PAGE_BYTES, c->map, PAGE_BYTES);
     fb_write_pan_page(page);
     c->page = page;
     return 0;
@@ -4884,8 +4887,11 @@ static uint64_t voice_wait_eyes_cached(const xwake_refs_t *refs, eye_cache_t *ca
         if (xwake_sample_page_full(other, cur, &nb, &lum, &cyan) == 0) {
             int d = refs->have ? xwake_diff(cur, refs->ref, 10) : XWAKE_SIG_N;
             int changed = (!refs->have) || (d >= XWAKE_SIG_N / 40);
+            /* 另一页启动时被铺成同一张缓存眼睛，必须等 launcher 真正画出
+             * 与缓存不同的实时眼睛帧才接管，避免把初始缓存镜像误判为实时画面。 */
+            int differs_cache = (xwake_diff(cur, cache->sig, 10) > 4);
             last_diff = d; last_lum = lum; last_nb = nb;
-            if (changed && xwake_eye_like(lum, nb, cyan)) {
+            if (changed && differs_cache && xwake_eye_like(lum, nb, cyan)) {
                 live_streak++;
                 if (live_streak >= 2) { target = other; break; }
             } else {

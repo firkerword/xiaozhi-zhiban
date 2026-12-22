@@ -1,0 +1,11 @@
+{
+  "id": "wake_reply",
+  "name": "唤醒回复",
+  "version": "1.0.1",
+  "type": "xwplug",
+  "description": "设置小智唤醒后的回复方式：人声回复或内置消息提示音（5 种固定提示音可选，不随机；卸载插件后回退人声回复）",
+  "plugin_name": "wake_reply",
+  "plugin_binary": "builtin/xwplug-wake_reply",
+  "plugin_size": 51100,
+  "plugin_sha256": "e839fd73ea58bf35557087d34e37799e0912e8dc93ff30464682ec4aa3fc5eb4"
+}

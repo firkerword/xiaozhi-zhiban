@@ -1094,6 +1094,12 @@ def main():
     silent_hi = ROOT / "device" / "assistant" / "resources" / "silent_hi.wav"
     if silent_hi.exists():
         upload_file(transport, silent_hi, UPGRADE + "/silent_hi.wav", 644, args.dry_run)
+    # 内置唤醒提示音（固定 5 种，供唤醒回复插件切换；不随机/不占常驻内存）
+    wake_tone_dir = ROOT / "device" / "assistant" / "resources" / "wake_tones"
+    if wake_tone_dir.is_dir():
+        for tp in sorted(wake_tone_dir.glob("tone_*")):
+            if tp.is_file():
+                upload_file(transport, tp, UPGRADE + "/wake_tones/" + tp.name, 644, args.dry_run, quiet=True)
     # 不再预置首次唤醒回复缓存：保留设备按当前小智云端音色首次唤醒时自动采集的
     # /var/upgrade/greeting_cache_*.bin，避免安装/升级把旧音色的预置语音写回来。
 

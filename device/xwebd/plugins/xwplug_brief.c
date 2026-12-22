@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <netdb.h>
 
 #define BRIEF_CONF_PATH "/var/upgrade/xwplug_alarm.conf"
 #define BRIEF_CHIME_BIN "/var/upgrade/batt_prompt"
@@ -54,21 +55,111 @@ static int conf_get_str(const char *key, char *out, int osz)
     return found;
 }
 
-static int http_get_wget(const char *url, char *out, int osz)
+/* 纯 socket HTTP GET（不依赖 wget/popen；插件 SIGCHLD=SIG_IGN 时 pclose 会失败） */
+static int http_get_simple(const char *url, char *out, int osz, int timeout_sec)
 {
-    char cmd[512];
-    snprintf(cmd, sizeof(cmd), "/usr/bin/wget -T 8 -qO- '%s' 2>/dev/null", url);
-    FILE *fp = popen(cmd, "r");
-    if (!fp) return -1;
-    int o = 0;
-    while (o < osz - 1) {
-        size_t n = fread(out + o, 1, (size_t)(osz - 1 - o), fp);
-        if (n == 0) break;
-        o += (int)n;
+    if (!url || !out || osz <= 1) return -1;
+    out[0] = '\0';
+    if (strncmp(url, "http://", 7) != 0) return -1;
+    const char *p = url + 7;
+    const char *slash = strchr(p, '/');
+    char hostport[128];
+    size_t hplen = slash ? (size_t)(slash - p) : strlen(p);
+    if (hplen == 0 || hplen >= sizeof(hostport)) return -1;
+    memcpy(hostport, p, hplen);
+    hostport[hplen] = '\0';
+    const char *path = slash ? slash : "/";
+    char host[96];
+    snprintf(host, sizeof(host), "%s", hostport);
+    int port = 80;
+    char *colon = strchr(host, ':');
+    if (colon) { *colon = '\0'; port = atoi(colon + 1); if (port <= 0) port = 80; }
+    if (!host[0]) return -1;
+
+    /* ??????????????????? inet_addr? */
+    struct addrinfo hints, *res = NULL;
+    memset(&hints, 0, sizeof(hints));
+    hints.ai_family = AF_INET;
+    hints.ai_socktype = SOCK_STREAM;
+    char portstr[16];
+    snprintf(portstr, sizeof(portstr), "%d", port);
+    if (getaddrinfo(host, portstr, &hints, &res) != 0 || !res) return -1;
+
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (fd < 0) { freeaddrinfo(res); return -1; }
+    struct sockaddr_in sa;
+    memcpy(&sa, res->ai_addr, sizeof(sa));
+    freeaddrinfo(res);
+
+    int fl = fcntl(fd, F_GETFL, 0);
+    fcntl(fd, F_SETFL, fl | O_NONBLOCK);
+    int cr = connect(fd, (struct sockaddr *)&sa, sizeof(sa));
+    if (cr != 0 && errno != EINPROGRESS) { close(fd); return -1; }
+    if (cr != 0) {
+        struct pollfd pfd;
+        pfd.fd = fd; pfd.events = POLLOUT; pfd.revents = 0;
+        if (poll(&pfd, 1, timeout_sec * 1000) <= 0) { close(fd); return -1; }
+        int soerr = 0;
+        socklen_t sl = sizeof(soerr);
+        if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &soerr, &sl) != 0 || soerr != 0) { close(fd); return -1; }
     }
-    int rc = pclose(fp);
+    fcntl(fd, F_SETFL, fl);
+    struct timeval tv;
+    tv.tv_sec = timeout_sec; tv.tv_usec = 0;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+    char req[512];
+    int rn = snprintf(req, sizeof(req),
+                      "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: brief\r\nConnection: close\r\n\r\n",
+                      path, host);
+    if (rn <= 0 || rn >= (int)sizeof(req)) { close(fd); return -1; }
+    int sent = 0;
+    while (sent < rn) {
+        ssize_t w = write(fd, req + sent, (size_t)(rn - sent));
+        if (w <= 0) { close(fd); return -1; }
+        sent += (int)w;
+    }
+
+    char hdr[1536];
+    int hlen = 0, body = 0, status_ok = 0, complete = 0, o = 0;
+    char rbuf[1024];
+    while (o < osz - 1) {
+        ssize_t n = read(fd, rbuf, sizeof(rbuf));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (n == 0) { complete = 1; break; }
+        if (!body) {
+            int old_hlen = hlen;
+            if (hlen + (int)n >= (int)sizeof(hdr) - 1) break;
+            memcpy(hdr + hlen, rbuf, (size_t)n);
+            hlen += (int)n;
+            hdr[hlen] = '\0';
+            char *sep = strstr(hdr, "\r\n\r\n");
+            if (sep) {
+                if (strncmp(hdr, "HTTP/1.", 7) != 0 || !strstr(hdr, " 200")) break;
+                status_ok = 1;
+                body = 1;
+                int used = (int)(sep + 4 - hdr) - old_hlen;
+                int rem = (int)n - used;
+                if (rem > 0) {
+                    int cp = rem < osz - 1 - o ? rem : osz - 1 - o;
+                    memcpy(out + o, rbuf + used, (size_t)cp);
+                    o += cp;
+                }
+                continue;
+            }
+        } else {
+            int cp = (int)n < osz - 1 - o ? (int)n : osz - 1 - o;
+            memcpy(out + o, rbuf, (size_t)cp);
+            o += cp;
+        }
+    }
+    close(fd);
     out[o] = '\0';
-    return (rc == 0 && o > 0) ? 0 : -1;
+    return (complete && status_ok && o > 0) ? 0 : -1;
 }
 
 static int json_num(const char *json, const char *key, double *out)
@@ -176,7 +267,7 @@ static int fetch_tts_to_file(const char *text, const char *out_path)
     }
     fcntl(fd, F_SETFL, fl);
     struct timeval tv;
-    tv.tv_sec = 7; tv.tv_usec = 0;
+    tv.tv_sec = 12; tv.tv_usec = 0;
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
     setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
 
@@ -246,6 +337,7 @@ static pid_t play_audio_async(const char *path, int is_mp3)
     if (access(BRIEF_CHIME_BIN, X_OK) != 0 || access(path, R_OK) != 0) return -1;
     pid_t p = fork();
     if (p != 0) return p;
+    signal(SIGCHLD, SIG_DFL);
     int nullfd = open("/dev/null", O_RDWR);
     if (nullfd >= 0) { dup2(nullfd, 1); dup2(nullfd, 2); close(nullfd); }
     if (is_mp3) execl(BRIEF_CHIME_BIN, "batt_prompt", "mp3", path, (char *)NULL);
@@ -269,8 +361,8 @@ static int get_weather(char *city, int city_sz, char *cond, int cond_sz, char *t
         fclose(fp);
     }
     if (!have_loc) {
-        char loc[1024];
-        if (http_get_wget("http://ip-api.com/json/?lang=zh-CN&fields=status,country,regionName,city,lat,lon", loc, sizeof(loc)) != 0)
+        char loc[4096];
+        if (http_get_simple("http://ip-api.com/json/?lang=zh-CN&fields=status,country,regionName,city,lat,lon", loc, sizeof(loc), 6) != 0)
             return -1;
         if (!strstr(loc, "\"status\":\"success\"")) return -1;
         if (json_num(loc, "lat", &lat) != 0 || json_num(loc, "lon", &lon) != 0) return -1;
@@ -283,8 +375,8 @@ static int get_weather(char *city, int city_sz, char *cond, int cond_sz, char *t
     snprintf(url, sizeof(url),
              "http://api.open-meteo.com/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto",
              lat, lon);
-    char wx[2048];
-    if (http_get_wget(url, wx, sizeof(wx)) != 0) return -1;
+    char wx[4096];
+    if (http_get_simple(url, wx, sizeof(wx), 8) != 0) return -1;
     const char *cur = strstr(wx, "\"current\"");
     if (!cur) cur = wx;
     double t = 0, h = 0, code = 0;
@@ -345,7 +437,9 @@ static void run_brief_worker(void)
     build_brief_text(text, sizeof(text));
     brief_log(text);
     if (fetch_tts_to_file(text, BRIEF_TTS_TMP) != 0) {
-        brief_log("tts fetch failed");
+        char emsg[256];
+        snprintf(emsg, sizeof(emsg), "tts fetch failed base=%s", base);
+        brief_log(emsg);
         _exit(3);
     }
     if (play_audio_async(BRIEF_TTS_TMP, 1) < 0) {
