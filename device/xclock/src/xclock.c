@@ -4684,9 +4684,76 @@ static int xwake_diff(const uint16_t *a, const uint16_t *b, int tol)
 /* ??????????????HOME/???????? sair ??????????
  * ???? launcher ?????????????????????????????
  * ????????????? */
+/* ???? sair ??????????????/tmp/sair_voice_ui_ready??
+ * ?? pan ???????????/??? HOME???????????????
+ * ???????????????????????????? launcher ??? */
+#define VOICE_UI_READY_MARKER "/tmp/sair_voice_ui_ready"
+
+static int voice_ui_marker_page(int *fresh, const struct stat *st0, int had0)
+{
+    struct stat st;
+    if (stat(VOICE_UI_READY_MARKER, &st) != 0)
+        return -2;
+    if (fresh) {
+        int ok = (!had0) || (st.st_ino != st0->st_ino) || (st.st_mtime != st0->st_mtime);
+        *fresh = ok;
+        if (!ok) return -2; /* ???????????????? */
+    }
+    int fd = open(VOICE_UI_READY_MARKER, O_RDONLY);
+    if (fd < 0) return -2;
+    char b[32] = {0};
+    int n = read(fd, b, sizeof(b) - 1);
+    close(fd);
+    if (n <= 0) return -3;
+    int p = -2;
+    if (sscanf(b, "%d", &p) == 1) {
+        if (p == 0 || p == 1) return p;
+        if (p == -1) return -1;
+    }
+    return -3;
+}
+
+static uint64_t voice_hold_until_eyes(int front, int *target_out, int *forced_out)
+{
+    uint64_t t0 = mono_ms();
+    struct stat st0;
+    int had0 = (stat(VOICE_UI_READY_MARKER, &st0) == 0);
+    int forced = 0, target = -1, ready = 0, bad = 0;
+    while (mono_ms() - t0 < 800) {
+        int fresh = 1;
+        int rp = voice_ui_marker_page(&fresh, &st0, had0);
+        if (rp >= 0 || rp == -1) {
+            target = rp;
+            ready = 1;
+            break;
+        }
+        if (rp == -3) {
+            if (++bad >= 60) { target = -1; ready = 1; break; }
+        } else {
+            bad = 0;
+        }
+        int vp = fb_read_pan_page();
+        if (vp >= 0 && vp != front) {
+            fb_write_pan_page(front);
+            forced++;
+        }
+        usleep(2000);
+    }
+    if (ready && target >= 0) {
+        int vp = fb_read_pan_page();
+        if (vp != target)
+            fb_write_pan_page(target);
+    }
+    if (target_out) *target_out = target;
+    if (forced_out) *forced_out = forced;
+    return mono_ms() - t0;
+}
+
 static void leave_clock_to_voice_wake(const char *reason)
 {
     uint64_t t0 = mono_ms();
+    int front = fb_read_pan_page();
+    if (front < 0) front = 0;
     if (g_clock_lights_dimmed && lights_led_master_enabled()) set_top_led(1);
     g_clock_lights_dimmed = 0;
     g_clock_lights_dim_at_ms = 0;
@@ -4701,10 +4768,10 @@ static void leave_clock_to_voice_wake(const char *reason)
         int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) close(fd);
     }
+    int target = -1, forced = 0;
+    uint64_t waited = voice_hold_until_eyes(front, &target, &forced);
     /* ???? sair display_ctrl ???????????????????
-     * ??????????????????????????????
-     * ????/?? framebuffer ???? pan?launcher ?????????
-     * ? launcher ? pan ??????????? */
+     * ?????????????????????????????? */
     if (read_file_int(BL_POWER, 0) == 0)
         set_backlight_on();
     set_key_backlight(1);
@@ -4716,13 +4783,16 @@ static void leave_clock_to_voice_wake(const char *reason)
     g_screen_off_since_ms = 0;
     g_state = ST_NORMAL;
     g_last_activity_ms = mono_ms();
-    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE immediate total=%llums",
-            reason ? reason : "?", (unsigned long long)(mono_ms() - t0));
+    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE wait=%llums forced=%d target=%d total=%llums",
+            reason ? reason : "?", (unsigned long long)waited, forced, target,
+            (unsigned long long)(mono_ms() - t0));
 }
 
 static void leave_home_to_voice_wake(const char *reason)
 {
     uint64_t t0 = mono_ms();
+    int front = fb_read_pan_page();
+    if (front < 0) front = 0;
     grab_inputs(0);
     int dummy = 0;
     drain_inputs(&dummy);
@@ -4743,13 +4813,16 @@ static void leave_home_to_voice_wake(const char *reason)
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
     }
+    int target = -1, forced = 0;
+    uint64_t waited = voice_hold_until_eyes(front, &target, &forced);
     set_key_backlight(1);
     g_state = ST_NORMAL;
     g_voice_end_ms = 0;
     g_screen_off_since_ms = 0;
     g_last_activity_ms = mono_ms();
-    log_msg("leave HOME (%s) -> launcher (voice immediate total=%llums)",
-            reason ? reason : "?", (unsigned long long)(mono_ms() - t0));
+    log_msg("leave HOME (%s) -> launcher (voice wait=%llums forced=%d target=%d total=%llums)",
+            reason ? reason : "?", (unsigned long long)waited, forced, target,
+            (unsigned long long)(mono_ms() - t0));
 }
 
 static void touch_wakeup_trigger(void)
@@ -9022,24 +9095,23 @@ int main(int argc, char **argv)
                 continue;
             }
             if (key_input) {
-                log_msg("clock key=%d -> %s", key_code, home_enabled() ? "HOME menu" : "launcher menu");
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 int fwd_wake = (key_code == GOODIX_KEY_WAKE);
+                if (fwd_wake) {
+                    /* 时钟界面按唤醒键：不要先切进自定义 HOME/桌面再唤醒，
+                     * 直接触发助手语音，留在时钟等待 sair_active，由
+                     * leave_clock_to_voice_wake 从时钟画面无缝切到对话眼睛。 */
+                    log_msg("clock wake key=%d -> trigger assistant wake directly (keep clock until sair active)", key_code);
+                    touch_wakeup_trigger();
+                    load_config();
+                    continue;
+                }
+                log_msg("clock key=%d -> %s", key_code, home_enabled() ? "HOME menu" : "launcher menu");
                 if (home_enabled()) {
-                    if (enter_home("clock-key") != 0) leave_clock_to_menu("input", fwd_wake ? 0 : 1);
-                    if (fwd_wake) {
-                        msleep(15);
-                        log_msg("forward wake key=%d -> assistant wake trigger after clock exit", key_code);
-                        touch_wakeup_trigger();
-                    }
+                    if (enter_home("clock-key") != 0) leave_clock_to_menu("input", 1);
                 } else {
-                    leave_clock_to_menu("input", fwd_wake ? 0 : 1);
-                    if (fwd_wake) {
-                        msleep(15);
-                        log_msg("forward wake key=%d -> assistant wake trigger after clock exit", key_code);
-                        touch_wakeup_trigger();
-                    }
+                    leave_clock_to_menu("input", 1);
                 }
                 load_config();
                 continue;
