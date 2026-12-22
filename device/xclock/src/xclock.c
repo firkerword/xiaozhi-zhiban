@@ -5785,7 +5785,7 @@ static void home_draw_icon(int kind, int cx, int cy, uint16_t bg)
         home_fill_round_aa(cx, cy + 1, 9, 4, 2, w);
         home_fill_round_aa(cx - 12, cy + 19, 7, 4, 2, w);
         home_fill_round_aa(cx + 5, cy + 19, 7, 4, 2, w);
-    } else { /* 学习：学士帽 */
+    } else if (kind == 15) { /* 学习：学士帽 */
         for (int yy = -13; yy <= 13; yy++) {
             int half = (24 * (13 - abs(yy))) / 13;
             if (half > 0) ui_fill_rect(cx - half, cy - 10 + yy, half * 2, 1, w);
@@ -5794,6 +5794,11 @@ static void home_draw_icon(int kind, int cx, int cy, uint16_t bg)
         for (int i = 0; i < 12; i++)
             home_fill_circle_aa(cx + 20, cy - 8 + i, 2, w);
         home_fill_circle_aa(cx + 20, cy + 5, 4, w);
+    } else if (kind == 16) { /* 休眠：月亮 */
+        home_fill_circle_aa(cx, cy, 21, w);
+        home_fill_circle_aa(cx + 9, cy - 7, 19, bg);
+        home_fill_circle_aa(cx + 14, cy + 8, 2.5f, w);
+        home_fill_circle_aa(cx + 8, cy + 14, 1.8f, w);
     }
 }
 
@@ -6020,6 +6025,37 @@ static void home_draw_mascot(int x, int y)
     ui_fill_circle(x + 100, y + 6, 11, RGB565(255, 239, 172));
 }
 
+typedef struct {
+    const char *label;
+    int icon;
+    uint16_t top;
+    uint16_t bot;
+} home_tile_t;
+
+/* 第一页：当前可用功能；第二页：尚未开发/暂不可用功能（娱乐游戏入口按需求移除） */
+static const home_tile_t g_home_tiles[2][8] = {
+    {
+        { "找小智", 0, RGB565(64, 184, 255), RGB565(30, 142, 242) },
+        { "时钟", 7, RGB565(72, 196, 248), RGB565(28, 156, 226) },
+        { "系统设置", 8, RGB565(132, 128, 255), RGB565(96, 86, 232) },
+        { "文件", 9, RGB565(255, 206, 92), RGB565(248, 166, 40) },
+        { "微聊", 10, RGB565(72, 212, 152), RGB565(28, 178, 114) },
+        { "时钟设置", 13, RGB565(64, 206, 198), RGB565(26, 172, 178) },
+        { "闹钟", 14, RGB565(84, 208, 142), RGB565(36, 176, 110) },
+        { "一键休眠", 16, RGB565(255, 128, 160), RGB565(232, 72, 118) }
+    },
+    {
+        { "百科", 1, RGB565(72, 206, 156), RGB565(30, 174, 126) },
+        { "听读", 2, RGB565(255, 128, 110), RGB565(240, 88, 88) },
+        { "今日播报", 3, RGB565(88, 194, 255), RGB565(40, 156, 240) },
+        { "画板", 4, RGB565(118, 146, 255), RGB565(86, 104, 238) },
+        { "便签", 5, RGB565(255, 206, 86), RGB565(246, 168, 46) },
+        { "伙伴", 6, RGB565(255, 166, 96), RGB565(248, 124, 62) },
+        { "学习", 15, RGB565(104, 148, 255), RGB565(64, 108, 236) },
+        { "通话", 11, RGB565(92, 176, 255), RGB565(48, 140, 240) }
+    }
+};
+
 static void render_home_page(void)
 {
     if (!g_page) return;
@@ -6090,35 +6126,12 @@ static void render_home_page(void)
 
     static const int cols[4] = { 127, 309, 491, 673 };
     static const int rows[2] = { 162, 328 };
-    static const char *labels0[8] = {
-        "找小智", "百科", "听读", "今日播报", "画板", "便签", "伙伴", "时钟"
-    };
-    static const char *labels1[8] = {
-        "系统设置", "文件", "微聊", "通话", "娱乐", "时钟设置", "闹钟", "学习"
-    };
-    static const uint16_t top0[8] = {
-        RGB565(64, 184, 255), RGB565(72, 206, 156), RGB565(255, 128, 110), RGB565(88, 194, 255),
-        RGB565(118, 146, 255), RGB565(255, 206, 86), RGB565(255, 166, 96), RGB565(72, 196, 248)
-    };
-    static const uint16_t bot0[8] = {
-        RGB565(30, 142, 242), RGB565(30, 174, 126), RGB565(240, 88, 88), RGB565(40, 156, 240),
-        RGB565(86, 104, 238), RGB565(246, 168, 46), RGB565(248, 124, 62), RGB565(28, 156, 226)
-    };
-    static const uint16_t top1[8] = {
-        RGB565(132, 128, 255), RGB565(255, 206, 92), RGB565(72, 212, 152), RGB565(92, 176, 255),
-        RGB565(236, 108, 214), RGB565(64, 206, 198), RGB565(84, 208, 142), RGB565(104, 148, 255)
-    };
-    static const uint16_t bot1[8] = {
-        RGB565(96, 86, 232), RGB565(248, 166, 40), RGB565(28, 178, 114), RGB565(48, 140, 240),
-        RGB565(180, 84, 226), RGB565(26, 172, 178), RGB565(36, 176, 110), RGB565(64, 108, 236)
-    };
 
     for (int i = 0; i < 8; i++) {
+        const home_tile_t *t = &g_home_tiles[g_home_page & 1][i];
+        if (!t->label[0] || t->icon < 0) continue;
         int cx = cols[i % 4], cy = rows[i / 4];
-        if (g_home_page == 0)
-            home_draw_tile(cx, cy, labels0[i], i, top0[i], bot0[i]);
-        else
-            home_draw_tile(cx, cy, labels1[i], 8 + i, top1[i], bot1[i]);
+        home_draw_tile(cx, cy, t->label, t->icon, t->top, t->bot);
     }
 
     /* 页码指示点 */
@@ -6354,35 +6367,47 @@ static void home_handle_tap(int tx, int ty)
         if (ty >= rows[r] - 62 && ty <= rows[r] + 88) row = r;
     if (col < 0 || row < 0) return;
     int idx = row * 4 + col;
-    if (g_home_page == 0) {
-        if (idx == 0) {
-            log_msg("home tap find-xiaozhi -> trigger assistant wake (keep HOME until sair active)");
-            touch_wakeup_trigger();
-            return;
-        }
-        if (idx == 1) { home_set_msg("百科功能后续接入"); return; }
-        if (idx == 2) { home_set_msg("听读功能后续接入"); return; }
-        if (idx == 3) { home_set_msg("今日播报后续接入"); return; }
-        if (idx == 4) { home_set_msg("画板功能后续接入"); return; }
-        if (idx == 5) { home_set_msg("便签功能后续接入"); return; }
-        if (idx == 6) { home_set_msg("伙伴功能后续接入"); return; }
-        if (idx == 7) {
-            if (enter_clock("home-tile") != 0) home_set_msg("进入时钟失败");
-            return;
-        }
-    } else {
-        if (idx == 0) { home_launch_official("setting"); return; }
-        if (idx == 1) { home_launch_official("browser"); return; }
-        if (idx == 2) { home_launch_official("wechat"); return; }
-        if (idx == 3) { home_launch_official("videochat"); return; }
-        if (idx == 4) { home_launch_official("amuse"); return; }
-        if (idx == 5) { enter_settings(); return; }
-        if (idx == 6) {
-            int r = enter_alarm();
-            if (r != 0) home_set_msg("进入闹钟失败");
-            return;
-        }
-        if (idx == 7) { home_launch_official("learn"); return; }
+    const home_tile_t *t = &g_home_tiles[g_home_page & 1][idx];
+    if (!t->label[0] || t->icon < 0) return;
+    switch (t->icon) {
+    case 0:
+        log_msg("home tap find-xiaozhi -> trigger assistant wake (keep HOME until sair active)");
+        touch_wakeup_trigger();
+        break;
+    case 1: home_set_msg("百科功能后续接入"); break;
+    case 2: home_set_msg("听读功能后续接入"); break;
+    case 3: home_set_msg("今日播报后续接入"); break;
+    case 4: home_set_msg("画板功能后续接入"); break;
+    case 5: home_set_msg("便签功能后续接入"); break;
+    case 6: home_set_msg("伙伴功能后续接入"); break;
+    case 7:
+        if (enter_clock("home-tile") != 0) home_set_msg("进入时钟失败");
+        break;
+    case 8: home_launch_official("setting"); break;
+    case 9: home_launch_official("browser"); break;
+    case 10: home_launch_official("wechat"); break;
+    case 11: home_launch_official("videochat"); break;
+    case 12: home_launch_official("amuse"); break;
+    case 13: enter_settings(); break;
+    case 14: {
+        int r = enter_alarm();
+        if (r != 0) home_set_msg("进入闹钟失败");
+        break;
+    }
+    case 15: home_launch_official("learn"); break;
+    case 16:
+        log_msg("home tap sleep -> manual sleep mode");
+        leave_home_to_launcher_ex("home-sleep", 1);
+        g_state = ST_SCREEN_OFF;
+        g_screen_off_since_ms = mono_ms();
+        g_voice_end_ms = 0;
+        g_last_activity_ms = mono_ms();
+        if (sleep_mode_enter(1) != 0)
+            log_msg("manual sleep: sleep_mode_enter failed, keep SCREEN_OFF");
+        else
+            log_msg("manual sleep: entered SLEEP mode");
+        break;
+    default: break;
     }
 }
 

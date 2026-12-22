@@ -2798,7 +2798,19 @@ static int signal_sair(const char *sig_name) {
     return 0;
 }
 
+static void log_request_source(int fd, const char *action) {
+    struct sockaddr_in peer;
+    socklen_t plen = sizeof(peer);
+    char ip[64] = "unknown";
+    if (getpeername(fd, (struct sockaddr *)&peer, &plen) == 0 && peer.sin_family == AF_INET) {
+        const char *s = inet_ntoa(peer.sin_addr);
+        if (s && s[0]) snprintf(ip, sizeof(ip), "%s", s);
+    }
+    XLOG_I(TAG, "%s 请求来源 IP: %s", action, ip);
+}
+
 static int handle_post_assistant_wakeup(int fd, const char *body, const char *query) {
+    log_request_source(fd, "唤醒助手");
     char cmd[] = "{\"cmd\":\"wakeup\"}";
     if (send_sair_cmd(cmd, sizeof(cmd) - 1) != 0)
         return send_error(fd, 502, "Failed to write wakeup command");
@@ -2809,6 +2821,7 @@ static int handle_post_assistant_wakeup(int fd, const char *body, const char *qu
 }
 
 static int handle_post_assistant_abort(int fd, const char *body, const char *query) {
+    log_request_source(fd, "中止对话");
     char cmd[] = "{\"cmd\":\"abort\"}";
     if (send_sair_cmd(cmd, sizeof(cmd) - 1) != 0)
         return send_error(fd, 502, "Failed to write abort command");
