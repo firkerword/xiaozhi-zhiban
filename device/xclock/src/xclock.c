@@ -4684,135 +4684,29 @@ static int xwake_diff(const uint16_t *a, const uint16_t *b, int tol)
 /* ??????????????HOME/???????? sair ??????????
  * ???? launcher ?????????????????????????????
  * ????????????? */
-#define VOICE_UI_READY_MARKER "/tmp/sair_voice_ui_ready"
-
-/* ??: 0/1=??????, -1=?????(-1??), -2=?????, -3=????????? */
-static int voice_ui_ready_page(void)
-{
-    int fd = open(VOICE_UI_READY_MARKER, O_RDONLY);
-    if (fd < 0) return -2;
-    char b[32] = {0};
-    int n = read(fd, b, sizeof(b) - 1);
-    close(fd);
-    if (n <= 0) return -3;
-    int p = -2;
-    if (sscanf(b, "%d", &p) == 1) {
-        if (p == 0 || p == 1) return p;
-        if (p == -1) return -1;
-    }
-    return -3;
-}
-
-static uint8_t *voice_trans_snapshot(int *front_out, uint16_t *sig_out)
-{
-    if (!g_fb) return NULL;
-    int front = fb_read_pan_page();
-    if (front < 0) front = 0;
-    void *m = mmap(NULL, PAGE_BYTES, PROT_READ | PROT_WRITE,
-                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    if (m == MAP_FAILED) return NULL;
-    memcpy(m, (uint8_t *)g_fb + (size_t)front * PAGE_BYTES, PAGE_BYTES);
-    if (sig_out)
-        xwake_sample_page(front, sig_out, NULL, NULL);
-    *front_out = front;
-    return (uint8_t *)m;
-}
-
-static uint64_t voice_trans_freeze_wait(int front, const uint8_t *snap,
-                                        const uint16_t *ref_sig,
-                                        int *forced_out, int *restored_out,
-                                        int *target_out)
-{
-    static uint16_t cur_sig[XWAKE_SIG_N];
-    int forced = 0, restored = 0, target = -1, ready = 0;
-    int bad_marker = 0;
-    uint64_t t0 = mono_ms();
-    uint64_t last_sample = t0;
-    /* ????????????????????? launcher ??????????? */
-    int old_prio = getpriority(PRIO_PROCESS, 0);
-    setpriority(PRIO_PROCESS, 0, -1);
-    while (mono_ms() - t0 < 2500) {
-        int rp = voice_ui_ready_page();
-        if (rp >= 0 || rp == -1) { target = rp; ready = 1; break; }
-        if (rp == -3) {
-            if (++bad_marker >= 100) { target = -1; ready = 1; break; }
-        } else {
-            bad_marker = 0;
-        }
-        int vp = fb_read_pan_page();
-        if (vp >= 0 && vp != front) {
-            fb_write_pan_page(front);
-            forced++;
-        }
-        /* ??????????????????+??????????? */
-        rp = voice_ui_ready_page();
-        if (rp >= 0 || rp == -1) { target = rp; ready = 1; break; }
-        uint64_t now = mono_ms();
-        if (snap && ref_sig && now - last_sample >= 12) {
-            last_sample = now;
-            if (xwake_sample_page(front, cur_sig, NULL, NULL) == 0) {
-                int d = xwake_diff(cur_sig, ref_sig, 6);
-                if (d > XWAKE_SIG_N / 60) {
-                    int nb = 0, lum = 0;
-                    xwake_sample_page(front, cur_sig, &nb, &lum);
-                    /* ? launcher ?????????????????????? */
-                    int eye_like = (nb >= 5 && nb * 100 <= XWAKE_SIG_N * 45 && lum <= 100 &&
-                                    xwake_diff(cur_sig, ref_sig, 10) >= XWAKE_SIG_N / 40);
-                    if (eye_like) { target = front; ready = 1; break; }
-                    int rp3 = voice_ui_ready_page();
-                    if (rp3 >= 0 || rp3 == -1) { target = rp3; ready = 1; break; }
-                    if (rp3 == -2) {
-                        memcpy((uint8_t *)g_fb + (size_t)front * PAGE_BYTES, snap, PAGE_BYTES);
-                        restored++;
-                    }
-                }
-            }
-        }
-        usleep(1000);
-    }
-    if (old_prio >= -20 && old_prio <= 19 && old_prio != -1)
-        setpriority(PRIO_PROCESS, 0, old_prio);
-    if (ready && target >= 0) {
-        int vp = fb_read_pan_page();
-        if (vp != target)
-            fb_write_pan_page(target);
-    }
-    uint64_t waited = mono_ms() - t0;
-    if (forced_out) *forced_out = forced;
-    if (restored_out) *restored_out = restored;
-    if (target_out) *target_out = target;
-    return waited;
-}
-
 static void leave_clock_to_voice_wake(const char *reason)
 {
+    uint64_t t0 = mono_ms();
     if (g_clock_lights_dimmed && lights_led_master_enabled()) set_top_led(1);
     g_clock_lights_dimmed = 0;
     g_clock_lights_dim_at_ms = 0;
-    uint64_t t0 = mono_ms();
-    static uint16_t ref_sig[XWAKE_SIG_N];
-    int front = 0;
-    uint8_t *snap = voice_trans_snapshot(&front, ref_sig);
-
     fb_backup_free();
-    if (fb_read_pan_page() != front)
-        fb_write_pan_page(front);
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
     }
-    /* display_ctrl_wake_voice_begin ??????? msg_server ????/??????????? 0x2c30/0x2c2e?
-     * ???? launcher ???????????/????? */
+    /* ?? sair ??? launcher??????? 0x235 */
     {
         int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) close(fd);
     }
-    int forced = 0, restored = 0, target = -1;
-    uint64_t waited = voice_trans_freeze_wait(front, snap, ref_sig, &forced, &restored, &target);
-    if (snap) munmap(snap, PAGE_BYTES);
-
-    set_backlight_on();
+    /* ???? sair display_ctrl ???????????????????
+     * ??????????????????????????????
+     * ????/?? framebuffer ???? pan?launcher ?????????
+     * ? launcher ? pan ??????????? */
+    if (read_file_int(BL_POWER, 0) == 0)
+        set_backlight_on();
     set_key_backlight(1);
     grab_inputs(0);
     int dummy = 0;
@@ -4822,18 +4716,13 @@ static void leave_clock_to_voice_wake(const char *reason)
     g_screen_off_since_ms = 0;
     g_state = ST_NORMAL;
     g_last_activity_ms = mono_ms();
-    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE seamless wait=%llums forced=%d restored=%d target=%d total=%llums",
-            reason ? reason : "?", (unsigned long long)waited, forced, restored, target,
-            (unsigned long long)(mono_ms() - t0));
+    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE immediate total=%llums",
+            reason ? reason : "?", (unsigned long long)(mono_ms() - t0));
 }
 
 static void leave_home_to_voice_wake(const char *reason)
 {
     uint64_t t0 = mono_ms();
-    static uint16_t ref_sig[XWAKE_SIG_N];
-    int front = 0;
-    uint8_t *snap = voice_trans_snapshot(&front, ref_sig);
-
     grab_inputs(0);
     int dummy = 0;
     drain_inputs(&dummy);
@@ -4842,29 +4731,25 @@ static void leave_home_to_voice_wake(const char *reason)
     g_abs_tap_armed = 0;
     g_abs_active = 0;
     g_abs_fired = 0;
+    g_abs_have_xy = 0;
+    g_abs_have_x = 0;
+    g_abs_have_y = 0;
     g_key_input = 0;
     g_last_key_code = 0;
     g_home_swipe_dir = 0;
     fb_backup_free();
-    if (fb_read_pan_page() != front)
-        fb_write_pan_page(front);
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
     }
-    int forced = 0, restored = 0, target = -1;
-    uint64_t waited = voice_trans_freeze_wait(front, snap, ref_sig, &forced, &restored, &target);
-    if (snap) munmap(snap, PAGE_BYTES);
-
     set_key_backlight(1);
     g_state = ST_NORMAL;
     g_voice_end_ms = 0;
     g_screen_off_since_ms = 0;
     g_last_activity_ms = mono_ms();
-    log_msg("leave HOME (%s) -> launcher (voice seamless wait=%llums forced=%d restored=%d target=%d total=%llums)",
-            reason ? reason : "?", (unsigned long long)waited, forced, restored, target,
-            (unsigned long long)(mono_ms() - t0));
+    log_msg("leave HOME (%s) -> launcher (voice immediate total=%llums)",
+            reason ? reason : "?", (unsigned long long)(mono_ms() - t0));
 }
 
 static void touch_wakeup_trigger(void)
@@ -8712,7 +8597,7 @@ int main(int argc, char **argv)
         }
 
         /* 每 200ms 读一次 sair 状态 */
-        if (!g_sleep_active && now - g_prev_sair_poll_ms >= 200) {
+        if (!g_sleep_active && now - g_prev_sair_poll_ms >= 80) {
             g_prev_sair_poll_ms = now;
             int idle = 0;
             if (read_sair_state(&idle)) {

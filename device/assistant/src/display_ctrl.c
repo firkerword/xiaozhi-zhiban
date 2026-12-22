@@ -188,12 +188,13 @@ static void wake_launcher_screensaver(int keep_panel_off)
         if (keep_panel_off) {
             /* launcher may re-enable panel power while exiting its screensaver;
              * keep it dark until launcher finishes redrawing the idle frame */
-            for (int i = 0; i < 20; i++) {
+            for (int i = 0; i < 10; i++) {
                 write_sysfs(BL_POWER, "1");
                 usleep(5000);
             }
         } else {
-            usleep(100000);
+            /* 亮屏态唤醒尽快广播 0x235，不再固定等 100ms（避免唤醒拖慢） */
+            usleep(20000);
         }
         fd = socket(AF_UNIX, SOCK_STREAM, 0);
         if (fd >= 0 && connect(fd, (struct sockaddr *)&sa, sizeof(sa)) == 0) {
@@ -395,7 +396,7 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
         close(fd);
     }
     uint64_t last_bl_ms = 0;
-    while (now_ms() - start < 2200) {
+    while (now_ms() - start < 800) {
         if (!g_dc.wake_awake_path) {
             uint64_t now_bl = now_ms();
             if (now_bl - last_bl_ms >= 50) {
@@ -414,27 +415,28 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
             int hdiff = have_ref ? sig_diff_count(hid, ref, 10) : WAKE_SIG_N;
             int vchanged = (!have_ref) || (vdiff >= WAKE_SIG_N / 40);
             int hchanged = (!have_ref) || (hdiff >= WAKE_SIG_N / 40);
-            /* 对话眼睛是暗底+少量亮像素；排除全亮过渡帧/桌面和黑屏 */
-            int veye = (vnb >= 8 && vnb * 100 <= WAKE_SIG_N * 45 && vlum <= 100);
-            int heye = (hnb >= 8 && hnb * 100 <= WAKE_SIG_N * 45 && hlum <= 100);
+            /* 对话眼睛是暗底画面（实测平均亮度约 25~40，背景也 >6，不能再用
+             * “非黑像素占比”判断，否则永远判失败导致每次唤醒白等 2.2 秒）。
+             * 用平均亮度区间 + 相对唤醒前画面明显变化来识别：亮桌面/白闪被
+             * 排除，纯黑过渡帧也被排除。 */
+            int veye = (vlum >= 6 && vlum <= 140);
+            int heye = (hlum >= 6 && hlum <= 140);
             int vgood = vchanged && veye;
             int hgood = hchanged && heye;
+            (void)vnb; (void)hnb;
             last_vis_diff = vdiff; last_vis_lum = vlum; last_vis_nb = vnb; last_vis_page = page;
             last_hid_diff = hdiff; last_hid_lum = hlum; last_hid_nb = hnb;
+            /* 眼睛是动画帧，相邻两帧本来就会变化；不再要求“两帧几乎相同”，
+             * 只要求连续 2 次采样都是“相对唤醒前变化 + 暗色画面”，避免动画
+             * 导致 streak 永远为 1、白等满超时。 */
             if (vgood) {
-                if (vis_streak > 0 && sig_diff_count(cur, last_vis, 10) <= WAKE_SIG_N / 50)
-                    vis_streak++;
-                else
-                    vis_streak = 1;
+                vis_streak++;
                 memcpy(last_vis, cur, sizeof(cur));
             } else {
                 vis_streak = 0;
             }
             if (hgood && !vgood) {
-                if (hid_streak > 0 && sig_diff_count(hid, last_hid, 10) <= WAKE_SIG_N / 50)
-                    hid_streak++;
-                else
-                    hid_streak = 1;
+                hid_streak++;
                 memcpy(last_hid, hid, sizeof(hid));
             } else if (!hgood) {
                 hid_streak = 0;
@@ -445,16 +447,14 @@ static uint64_t wait_launcher_voice_frame(const uint16_t *ref, int have_ref)
                 break;
             }
             if (hid_streak >= 2) {
-                /* launcher ?????????????? pan???? xclock ??????????? */
+                /* 眼睛已画在后台缓冲页：标记就绪，不强行写 pan（由 launcher
+                 * 自己完成双缓冲切换，避免和 launcher/xclock 抢 pan 造成闪烁） */
                 voice_ui_mark_ready(other);
                 ready = 1;
-                fb_set_pan_page(other);
-                flipped = 1;
-                usleep(3000);
                 break;
             }
         }
-        usleep(15000);
+        usleep(10000);
     }
     if (!ready)
         voice_ui_mark_ready(-1);
@@ -655,6 +655,13 @@ int display_ctrl_wake_voice_begin(const char *reason)
     int was_off = g_dc.screen_off || bl_off;
     g_dc.last_activity_ms = now_ms();
     g_dc.manual_off = 0;
+    /* 说话中打断：屏幕本来就是对话眼睛，无需等待画面重绘 */
+    if (!was_off && why && strstr(why, "interrupt")) {
+        key_bl_set(1);
+        sys_screensaver_exit();
+        sys_screensaver_forbid(1);
+        return 0;
+    }
     if (!was_off) {
         key_bl_set(1);
         /* 亮屏态可能停在 launcher 桌面/菜单/自定义 HOME/时钟，先通知 msg_server 退出再广播唤醒，

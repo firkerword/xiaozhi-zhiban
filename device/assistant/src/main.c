@@ -1188,7 +1188,7 @@ static int tts_audio_count = 0;
 #define GREET_CACHE_MAX_PACKETS     400
 #define GREET_CACHE_MAX_BYTES       65536
 #define GREET_CAPTURE_TIMEOUT_MS    10000
-#define GREET_START_DELAY_MS        1000 /* 亮屏/眼睛画面就绪后留出唤醒动画时间，避免声音抢在眼睛动画前 */
+#define GREET_START_DELAY_MS        250 /* 亮屏/眼睛画面就绪后留出唤醒动画时间，避免声音抢在眼睛动画前（原 1000ms 唤醒偏慢） */
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -4515,7 +4515,7 @@ int main(int argc, char *argv[])
 
         {
             xiaozhi_state_t cur_state = state_machine_get_state(&app->sm);
-            int poll_ms = (cur_state == kStateListening || cur_state == kStateSpeaking || cur_state == kStateConnecting) ? 50 : 200;
+            int poll_ms = (cur_state == kStateListening || cur_state == kStateSpeaking || cur_state == kStateConnecting) ? 50 : 100;
             struct pollfd pfd;
             pfd.fd = app->self_pipe[0];
             pfd.events = POLLIN;
