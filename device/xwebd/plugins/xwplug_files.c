@@ -80,11 +80,19 @@ static int is_protected_path(const char *full_path)
 static const char *k_cleanup[] = {
     "sair_new", "sair_old", ".upload_pid", ".api_token",
     "xwebd_old", "xwebd_new", "xwebd.bak", "xwplug-usb",
+    "xwplug-eyes", "mqtt_handle.bin.disabled", "mqtt_handle.disabled",
+    "config_nand0p3.bak",
     "dm_check.txt", "dm_safe.txt",
     "battery_low.wav", "battery_full.wav",
     "alarm_voice_alarm.wav", "alarm_voice_countdown.wav",
     "alarm_voice_reminder.wav", "alarm_voice_annual.wav",
     "charge_log.csv.old", "test.sh.clock_backup",
+    NULL
+};
+/* 受保护子目录内仍可清理的旧版本备份（相对 /var/upgrade） */
+static const char *k_cleanup_subpaths[] = {
+    "clock/xclock.bak",
+    "clock/xclock_supervisor.sh.bak_fix",
     NULL
 };
 /* 超大日志仅保留尾部，避免一次性清空影响排查 */
@@ -386,6 +394,22 @@ static void cleanup_add_item(char *items, int *ipos, int isz, int *count,
     (*count)++;
 }
 
+static void cleanup_one_file(const char *full_path, const char *shown_path, int preview,
+                             char *items, int *ipos, int isz, int *icount,
+                             long *cleaned_bytes, int *cleaned_files)
+{
+    struct stat st;
+    if (stat(full_path, &st) != 0 || !S_ISREG(st.st_mode)) return;
+    if (preview) {
+        cleanup_add_item(items, ipos, isz, icount, shown_path, (long)st.st_size, "delete");
+        *cleaned_bytes += (long)st.st_size;
+        (*cleaned_files)++;
+    } else if (remove(full_path) == 0) {
+        *cleaned_bytes += (long)st.st_size;
+        (*cleaned_files)++;
+    }
+}
+
 static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
 {
     int preview = (req && req->query && strstr(req->query, "preview=1") != NULL);
@@ -463,6 +487,8 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
             if (!junk && namelen >= 4 && !strcmp(ent->d_name + namelen - 4, ".old")) junk = 1;
             if (!junk && namelen >= 11 && !strncmp(ent->d_name, "test.sh.bak", 11)) junk = 1;
             if (!junk && namelen >= 24 && !strncmp(ent->d_name, "menu_plugin_apply.sh.bak", 24)) junk = 1;
+            /* 插件安装中转遗留：运行时插件在 plugins/ 子目录，根目录 xwplug-* 为上传中转副本 */
+            if (!junk && !strncmp(ent->d_name, "xwplug-", 7)) junk = 1;
             /* 上传中的 .upload_XXXXXX 可能仍在写入，仅清理超过 10 分钟的残留 */
             if (!junk && !strncmp(ent->d_name, ".upload_", 8) && (now - st.st_mtime) > 600) junk = 1;
         }
@@ -479,6 +505,30 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
         }
     }
     closedir(dir);
+
+    /* 受保护子目录内遗留的旧版本备份 */
+    for (int i = 0; k_cleanup_subpaths[i]; i++) {
+        char fp[PATH_MAX];
+        snprintf(fp, sizeof(fp), "%s/%s", FILES_BASE_DIR, k_cleanup_subpaths[i]);
+        cleanup_one_file(fp, k_cleanup_subpaths[i], preview, items, &ipos, isz, &icount,
+                         &cleaned_bytes, &cleaned_files);
+    }
+
+    /* /tmp 中调试/升级留下的旧备份（tmpfs 占用 RAM，优先清理） */
+    DIR *td = opendir("/tmp");
+    if (td) {
+        while ((ent = readdir(td)) != NULL) {
+            if (strncmp(ent->d_name, "xclock.bak", 10) != 0 &&
+                strncmp(ent->d_name, "xwebd.bak", 9) != 0)
+                continue;
+            char fp[PATH_MAX], shown[PATH_MAX];
+            snprintf(fp, sizeof(fp), "/tmp/%s", ent->d_name);
+            snprintf(shown, sizeof(shown), "/tmp/%s", ent->d_name);
+            cleanup_one_file(fp, shown, preview, items, &ipos, isz, &icount,
+                             &cleaned_bytes, &cleaned_files);
+        }
+        closedir(td);
+    }
 
     /* menu_plugin 目录下遗留的 .new/.tmp 覆盖临时文件 */
     char mp_dir[PATH_MAX];
