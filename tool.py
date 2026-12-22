@@ -14,17 +14,18 @@
     python tool.py help
 
 菜单功能：
-  1. 安装：首次安装 / 完整重装（调用 install.py，支持 USB ADB 或无线）
-  2. 更新：日常无线热升级（调用 upgrade.py，无需重启设备）
-  3. 设备检查：只读检查连接、版本、运行状态、插件、空间等
-  4. 帮助：使用说明与常见问题
+  1. 一键刷机（新手推荐）：首次安装 / 完整重装（调用 install.py，支持 USB ADB 或无线）
+  2. 一键更新：日常无线热升级（调用 upgrade.py，无需重启设备）
+  3. 异常修复：语音唤醒没反应 / 固件反复重启（调用 repair.py）
+  4. 设备检查 / 诊断：只读检查连接、版本、空间、语音唤醒条件等
   5. 设置设备 IP：保存默认设备地址，下次自动使用
-  6. 异常修复：语音唤醒没反应 / 固件反复重启（调用 repair.py）
+  6. 帮助：使用说明与常见问题
   0. 退出
 """
 
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -220,16 +221,37 @@ def _fmt_mb(kb):
         return "?"
 
 
+def _tr_token(tr, tag, cond):
+    """执行条件并输出拆分标记，避免 Telnet 回显命令造成误判。"""
+    try:
+        rc, out = tr.run("if %s; then printf 'XZ'; printf '_%s\\n'; fi" % (cond, tag))
+    except Exception:
+        return False
+    want = "XZ_" + tag
+    return any(l.strip() == want for l in (out or "").replace("\r", "").splitlines())
+
+
+def _tr_count(tr, tag, expr):
+    try:
+        cmd = "N=$(" + expr + "); printf 'XZ'; printf '_" + tag + "=%s\\n' \"$N\""
+        rc, out = tr.run(cmd)
+    except Exception:
+        return 0
+    m = re.search(r"XZ_%s=(\d+)" % re.escape(tag), out or "")
+    return int(m.group(1)) if m else 0
+
+
 def check_device(host):
     host = clean_host(host)
     if not host:
         print("[设备检查] 缺少设备 IP。")
         return 2
 
-    print("\n================ 设备检查 ================")
+    print("\n================ 设备检查 / 诊断 ================")
     print("设备 IP: %s" % host)
     fails = 0
     warns = 0
+    wake_hint = False
 
     # 1) xwebd 系统接口
     sys_data, sys_err = http_get_json(host, HTTP_PORT, "/api/system", 5)
@@ -275,6 +297,9 @@ def check_device(host):
             mark, "运行中" if running else "未运行", state, ver))
         if not running:
             fails += 1
+        if assistant.get("activated") is False:
+            print("  [提示] 小智尚未绑定激活：刷机后请打开 :8080「助手」页获取激活码，到 xiaozhi.me 绑定并关闭 OTA 升级。")
+            warns += 1
 
     # 3) 待机时钟
     clock, c_err = http_get_json(host, CLOCK_PORT, "/api/status", 5)
@@ -309,12 +334,17 @@ def check_device(host):
         print("  [信息] 眼睛风格: 当前 %s | 已安装 %s" % (
             eyes.get("style") or "未知", "、".join(styles) if styles else "无"))
 
-    # 5) Telnet 只读对比（版本/空间）
-    if port_open(host, TELNET_PORT, 2.5):
-        print("  [通过] Telnet :%d 可连接" % TELNET_PORT)
+    # 5) 只读深度检查（版本、空间、语音唤醒条件）
+    telnet_was_open = port_open(host, TELNET_PORT, 2.5)
+    tr = None
+    try:
+        tr = NetworkTransport(host, TELNET_PORT, HTTP_PORT)
+    except Exception as e:
+        print("  [提示] 无法建立只读检查连接（%s）；Telnet 未开启时可在 :8080 服务里临时开启，或跳过。" % str(e)[:80])
         tr = None
+    if tr is not None:
+        print("  [通过] 只读检查连接正常%s" % ("" if telnet_was_open else "（已临时开启 Telnet，检查后会恢复关闭）"))
         try:
-            tr = NetworkTransport(host, TELNET_PORT, HTTP_PORT)
             targets = [
                 ("sair", "/var/upgrade/sair", ROOT / "device" / "assistant" / "prebuilt" / "sair"),
                 ("xclock", "/var/upgrade/clock/xclock", ROOT / "device" / "xclock" / "prebuilt" / "xclock"),
@@ -328,114 +358,213 @@ def check_device(host):
                 if rmd5 is None:
                     print("  [警告] %-6s 设备端文件不存在: %s" % (label, remote))
                     warns += 1
+                    if label == "sair":
+                        fails += 1
+                        wake_hint = True
                 elif rmd5 == lmd5:
-                    print("  [通过] %-6s 与本地仓库版本一致" % label)
+                    print("  [通过] %-6s 与本地包版本一致" % label)
                 else:
-                    print("  [提示] %-6s 设备与本地仓库不一致，可执行“更新”" % label)
-            rc, out = tr.run("df -k /var/upgrade | tail -n 1")
-            try:
-                parts = out.strip().split()
-                avail_kb = int(parts[-3])
+                    print("  [提示] %-6s 设备与本地包不一致，可执行“一键更新/重装”" % label)
+            avail_kb = _tr_count(tr, "AVAIL", "df -k /var/upgrade 2>/dev/null | awk 'NR==2{print $4}'")
+            if avail_kb:
                 if avail_kb >= 1600:
                     print("  [通过] /var/upgrade 可用空间约 %d KB" % avail_kb)
                 else:
-                    print("  [警告] /var/upgrade 可用空间仅 %d KB（不足 1600KB，更新前请清理）" % avail_kb)
+                    print("  [警告] /var/upgrade 可用空间仅 %d KB（不足 1600KB，请清理旧备份后重试）" % avail_kb)
                     warns += 1
-            except Exception:
-                pass
+
+            # --- 语音唤醒相关只读检查 ---
+            prof_ok = _tr_token(tr, "PROF", "test -s /var/upgrade/saveprofile.txt")
+            print("  [%s] DUI 授权文件 /var/upgrade/saveprofile.txt" % ("通过" if prof_ok else "需修复"))
+            if not prof_ok:
+                warns += 1
+                wake_hint = True
+            if prof_ok and _tr_token(tr, "TMPP", "test -s /tmp/saveprofile.txt"):
+                print("  [通过] /tmp/saveprofile.txt 已就绪")
+            else:
+                print("  [需修复] /tmp/saveprofile.txt 缺失或未复制（旧固件语音唤醒会失败）")
+                warns += 1
+                wake_hint = True
+            if not _tr_token(tr, "TSHP", "grep -qF 'saveprofile.txt /tmp/saveprofile.txt' /var/upgrade/test.sh 2>/dev/null"):
+                print("  [需修复] /var/upgrade/test.sh 缺少开机复制 saveprofile 启动行")
+                warns += 1
+                wake_hint = True
+
+            rc, out = tr.run("md5sum /var/upgrade/libsair_asr.so 2>/dev/null")
+            lib_md5 = ""
+            for ln in out.splitlines():
+                m = re.match(r"^([0-9a-f]{32})\s+/var/upgrade/libsair_asr.so", ln.strip())
+                if m:
+                    lib_md5 = m.group(1)
+                    break
+            if lib_md5 == "abd002f7a873d03860933588f6e08572":
+                print("  [通过] /var/upgrade/libsair_asr.so 兼容补丁已就绪")
+            else:
+                rc, pat = tr.run("dd if=/usr/lib/libsair_asr.so bs=1 skip=8816 count=4 2>/dev/null | md5sum")
+                pat_md5 = ""
+                for ln in pat.splitlines():
+                    m = re.match(r"^([0-9a-f]{32})\b", ln.strip())
+                    if m:
+                        pat_md5 = m.group(1)
+                        break
+                if pat_md5 == "8eb8bd958345bd33bb8b4b0d5a5a9d8d":
+                    print("  [需修复] /var/upgrade/libsair_asr.so 兼容补丁未生成（可运行异常修复）")
+                else:
+                    print("  [警告] 原厂 libsair_asr.so 与已知版本不同（无法自动打补丁），如旧固件唤醒异常请联系适配")
+                warns += 1
+                wake_hint = True
+
+            rc, out = tr.run("/var/upgrade/wakecfg show 2>/dev/null")
+            main_w, custom_w = "", ""
+            for ln in out.splitlines():
+                m = re.search(r"^\s*MAIN_WAKE_WORD\s*=\s*\[([^\]]*)\]", ln)
+                if m:
+                    main_w = m.group(1).strip()
+                m = re.search(r"^\s*CUSTOM_WAKE_WORD\s*=\s*\[([^\]]*)\]", ln)
+                if m:
+                    custom_w = m.group(1).strip()
+            if main_w:
+                print("  [通过] 唤醒词配置: 主[%s]%s" % (main_w, (" 自定义[%s]" % custom_w) if custom_w else ""))
+            else:
+                print("  [需修复] 未读取到主唤醒词配置（可用异常修复恢复默认：智伴智伴）")
+                warns += 1
+                wake_hint = True
+
+            if _tr_token(tr, "WAKER", "test -f /usr/local/resource/duilite/wakeup.bin"):
+                print("  [通过] 本地唤醒模型 wakeup.bin 存在")
+            else:
+                print("  [警告] 未找到 /usr/local/resource/duilite/wakeup.bin（固件资源可能不同，语音唤醒可能不可用）")
+                warns += 1
+                wake_hint = True
+
+            rc, out = tr.run("grep -a -E 'asr_engine_init|decrypt device profile|deviceProfile|productKey|启动唤醒检测|唤醒检测已启动' /var/upgrade/xiaozhi.log 2>/dev/null | tail -n 3")
+            log_lines = [l.strip() for l in out.splitlines()
+                         if l.strip() and "__INST" not in l and "grep -a -E" not in l
+                         and "xiaozhi.log" not in l]
+            if log_lines:
+                for l in log_lines[-2:]:
+                    print("  [日志] " + l[:140])
+                if any(("asr_engine_init失败" in l or "decrypt device profile failed" in l or "deviceProfile" in l) for l in log_lines):
+                    print("  [需修复] 日志显示语音唤醒/ASR 授权初始化异常")
+                    warns += 1
+                    wake_hint = True
+            else:
+                print("  [提示] 日志中未找到语音唤醒/ASR 相关记录（可刷机/重启后再看）")
+
+            bind_n = _tr_count(tr, "BIND", "awk '$1 ~ /^\\/var\\/upgrade\\// && $2 !~ /^\\/usr\\/local\\/resource\\/say_hi_wav\\// {n++} END{print n+0}' /proc/mounts 2>/dev/null")
+            if bind_n > 0:
+                print("  [警告] 检测到 %d 个旧插件绑定挂载（可能来自之前安装的其他改造版本，建议重装/重启清理）" % bind_n)
+                warns += 1
+            if _tr_token(tr, "OLDWX", "[ -f /var/upgrade/mqtt_handle ] || [ -f /var/upgrade/mqtt_handle.bin ]"):
+                print("  [警告] 检测到旧的自定义 mqtt_handle 外壳（可能引起看门狗重启，建议重装/异常修复）")
+                warns += 1
         except Exception as e:
-            print("  [警告] Telnet 只读检查失败: %s" % e)
+            print("  [警告] 只读深度检查部分失败: %s" % e)
             warns += 1
         finally:
-            if tr is not None:
+            try:
                 tr.close()
-    else:
-        print("  [提示] Telnet :%d 未开放，跳过版本/空间对比（不影响日常使用）" % TELNET_PORT)
+            except Exception:
+                pass
+    if not telnet_was_open:
+        try:
+            req = urllib.request.Request(
+                "http://%s:%d/api/services/toggle" % (host, HTTP_PORT),
+                data=json.dumps({"service": "telnet", "action": "disable"}).encode("utf-8"),
+                headers={"Content-Type": "application/json"}, method="POST")
+            urllib.request.urlopen(req, timeout=4).read()
+        except Exception:
+            pass
 
-    print("-" * 42)
+    print("-" * 48)
+    if wake_hint:
+        print("提示：语音唤醒检查发现异常，可运行一键工具「3. 异常修复 → 语音唤醒」自动诊断修复（只诊断可加 --dry-run）。")
     if fails == 0:
         if warns:
             print("检查结果：设备基本正常（有 %d 项提示，请留意上面标注）。" % warns)
         else:
             print("检查结果：设备正常（建议定期检查可用空间和版本）。")
         return 0
-    print("检查结果：发现 %d 项异常，请根据上面提示排查。" % fails)
+    print("检查结果：发现 %d 项异常，请根据上面提示排查；若无从下手，请把以上检查结果截图反馈。" % fails)
     return 1
 
 
-# ---------------------------------------------------------------------------
-# 安装 / 更新
-# ---------------------------------------------------------------------------
-
 def interactive_install():
-    print("\n[安装] 首次安装 / 完整重装")
-    print("将部署或覆盖 xwebd、sair、xclock、本地微聊、菜单插件及启动项。")
-    print("首次安装（设备还没有 xwebd）必须使用 USB ADB；已装 xwebd 可无线安装。\n")
+    print("\n================ 一键刷机（新手向导） ================")
+    print("适用：第一次刷机 / 完整重装 / 设备之前装过其他类似插件")
+    print("流程：检查安装包 -> 连接设备 -> 备份旧文件 -> 覆盖标准组件 -> 自动重启 -> 打开控制台\n")
 
+    # 1) 本地安装包完整性检查
+    profile = None
+    try:
+        from install import SAVEPROFILE_CANDIDATES
+        for p in SAVEPROFILE_CANDIDATES:
+            if p.exists() and p.stat().st_size > 0:
+                profile = p
+                break
+    except Exception:
+        pass
+    if profile is None:
+        print("[×] 安装包不完整：缺少 saveprofile.txt（旧固件语音唤醒授权必需）。")
+        print("    请重新解压完整分享包 xiaozhi-zhiban.zip，不要只复制其中几个文件。")
+        print("    正常解压后，根目录应同时看到 tool.bat 和 saveprofile.txt。")
+        return
+    required = [
+        ROOT / "device" / "assistant" / "prebuilt" / "sair",
+        ROOT / "device" / "xwebd" / "prebuilt" / "xwebd",
+        ROOT / "device" / "xclock" / "prebuilt" / "xclock",
+        ROOT / "device" / "xclock" / "xclock.conf",
+    ]
+    missing = [p.name for p in required if not p.exists()]
+    if missing:
+        print("[×] 安装包不完整，缺少：%s" % "、".join(missing))
+        print("    请重新解压完整分享包后再试。")
+        return
+    print("[√] 本地安装包检查通过（含 saveprofile.txt）")
+
+    # 2) 自动选择连接方式：优先 USB ADB，其次无线
     adb, serial, adb_ip = try_adb_host()
-    use_adb = False
     host = None
-
     if adb and serial:
-        print("检测到已连接的 USB ADB 设备，安装速度更快、更稳定。")
-        ans = ask_yes_no("使用 USB ADB 安装？", True)
-        if ans is None:
-            return
-        use_adb = bool(ans)
+        print("[√] 已检测到 USB 连接的智伴设备，将使用 USB ADB 刷机（更稳定，无需输入 IP）")
     else:
         if adb:
-            print("已找到 adb，但当前没有在线 USB 设备。")
-            print("若这是首次安装（设备还没有 xwebd），请检查 USB 数据线/驱动，并在设备上允许 USB 调试。")
+            print("[提示] 未检测到 USB ADB 设备；如果这是首次刷机，请插好 USB 数据线并安装驱动/允许调试。")
         else:
-            print("未找到 adb（请确认仓库 platform-tools 目录完整）。")
-        print("将尝试无线安装（要求设备已运行 xwebd）。\n")
-
-    if not use_adb:
+            print("[提示] 未找到 adb；首次刷机需要完整平台工具目录。")
+        print("将尝试无线刷机（要求设备已联网且运行过本工具/控制台）。")
         host = resolve_host()
         if not host:
-            print("已取消安装：需要输入设备 IP，或连接 USB ADB 后重试。")
+            print("已取消：请连接 USB 数据线，或输入设备 IP 后重试。")
             return
-        for attempt in range(3):
-            print("目标设备 IP: %s（无线安装要求设备已运行 xwebd，端口 %d）" % (host, HTTP_PORT))
-            if port_open(host, HTTP_PORT, 2.5):
-                break
-            print("无法连接设备 xwebd: http://%s:%d/" % (host, HTTP_PORT))
-            print("可能原因：使用了上次保存的旧 IP / 设备 IP 已变化、电脑与设备不在同一局域网，")
-            print("          或设备尚未安装 xwebd（首次安装必须使用 USB ADB）。")
-            if attempt >= 2:
-                print("无线安装已取消：请先设置正确的设备 IP，或改用 USB ADB 连接。")
-                return
-            if not ask_yes_no("是否重新输入设备 IP？", True):
-                print("已取消安装。")
-                return
-            new_host = prompt_for_host()
-            if not new_host:
-                print("已取消安装。")
-                return
-            host = new_host
-            save_host(host)
-        if not port_open(host, TELNET_PORT, 2.5):
-            print("设备 xwebd 在线，但 Telnet :%d 未开放；安装脚本会尝试通过 xwebd 接口临时开启后重连。" % TELNET_PORT)
+        if not port_open(host, HTTP_PORT, 2.5):
+            print("无法访问设备控制台 http://%s:%d/。" % (host, HTTP_PORT))
+            print("首次刷机（设备还是原厂/没有 xwebd）必须使用 USB ADB 数据线连接电脑。")
+            return
+        save_host(host)
 
-    want_reboot = ask_yes_no("安装完成后自动重启设备使新文件生效？", True)
-    if want_reboot is None:
-        return
-    if not ask_yes_no("确认开始安装/重装？", True):
+    print("\n即将执行一键刷机：")
+    print("  - 自动备份设备原有配置/文件（不删除个人数据、歌曲、微聊记录）")
+    print("  - 检测并处理旧版类似插件/旧启动项，覆盖为本分享包标准组件")
+    print("  - 完成后自动重启设备，并尝试自动打开控制台网页\n")
+    if not ask_yes_no("确认开始一键刷机？", True):
         print("已取消安装。")
         return
 
     extra = []
     if host:
         extra += ["--host", host]
-    if not want_reboot:
-        extra += ["--no-reboot"]
     rc = run_child("install.py", extra)
     if rc == 0:
-        print("\n[一键工具] 安装流程完成。")
-        if host:
-            save_host(host)
+        print("\n[√] 一键刷机完成！")
+        print("刷机后请按顺序完成（详见《一键安装使用教程》）：")
+        print("  1. 打开设备控制台 http://<设备IP>:8080/ →「助手」页查看激活码")
+        print("  2. 到 https://xiaozhi.me 绑定设备，并关闭 OTA 升级")
+        print("  3. 在小智平台/助手页确认唤醒词与角色设置；测试说“智伴智伴/小智小智/你好小智”")
+        print("  4. 如语音无法唤醒：重新打开 tool.bat，选 3「异常修复 → 语音唤醒」")
     else:
-        print("\n[一键工具] 安装未完成（退出码 %s）。" % rc)
+        print("\n[×] 一键刷机未完成（退出码 %s）。" % rc)
+        print("请查看上方红色/英文错误提示；不要反复拔插，先保留设备连接后再试一次。")
 
 
 def interactive_update():
@@ -531,75 +660,54 @@ def print_help():
     print("""
 ================ 小智·智伴 一键工具 帮助 ================
 
-入口：
-  Windows：双击 tool.bat，或在本目录执行 python tool.py
-           tool.bat 会自动检测 Python 3.8+；如果未安装，会从华为云国内镜像
-           https://mirrors.huaweicloud.com/python/ 自动下载并静默安装（仅当前用户），
-           安装完成后自动进入本工具。
-  Linux/macOS：python3 tool.py
-
-  安装完成（设备重启上线后）或无线更新完成后，会自动打开电脑浏览器进入 Web 控制页面；
-  如不想自动弹窗，可在命令行加 --no-open 或设置环境变量 XIAOZHI_NO_OPEN=1。
+新手只需要记住 3 步：
+  1. 解压完整分享包（根目录应同时有 tool.bat 和 saveprofile.txt）
+  2. 设备开机后用 USB 数据线连电脑（首次刷机必需），双击 tool.bat
+  3. 选 1「一键刷机」，等设备自动重启并打开控制台网页
+  刷完后到控制台 http://<设备IP>:8080/ →「助手」页复制激活码，
+  到 https://xiaozhi.me 绑定并关闭 OTA 升级，然后测试唤醒词。
 
 菜单说明：
-  1. 安装
-     首次安装或完整重装。会自动备份旧文件、部署 xwebd/sair/xclock/
-     本地微聊/菜单插件并修补启动项。首次安装需要 USB ADB；已装 xwebd
-     的设备也可以无线安装。安装完成后会询问是否自动重启。
+  1. 一键刷机（首次安装 / 完整重装）
+     自动完成：安装包检查 → 连接设备 → 检查旧改造环境并备份 →
+      部署 xwebd / sair / xclock / 插件 / 启动项 → 自动重启 → 打开网页。
+     首次刷机/设备没有 xwebd 必须用 USB；已装过本工具的可输入 IP 无线刷机。
+     设备之前装过其他类似插件也没关系：会备份旧配置、清理重复启动项并覆盖标准组件，
+     不会删除个人数据/歌曲/微聊记录；刷完若唤醒异常请用 3 异常修复。
 
-  2. 更新
-     日常无线热升级，不需要重启设备。支持两种模式：
-       - 仅检查差异：只对比 MD5，不修改设备
-       - 立即热升级：只上传有变化的组件，自动处理休眠与 sair 热更新
+  2. 一键更新（无线热升级）
+     不用重启设备，只上传有变化的核心组件。先选择“仅检查差异”可只读对比。
 
-  3. 设备检查
-     只读检查，不会修改设备。包括：
-       - 设备控制台、语音助手、待机时钟是否在线
-       - 内存/存储/电量/CPU/WiFi 状态
-       - 内置插件与眼睛风格状态
-       - 设备端 sair/xclock/xwebd 是否与本地仓库一致
-       - /var/upgrade 可用空间是否足够更新
+  3. 异常修复
+     - 1 语音唤醒没反应（asr_engine_init失败/DUI 授权）：检查并补齐 saveprofile、
+       补丁 libsair_asr.so、/tmp 授权文件、test.sh 启动项、唤醒词配置与最近日志。
+     - 2 固件反复重启/开机循环：检查启动日志并进入安全模式，保留控制台/ADB 后恢复稳定。
 
-  4. 帮助
-     显示本说明。
+  4. 设备检查 / 诊断（只读）
+     检查连接、sair/xclock/xwebd 版本、空间、插件、唤醒授权文件、唤醒词、旧绑定挂载等。
+     语音唤醒异常时，把这一页或异常修复页的结果截图发给分享者即可排查；不泄露激活码。
 
   5. 设置设备 IP
-     保存默认设备地址（只记录 IP），下次检查/更新自动使用。
-     也可以用环境变量 XIAOZHI_HOST 指定设备 IP。
+     会记住这台设备的 IP，后续检查/更新自动使用。
 
-  6. 异常修复
-     包含两类常见异常：
-       - 语音唤醒没反应（旧固件 DUI 授权）：适用 asr_engine_init失败、
-         decrypt device profile failed、deviceProfile or productKey is needed；
-         自动检查 saveprofile.txt、补丁版 libsair_asr.so、/tmp 授权文件、
-         test.sh 开机复制项、sair 版本和最近日志，确认后自动修复。
-       - 固件反复重启 / 开机循环：检查 boot_watchdog 恢复记录、短命启动计数、
-         启动脚本和日志；确认后停用自定义 sair / mqtt_handle，重置最小安全
-         启动脚本（保留 xwebd/telnet/ADB/memwatch），恢复后再安装/更新最新版。
-         修复过程断线会自动等待设备重新上线并重试（--wait 可调等待秒数）。
+  6. 帮助
+     显示本说明。
 
   0. 退出
-     退出工具。
 
-命令行用法（适合脚本自动化）：
-  python tool.py install [install.py 的参数...]
-  python tool.py update --host <设备IP> [--dry-run] [--force]
-  python tool.py check  --host <设备IP>
-  python tool.py repair --host <设备IP> [--mode wake|reboot] [--dry-run] [--yes] [--reboot] [--wait 90]
-  python tool.py fix-wake --host <设备IP> [--dry-run] [--yes] [--reboot]
+命令行：
+  python tool.py install [install.py 参数...]           # 一键刷机
+  python tool.py update --host <设备IP> [--dry-run]     # 无线更新
+  python tool.py check --host <设备IP>                  # 设备检查/诊断
+  python tool.py repair --host <设备IP> [--mode wake|reboot] [--dry-run] [--yes] [--reboot]
+  python tool.py fix-wake --host <设备IP> --dry-run     # 旧命令，等价 wake 诊断
   python tool.py help
 
-设备控制台：
-  http://<设备IP>:8080/    （状态、插件、助手设置、文件、日志）
-  http://<设备IP>:8090/    （时钟风格、时间、休眠等待等）
-  http://<设备IP>:8095/    （本地微聊）
-
-常见问题：
-  - 连接不上设备：确认设备与电脑在同一局域网，可用浏览器打开
-    http://<设备IP>:8080/ 测试；首次安装请用 USB 数据线连接。
-  - 更新提示空间不足：请先清理设备 /var/upgrade 中的旧备份或临时文件。
-  - 首次安装菜单插件后：请按提示依次点击菜单确认入口，避免自动回滚。
-  - 升级详细说明与手动回滚：查看 docs/UPGRADE.md。
+刷机后必做设置：
+  1) 控制台 :8080 →「助手」：查看激活码（每次激活码不同，不要发到群里）
+  2) 登录 xiaozhi.me → 添加设备 → 输入激活码 → 关闭 OTA 升级
+  3) 助手页/平台配置唤醒词、角色与 MCP；默认唤醒词：智伴智伴 / 小智小智 / 你好小智
+  4) 测试语音唤醒；无反应时运行「3. 异常修复 → 语音唤醒」再重启测试
 """)
 
 
@@ -611,12 +719,12 @@ def menu_loop():
         print("================================================")
         print("  当前设备：%s" % (host if host else "未设置（首次操作时会提示输入）"))
         print("------------------------------------------------")
-        print("  1. 安装（首次安装 / 完整重装）")
-        print("  2. 更新（无线热升级，无需重启设备）")
-        print("  3. 设备检查（连接、版本、运行状态）")
-        print("  4. 帮助")
+        print("  1. 一键刷机（新手推荐：首次安装 / 完整重装）")
+        print("  2. 一键更新（无线热升级，无需重启设备）")
+        print("  3. 异常修复（语音唤醒没反应 / 固件反复重启）")
+        print("  4. 设备检查 / 诊断（只读，查看状态与唤醒条件）")
         print("  5. 设置设备 IP")
-        print("  6. 异常修复")
+        print("  6. 帮助")
         print("  0. 退出")
         print("------------------------------------------------")
         try:
@@ -631,12 +739,12 @@ def menu_loop():
             interactive_update()
             pause_return()
         elif choice == "3":
+            interactive_repair()
+            pause_return()
+        elif choice == "4":
             h = resolve_host()
             if h:
                 check_device(h)
-            pause_return()
-        elif choice == "4":
-            print_help()
             pause_return()
         elif choice == "5":
             old = load_saved_host()
@@ -652,7 +760,7 @@ def menu_loop():
                 print("未修改设备 IP。")
             pause_return()
         elif choice == "6":
-            interactive_repair()
+            print_help()
             pause_return()
         elif choice in ("0", "q", "Q", "exit", "quit"):
             print("已退出，再见。")

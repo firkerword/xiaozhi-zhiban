@@ -30,7 +30,7 @@ Windows：双击 tool.bat（自动检测/安装 Python），或 python tool.py
 Linux/macOS：python3 tool.py
 ```
 
-菜单包含：**安装**（首次安装/完整重装）、**更新**（无线热升级，无需重启）、**设备检查**（连接/版本/运行状态/空间）、**帮助**、**设置设备 IP**、**异常修复**（语音唤醒没反应 / 固件反复重启一键诊断修复）、**退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`、`python tool.py repair --host <设备IP>`。
+菜单按新手操作顺序排列：**1. 一键刷机**（首次安装/完整重装，新手推荐）、**2. 一键更新**（无线热升级，无需重启）、**3. 异常修复**（语音唤醒没反应 / 固件反复重启一键诊断修复）、**4. 设备检查/诊断**（连接/版本/空间/唤醒授权与唤醒词只读检查）、**5. 设置设备 IP**、**6. 帮助**、**0. 退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`、`python tool.py repair --host <设备IP>`。
 
 原有脚本仍可单独使用：
 
@@ -42,13 +42,13 @@ Linux/macOS：python3 install.py
 
 常用参数：`--no-reboot`、`--no-menu`、`--no-open`、`--dry-run`、`--adb <路径>`。工具运行时工作目录放在系统 TEMP，不会锁住工具文件夹，安装/更新后可直接删除或重命名旧目录。
 
-一键脚本会自动部署/备份 `xwebd`、`sair`、`xclock`、`wxbridge`、电池提醒文件及菜单插件，并补齐 `/var/upgrade/test.sh` 启动项；安装完成设备重启上线后会自动打开浏览器进入 Web 控制页面（`http://<设备IP>:8080/`，可用 `--no-open` 关闭）。首次使用菜单插件后，请重启并依次点击 **时钟、AI助手、待机、风格** 确认入口。
+一键刷机脚本会先做**只读环境检查**：检测设备是否已有旧版改造/类似插件/旧绑定挂载，提示当前唤醒词并备份旧配置；随后部署 `xwebd`、`sair`、`xclock`、内置插件、电池提醒文件及菜单插件，整理并重建 `/var/upgrade/test.sh` 标准启动项（保留非本工具旧行；旧自定义 `mqtt_handle` 外壳默认改名为 `.disabled`，避免看门狗重启）。**安装包必须包含 `saveprofile.txt`**，缺失时会直接中止并提示重新解压完整分享包（开发者可加 `--allow-missing-profile`）。安装完成设备重启上线后会自动打开浏览器进入 Web 控制页面（`http://<设备IP>:8080/`，可用 `--no-open` 关闭），菜单确认标记已自动预置。
 
 > 升级前建议备份 `/var/upgrade`。设备内存约 56MB、用户分区约 9.8MB，注意可用空间。
 
 ### 异常修复（语音唤醒 / 固件反复重启）
 
-`tool.bat` 菜单选择 **6. 异常修复**，或双击 `repair.bat`，也可命令行执行：
+`tool.bat` 菜单选择 **3. 异常修复**，或双击 `repair.bat`，也可命令行执行：
 
 ```text
 python tool.py repair --host <设备IP>                     # 交互选择修复类型
@@ -58,8 +58,8 @@ python tool.py repair --host <设备IP> --mode reboot        # 固件反复重�
 旧命令兼容：python tool.py fix-wake --host <设备IP>        # 等价于 --mode wake
 ```
 
-1. **语音唤醒没反应**：日志出现 `asr_engine_init失败`、`decrypt device profile failed` 或 `deviceProfile or productKey is needed`。工具检查 `saveprofile.txt`、补丁版 `libsair_asr.so`、`/tmp/saveprofile.txt`、`test.sh` 开机复制行、设备端 `sair` 版本及最近日志；确认后自动上传离线授权文件、生成兼容补丁并补齐启动项，可选重启生效。
-2. **固件反复重启 / 开机循环**：工具检查 `boot_watchdog` 恢复记录、短命启动计数、启动脚本和日志；确认后停用自定义 `sair` / `mqtt_handle`，把 `test.sh` 重置为最小安全启动（保留 xwebd/telnetd/USB ADB/memwatch），重启后先恢复稳定，再用一键工具「1. 安装」或「2. 更新」刷回最新版恢复完整功能。不会清空个人数据。考虑到重启循环时连接不稳定，修复模式会在断线后自动等待设备重新上线并重试（默认 `--wait 90` 秒，可调大），且直接通过 Telnet/USB ADB 发送 shell 指令、不依赖 xwebd HTTP 上传；优先使用 USB ADB 通常更容易在开机窗口内连上。
+1. **语音唤醒没反应**：日志出现 `asr_engine_init失败`、`decrypt device profile failed` 或 `deviceProfile or productKey is needed`，或唤醒词配置为空/旧插件绑定挂载冲突。工具检查 `saveprofile.txt`、补丁版 `libsair_asr.so`、`/tmp/saveprofile.txt`、`test.sh` 开机复制行、设备端 `sair` 版本、唤醒词配置（`wakecfg`）、本地唤醒模型资源与旧插件绑定挂载及最近日志；确认后自动上传离线授权文件、生成兼容补丁、补齐启动项并恢复空的默认唤醒词“智伴智伴”，可选重启生效。没有日志时，让对方运行 `tool.bat → 4. 设备检查/诊断` 或 `python tool.py repair --mode wake --host <设备IP> --dry-run`，把检查结果截图/发回即可排查（检查结果不包含激活码/token）。
+2. **固件反复重启 / 开机循环**：工具检查 `boot_watchdog` 恢复记录、短命启动计数、启动脚本和日志；确认后停用自定义 `sair` / `mqtt_handle`，把 `test.sh` 重置为最小安全启动（保留 xwebd/telnetd/USB ADB/memwatch），重启后先恢复稳定，再用一键工具「1. 一键刷机」或「2. 一键更新」刷回最新版恢复完整功能。不会清空个人数据。考虑到重启循环时连接不稳定，修复模式会在断线后自动等待设备重新上线并重试（默认 `--wait 90` 秒，可调大），且直接通过 Telnet/USB ADB 发送 shell 指令、不依赖 xwebd HTTP 上传；优先使用 USB ADB 通常更容易在开机窗口内连上。
 
 两种模式都支持 USB ADB（未设置 IP 时自动尝试）或无线连接；`--yes` 跳过确认，`--reboot` 修复后自动重启。
 

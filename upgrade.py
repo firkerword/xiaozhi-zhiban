@@ -289,8 +289,8 @@ def main():
         else:
             log("更新 xclock（上传 -> 替换 -> supervisor 自动重启）...")
             tr.run("mkdir -p /var/upgrade/clock")
-        # 唱歌本地兼容目录（无 HAOS 用户放 MP3）；HAOS 用户的单曲下载缓存目录
-        tr.run("mkdir -p /var/upgrade/music /var/upgrade/music_cache")
+            # 唱歌本地兼容目录（无 HAOS 用户放 MP3）；HAOS 用户的单曲下载缓存目录
+            tr.run("mkdir -p /var/upgrade/music /var/upgrade/music_cache")
             http_upload(host, args.http_port, p_xclock, "clock/xclock_new")
             tr.run("chmod 755 /var/upgrade/clock/xclock_new")
             lmd5 = md5_file(p_xclock)

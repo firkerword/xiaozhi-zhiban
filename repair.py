@@ -80,6 +80,16 @@ def log(msg):
     print("[异常修复] " + msg, flush=True)
 
 
+def _tr_true(tr, tag, cond):
+    """执行条件并输出拆分标记，避免 Telnet 回显命令造成误判。"""
+    try:
+        rc, out = tr.run("if %s; then printf 'XZ'; printf '_%s\\n'; fi" % (cond, tag))
+    except Exception:
+        return False
+    want = "XZ_" + tag
+    return any(l.strip() == want for l in (out or "").replace("\r", "").splitlines())
+
+
 def clean_host(value):
     s = (value or "").strip()
     if not s:
@@ -322,10 +332,9 @@ class ResilientTransport:
 
 
 def get_log_evidence(tr):
-    """只读查看 xiaozhi.log 最近 100 行里与语音唤醒/ASR 相关的记录。"""
-    cmd = ("tail -n 100 /var/upgrade/xiaozhi.log 2>/dev/null "
-           "| grep -E 'asr_engine_init|decrypt device profile|deviceProfile|productKey|libsair_asr' "
-           "| tail -n 5")
+    """只读查看 xiaozhi.log 里与语音唤醒/ASR 相关的最近记录（不读取整段无关日志）。"""
+    cmd = ("grep -a -E 'asr_engine_init|decrypt device profile|deviceProfile|productKey|libsair_asr|唤醒检测' "
+           "/var/upgrade/xiaozhi.log 2>/dev/null | tail -n 8")
     rc, out = tr.run(cmd)
     lines = []
     for line in out.splitlines():
@@ -398,6 +407,39 @@ def diagnose(tr, host, http_port, via_adb):
     log_fail = any(any(k in l for k in FAIL_MARKERS) for l in log_lines)
     log_ok = any(any(k in l for k in OK_MARKERS) for l in log_lines)
 
+    # 3b) 唤醒词配置 / 唤醒模型资源 / 旧插件冲突
+    wakecfg_path = ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg"
+    wakecfg_present = _tr_true(tr, "WC", "test -x /var/upgrade/wakecfg")
+    rc_w, wout = tr.run("/var/upgrade/wakecfg show 2>/dev/null")
+    main_wake, custom_wake = "", ""
+    for ln in (wout or "").splitlines():
+        m = re.search(r"MAIN_WAKE_WORD\s*=\s*\[([^\]]*)\]", ln)
+        if m:
+            main_wake = m.group(1).strip()
+        m = re.search(r"CUSTOM_WAKE_WORD\s*=\s*\[([^\]]*)\]", ln)
+        if m:
+            custom_wake = m.group(1).strip()
+    if not wakecfg_present:
+        info["issues"].append("wakecfg_missing")
+    elif not main_wake:
+        info["issues"].append("wakecfg_main_empty")
+
+    wake_res_ok = _tr_true(tr, "WAKER", "test -f /usr/local/resource/duilite/wakeup.bin")
+    if not wake_res_ok:
+        info["warnings"].append("wake_resource_missing")
+
+    _rc_m, mout = tr.run("awk '($1 ~ /^\\/var\\/upgrade\\// || $1 ~ /^\\/tmp\\//) && ($2==\"/usr/lib/libsair_asr.so\" || $2 ~ /^\\/usr\\/local\\/resource\\/duilite/) {printf \"%s%s\\n\", \"MNT\", \"LINE:\"$0}' /proc/mounts 2>/dev/null | head -n 5")
+    conflict_mounts = []
+    for ln in (mout or "").replace("\r", "").splitlines():
+        if not ln.startswith("MNTLINE:"):
+            continue
+        s = ln[len("MNTLINE:"):].strip()
+        parts = s.split()
+        if len(parts) >= 3:
+            conflict_mounts.append("%s -> %s" % (parts[1], parts[2]))
+    if conflict_mounts:
+        info["warnings"].append("conflict_mount")
+
     # 4) 汇总
     if not lib_ok:
         if stock_ok or (not stock_present and lib_md5):
@@ -446,6 +488,11 @@ def diagnose(tr, host, http_port, via_adb):
         "log_lines": log_lines,
         "log_fail": log_fail,
         "log_ok": log_ok,
+        "wakecfg_present": wakecfg_present,
+        "main_wake": main_wake,
+        "custom_wake": custom_wake,
+        "wake_res_ok": wake_res_ok,
+        "conflict_mounts": conflict_mounts,
     })
     return info
 
@@ -511,6 +558,26 @@ def print_diagnosis(info):
     else:
         mark(False, "/var/upgrade/test.sh 缺少开机复制 saveprofile 的启动行")
 
+    # wakecfg / resources / conflicts
+    if info.get("wakecfg_present") and info.get("main_wake"):
+        extra_w = ("；自定义唤醒词 %s" % info.get("custom_wake")) if info.get("custom_wake") else ""
+        mark(True, "唤醒词配置正常：主唤醒词 [%s]%s" % (info.get("main_wake"), extra_w))
+    elif info.get("wakecfg_present"):
+        mark(False, "主唤醒词配置为空（语音唤醒会无反应，可自动恢复默认“智伴智伴”）")
+    else:
+        mark(False, "缺少 /var/upgrade/wakecfg 唤醒词配置工具")
+    if info.get("wake_res_ok"):
+        mark(True, "本地唤醒模型资源 /usr/local/resource/duilite/wakeup.bin 存在")
+    else:
+        mark(False, "未找到 /usr/local/resource/duilite/wakeup.bin（固件资源与标准版不同，可能无法本地唤醒）", warn=True)
+    if info.get("conflict_mounts"):
+        mark(False, "检测到旧插件绑定挂载，可能覆盖了原厂唤醒库/资源：", warn=True)
+        for cm in info["conflict_mounts"][:3]:
+            print("         " + cm[:160])
+        print("         建议重新运行“一键刷机”覆盖标准组件并重启清理旧挂载。")
+    elif "conflict_mount" in info.get("warnings", []):
+        mark(False, "检测到旧插件绑定挂载（可能来自之前安装的类似插件），建议重装/重启清理", warn=True)
+
     # logs
     if info["log_lines"]:
         print("  [日志] 最近相关记录:")
@@ -535,6 +602,8 @@ def print_diagnosis(info):
             "tmp_profile_bad": "/tmp/saveprofile.txt 缺失或不一致",
             "testsh_line_missing": "test.sh 缺少开机复制 saveprofile 启动行",
             "testsh_missing": "/var/upgrade/test.sh 不存在",
+            "wakecfg_missing": "缺少 /var/upgrade/wakecfg 唤醒词工具",
+            "wakecfg_main_empty": "主唤醒词配置为空（将恢复默认“智伴智伴”）",
         }
         print("诊断结果：发现 %d 项需要修复" % len(info["issues"]))
         for key in info["issues"]:
@@ -669,6 +738,32 @@ def apply_fix(tr, info, args):
     else:
         log("[失败] /var/upgrade/test.sh 仍缺少开机复制行")
         ok = False
+
+    # 4) 唤醒词配置缺失/为空时补齐
+    if not info.get("wakecfg_present") or not info.get("main_wake"):
+        wc = ROOT / "device" / "wakecfg" / "prebuilt" / "wakecfg"
+        if not info.get("wakecfg_present") and wc.exists():
+            log("上传 /var/upgrade/wakecfg ...")
+            tr.upload(wc, UPGRADE + "/wakecfg", 755)
+        if _tr_true(tr, "WC", "test -x /var/upgrade/wakecfg"):
+            if not info.get("main_wake"):
+                log("主唤醒词为空，恢复默认唤醒词“智伴智伴”(zhi ban zhi ban / 0.28) ...")
+                rc_w, out_w = tr.run("/var/upgrade/wakecfg set 'zhi ban zhi ban' '0.28'")
+                if "MAIN_WAKE_WORD = [zhi ban zhi ban]" in (out_w or ""):
+                    log("[通过] 唤醒词已恢复默认")
+                else:
+                    log("[失败] 唤醒词恢复失败：%s" % (out_w or "无输出")[:160])
+                    ok = False
+            else:
+                log("[通过] /var/upgrade/wakecfg 已补齐")
+        else:
+            log("[失败] 无法部署 /var/upgrade/wakecfg")
+            ok = False
+
+    if info.get("conflict_mounts"):
+        log("注意：检测到旧插件绑定挂载（%s）；本修复已覆盖授权/补丁，建议重启后如仍异常，重新运行一键刷机覆盖标准组件。" % ("; ".join(info["conflict_mounts"])[:120]))
+    if not info.get("wake_res_ok", True):
+        log("注意：未找到 /usr/local/resource/duilite/wakeup.bin（固件资源与标准版不同），若仍无法唤醒请反馈设备固件版本。")
 
     return (0 if ok else 1), ok
 
@@ -976,7 +1071,10 @@ def run_wake_mode(args):
             if info["sair_outdated"]:
                 log("未发现 DUI 授权/补丁缺失，但 sair 过旧，请先升级设备。")
                 return 1
-            log("未发现需要修复的 DUI 授权/补丁问题。")
+            log("未发现需要修复的 DUI 授权/补丁/唤醒词问题。")
+            if info.get("conflict_mounts"):
+                log("仍检测到旧插件绑定挂载，建议重新运行一键刷机覆盖标准组件并重启后再测。")
+                return 1
             if info["log_fail"]:
                 log("日志仍出现 ASR 初始化失败线索，请把日志反馈进一步排查。")
                 return 1

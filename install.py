@@ -166,6 +166,109 @@ def md5_file(path):
     return h.hexdigest()
 
 
+def find_local_profile():
+    for p in SAVEPROFILE_CANDIDATES:
+        try:
+            if p.exists() and p.stat().st_size > 0:
+                return p
+        except OSError:
+            continue
+    return None
+
+
+_KNOWN_TESTSH_TOKENS = (
+    "telnetd -p 23", "usb.sh ADD_FUNCTIONS", "saveprofile.txt /tmp/saveprofile.txt",
+    "/var/upgrade/xwebd", "/var/upgrade/boot_watchdog.sh", "/var/upgrade/eventlogd_init.sh",
+    "/var/upgrade/clock/xclock", "/var/upgrade/menu_plugin_apply.sh",
+    "/var/upgrade/memwatch.sh", "/var/upgrade/say_hi_mute.sh",
+)
+
+
+def audit_existing(transport, args):
+    """只读检查设备是否已有类似改造/插件，避免非出厂环境刷机踩坑。"""
+    log("环境检查（只读）...")
+
+    def r(cmd, timeout=12):
+        try:
+            rc, out = transport.run(cmd, timeout=timeout)
+            return rc, (out or "").replace("\r", "")
+        except Exception as e:
+            return 1, str(e)
+
+    def token(tag, cond):
+        # 标记在命令里拆成两段，避免 Telnet 回显命令导致误判
+        _, out = r("if %s; then printf 'XZ'; printf '_%s\\n'; fi" % (cond, tag))
+        want = "XZ_" + tag
+        return any(l.strip() == want for l in out.splitlines())
+
+    def count_token(tag, expr):
+        cmd = "N=$(" + expr + "); printf 'XZ'; printf '_" + tag + "=%s\\n' \"$N\""
+        _, out = r(cmd)
+        m = re.search(r"XZ_%s=(\d+)" % re.escape(tag), out)
+        return int(m.group(1)) if m else 0
+
+    _, ver_out = r("cat /var/upgrade/.xiaozhi_version 2>/dev/null")
+    ver = ""
+    for ln in reversed(ver_out.splitlines()):
+        s = ln.strip()
+        if re.match(r"^\d+\.\d+", s):
+            ver = s[:24]
+            break
+    _, xw_out = r("cat /var/upgrade/xwebd/.version 2>/dev/null")
+    xwver = ""
+    for ln in reversed(xw_out.splitlines()):
+        s = ln.strip()
+        if re.match(r"^\d+\.\d+", s):
+            xwver = s[:24]
+            break
+    core_n = count_token("CORE", "for f in sair xwebd clock/xclock menu_plugin_apply.sh; do [ -f /var/upgrade/$f ] && echo x; done | wc -l")
+    plug_n = count_token("PLUG", "ls /var/upgrade/plugins/xwplug-* 2>/dev/null | wc -l")
+    mount_n = count_token("MOUNT", "awk '$1 ~ /^\\/var\\/upgrade\\// && $2 !~ /^\\/usr\\/local\\/resource\\/say_hi_wav\\// {n++} END{print n+0}' /proc/mounts 2>/dev/null")
+    _, tsh_out = r("awk '{printf \"%s%s\\n\", \"TSH\", \"TAG:\"$0}' /var/upgrade/test.sh 2>/dev/null")
+    unknown_lines = []
+    for ln in tsh_out.splitlines():
+        if not ln.startswith("TSHTAG:"):
+            continue
+        s = ln[len("TSHTAG:"):].strip()
+        if not s or s.startswith("#"):
+            continue
+        if any(tok in s for tok in _KNOWN_TESTSH_TOKENS):
+            continue
+        unknown_lines.append(s[:120])
+    old_wx_ok = token("WX", "[ -f /var/upgrade/mqtt_handle ] || [ -f /var/upgrade/mqtt_handle.bin ]")
+    _, wake_out = r("/var/upgrade/wakecfg show 2>/dev/null")
+    main_wake = ""
+    for ln in wake_out.splitlines():
+        m = re.search(r"^\s*MAIN_WAKE_WORD\s*=\s*\[([^\]]*)\]", ln)
+        if m:
+            main_wake = m.group(1).strip()
+            break
+
+    if core_n == 0 and plug_n == 0 and not ver and not old_wx_ok:
+        log("  未检测到已有改造，按全新环境安装。")
+    else:
+        log("  检测到已有改造/插件环境：sair=%s，xwebd=%s，核心文件 %d/4，插件文件 %d 个" % (
+            ver or "未知", xwver or "未知", core_n, plug_n))
+    if main_wake:
+        log("  当前唤醒词配置: %s" % main_wake)
+    elif "MAIN_WAKE_WORD" in wake_out:
+        log("  警告：主唤醒词配置为空（启动脚本会尝试恢复默认“zhi ban zhi ban”）")
+    if mount_n > 0:
+        log("  警告：检测到 %d 个旧绑定挂载（可能来自之前安装的类似插件）；重启后会重新加载标准组件" % mount_n)
+    if unknown_lines:
+        log("  提示：test.sh 含 %d 行非本工具启动项，已备份并保留；如刷机后异常请用“异常修复”" % len(unknown_lines))
+    if old_wx_ok:
+        if args.dry_run:
+            log("  检测到旧的自定义 mqtt_handle 外壳（wxbridge 未启用时会禁用并备份）")
+        elif not getattr(args, "enable_wxbridge", False):
+            transport.run("mv -f /var/upgrade/mqtt_handle /var/upgrade/mqtt_handle.disabled 2>/dev/null; "
+                          "mv -f /var/upgrade/mqtt_handle.bin /var/upgrade/mqtt_handle.bin.disabled 2>/dev/null; "
+                          "rm -f /var/upgrade/wxbridge.enabled; true")
+            log("  已禁用旧的自定义 mqtt_handle 外壳（重命名为 .disabled，避免看门狗重启）")
+    return {"existing": core_n > 0 or plug_n > 0 or bool(ver), "main_wake": main_wake,
+            "mounts": mount_n, "unknown_testsh": len(unknown_lines)}
+
+
 class AdbTransport:
     def __init__(self, adb, serial=None):
         self.adb = adb
@@ -417,61 +520,62 @@ TSH=/var/upgrade/test.sh
 if [ ! -f "$TSH" ]; then
   printf '#!/bin/sh\n' > "$TSH"
 fi
-if ! grep -qF 'telnetd -p 23' "$TSH" 2>/dev/null; then
-  printf '\n# Telnet 服务（远程调试 / 无线安装）\nif [ -x /bin/busybox ]; then busybox telnetd -p 23 -l /bin/sh; fi\n' >> "$TSH"
+# 保留一份修改前备份（含旧插件/旧启动项），便于回查
+cp -f "$TSH" /var/upgrade/test.sh.before_install.bak 2>/dev/null || true
+# 去掉本工具管理的旧启动行，避免重装/旧改造设备出现重复启动项；其它非本工具行保留
+grep -v -E 'telnetd -p 23|usb\.sh ADD_FUNCTIONS|saveprofile\.txt /tmp/saveprofile\.txt|/var/upgrade/xwebd|/var/upgrade/boot_watchdog\.sh|/var/upgrade/eventlogd_init\.sh|/var/upgrade/clock/xclock|/var/upgrade/menu_plugin_apply\.sh|/var/upgrade/memwatch\.sh|/var/upgrade/say_hi_mute\.sh' "$TSH" > "$TSH.tmp" 2>/dev/null || true
+if ! head -n 1 "$TSH.tmp" 2>/dev/null | grep -q '^#!'; then
+  printf '#!/bin/sh\n' > "$TSH.new"
+  cat "$TSH.tmp" >> "$TSH.new" 2>/dev/null || true
+  cat "$TSH.new" > "$TSH.tmp"
+  rm -f "$TSH.new"
 fi
-if [ -x /usr/bin/usb.sh ] && ! grep -qF '/usr/bin/usb.sh ADD_FUNCTIONS' "$TSH" 2>/dev/null; then
-  printf '\n# 保持 USB ADB 调试可用\n/usr/bin/usb.sh ADD_FUNCTIONS adb\n' >> "$TSH"
-fi
-if ! grep -qF 'saveprofile.txt /tmp/saveprofile.txt' "$TSH" 2>/dev/null; then
-  printf '\n# DUI 授权 profile 复制\n[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt\n' >> "$TSH"
-fi
-if ! grep -qF '/var/upgrade/xwebd' "$TSH" 2>/dev/null; then
-  printf '\nif [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi\n' >> "$TSH"
-fi
-if ! grep -qF '/var/upgrade/boot_watchdog.sh' "$TSH" 2>/dev/null; then
-  printf '\n/var/upgrade/boot_watchdog.sh\n' >> "$TSH"
-fi
-if ! grep -qF '/var/upgrade/eventlogd_init.sh' "$TSH" 2>/dev/null; then
-  printf '\n# persistent critical-event logger\nif [ -x /var/upgrade/eventlogd_init.sh ]; then /var/upgrade/eventlogd_init.sh; fi\n' >> "$TSH"
-fi
-if ! grep -qF '/var/upgrade/clock/xclock_supervisor.sh' "$TSH" 2>/dev/null; then
-  grep -vF '/var/upgrade/clock/xclock' "$TSH" > "$TSH.tmp" 2>/dev/null || true
-  cat "$TSH.tmp" > "$TSH" 2>/dev/null || true
-  rm -f "$TSH.tmp"
-  printf '\n# xclock standby clock (supervised)\nif [ -x /var/upgrade/clock/xclock_supervisor.sh ]; then (cd /var/upgrade/clock && ./xclock_supervisor.sh </dev/null >/dev/null 2>&1 &); elif [ -x /var/upgrade/clock/xclock ]; then (cd /var/upgrade/clock && ./xclock -d </dev/null >> /var/upgrade/clock/clock.log 2>&1 &); fi\n' >> "$TSH"
-fi
-if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
-  if ! grep -qF 'menu_plugin_apply.sh' "$TSH" 2>/dev/null; then
-    printf '\n/var/upgrade/menu_plugin_apply.sh\n' >> "$TSH"
-  fi
-fi
-if ! grep -qF '/var/upgrade/memwatch.sh' "$TSH" 2>/dev/null; then
-  printf '\n# lightweight memory / launcher monitor\nif [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi\n' >> "$TSH"
-fi
-if [ -x /var/upgrade/say_hi_mute.sh ]; then
-  if ! grep -qF '/var/upgrade/say_hi_mute.sh' "$TSH" 2>/dev/null; then
-    printf '\n# mute native say_hi wake prompt; cloud wake reply via sair\n/var/upgrade/say_hi_mute.sh\n' >> "$TSH"
-  fi
-  /var/upgrade/say_hi_mute.sh >/dev/null 2>&1
-fi
+cat "$TSH.tmp" > "$TSH"
+rm -f "$TSH.tmp"
+cat >> "$TSH" <<'XZ_MANAGED_EOF'
+
+# ---------------- 小智·智伴 标准启动项（install.py 管理） ----------------
+# Telnet 服务（远程调试 / 无线安装）
+if [ -x /bin/busybox ]; then busybox telnetd -p 23 -l /bin/sh; fi
+# 保持 USB ADB 调试可用
+if [ -x /usr/bin/usb.sh ]; then /usr/bin/usb.sh ADD_FUNCTIONS adb; fi
+# DUI 授权 profile 复制（旧固件语音唤醒兼容）
+[ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt
+# Web 控制台
+if [ -x /var/upgrade/xwebd ]; then cd /var/upgrade && ./xwebd -d; fi
+# 启动看门狗 / 日志采集
+/var/upgrade/boot_watchdog.sh
+if [ -x /var/upgrade/eventlogd_init.sh ]; then /var/upgrade/eventlogd_init.sh; fi
+# 待机时钟（supervisor 守护）
+if [ -x /var/upgrade/clock/xclock_supervisor.sh ]; then (cd /var/upgrade/clock && ./xclock_supervisor.sh </dev/null >/dev/null 2>&1 &); elif [ -x /var/upgrade/clock/xclock ]; then (cd /var/upgrade/clock && ./xclock -d </dev/null >> /var/upgrade/clock/clock.log 2>&1 &); fi
+# 菜单入口插件
+if [ -x /var/upgrade/menu_plugin_apply.sh ]; then /var/upgrade/menu_plugin_apply.sh; fi
+# 内存/launcher 监控
+if [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi
+# 静音原厂 say_hi，唤醒回复由小智云端生成
+if [ -x /var/upgrade/say_hi_mute.sh ]; then /var/upgrade/say_hi_mute.sh; fi
+XZ_MANAGED_EOF
 chmod 755 "$TSH" 2>/dev/null || true
-# 预置与 143 验证版本一致的默认配置（仅缺失时创建，不覆盖用户已有设置）
+# 预置默认配置（仅缺失时创建，不覆盖用户已有设置）
 [ -f /var/upgrade/xwplug_eyes.conf ] || printf 'style=oled\n' > /var/upgrade/xwplug_eyes.conf
 [ -f /var/upgrade/xwplug_lights.conf ] || printf 'backlight_value=360\nbacklight_enable=1\n' > /var/upgrade/xwplug_lights.conf
 [ -f /var/upgrade/xwplug_battery.conf ] || printf 'full_prompt_enable=1\nfull_notified=0\nlast_low_ts=0\n' > /var/upgrade/xwplug_battery.conf
+[ -f /var/upgrade/xwplug_alarm.conf ] || printf 'voice_enable=1\nchime_enable=1\ncustom_chime_enable=0\n' > /var/upgrade/xwplug_alarm.conf
 if [ ! -f /var/upgrade/xwebd_persist.conf ]; then
   printf 'usb_lun=0\ntelnet=1\nled=1\nprecache=1\ncustom_ws_url=\ngithub_proxy_mode=direct\ngithub_proxy_custom=\n' > /var/upgrade/xwebd_persist.conf
 fi
-# 首次安装直接预置菜单插件确认标记，让新设备刷完即与 143 一样显示改造后的菜单入口
+# 首次安装预置菜单插件确认标记，避免新设备自动回滚
 if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
   touch /var/upgrade/menu_plugin2_clock.ok /var/upgrade/menu_plugin2_assistant.ok /var/upgrade/menu_plugin3_show.ok /var/upgrade/menu_plugin3_style.ok
   rm -f /var/upgrade/menu_plugin2.disabled /var/upgrade/menu_plugin3.disabled /var/upgrade/menu_plugin2.try /var/upgrade/menu_plugin3.try
 fi
+# 若配置分区里主唤醒词为空，恢复默认“智伴智伴”
+if [ -x /var/upgrade/wakecfg ]; then
+  /var/upgrade/wakecfg show 2>/dev/null | grep -qF 'MAIN_WAKE_WORD = []' && /var/upgrade/wakecfg set 'zhi ban zhi ban' '0.28' >/dev/null 2>&1 || true
+fi
 for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
-# 唱歌：本地兼容目录（无 HAOS 放 MP3）+ HA 单曲下载缓存目录
 mkdir -p /var/upgrade/music /var/upgrade/music_cache 2>/dev/null || true
 echo "test_sh_ok"
 '''
@@ -483,9 +587,14 @@ ASR_PATCH_SCRIPT = r'''#!/bin/sh
 STOCK=/usr/lib/libsair_asr.so
 DST=/var/upgrade/libsair_asr.so
 TSH=/var/upgrade/test.sh
-if [ -f "$STOCK" ]; then
+PATCHED_MD5=abd002f7a873d03860933588f6e08572
+ORIG_PATTERN_MD5=8eb8bd958345bd33bb8b4b0d5a5a9d8d
+DST_MD5=$(md5sum "$DST" 2>/dev/null | awk '{print $1}')
+if [ "$DST_MD5" = "$PATCHED_MD5" ]; then
+  echo "asr_lib_already_patched:$DST_MD5"
+elif [ -f "$STOCK" ]; then
   H=$(dd if="$STOCK" bs=1 skip=8816 count=4 2>/dev/null | md5sum | awk '{print $1}')
-  if [ "$H" = "8eb8bd958345bd33bb8b4b0d5a5a9d8d" ]; then
+  if [ "$H" = "$ORIG_PATTERN_MD5" ]; then
     cp -f "$STOCK" "$DST" || { echo "asr_copy_failed"; exit 1; }
     chmod 755 "$DST"
     printf '\000\000\240\341' | dd of="$DST" bs=1 seek=8816 conv=notrunc 2>/dev/null || { echo "asr_patch_failed"; exit 1; }
@@ -501,17 +610,6 @@ if [ -f "$TSH" ] && ! grep -qF 'saveprofile.txt /tmp/saveprofile.txt' "$TSH" 2>/
   chmod 755 "$TSH" 2>/dev/null || true
 fi
 [ -f /var/upgrade/saveprofile.txt ] && cp -f /var/upgrade/saveprofile.txt /tmp/saveprofile.txt 2>/dev/null || true
-# 缺失的默认配置与菜单确认标记（已有配置不覆盖）
-[ -f /var/upgrade/xwplug_eyes.conf ] || printf 'style=oled\n' > /var/upgrade/xwplug_eyes.conf
-[ -f /var/upgrade/xwplug_lights.conf ] || printf 'backlight_value=360\nbacklight_enable=1\n' > /var/upgrade/xwplug_lights.conf
-[ -f /var/upgrade/xwplug_battery.conf ] || printf 'full_prompt_enable=1\nfull_notified=0\nlast_low_ts=0\n' > /var/upgrade/xwplug_battery.conf
-if [ ! -f /var/upgrade/xwebd_persist.conf ]; then
-  printf 'usb_lun=0\ntelnet=1\nled=1\nprecache=1\ncustom_ws_url=\ngithub_proxy_mode=direct\ngithub_proxy_custom=\n' > /var/upgrade/xwebd_persist.conf
-fi
-if [ -x /var/upgrade/menu_plugin_apply.sh ]; then
-  touch /var/upgrade/menu_plugin2_clock.ok /var/upgrade/menu_plugin2_assistant.ok /var/upgrade/menu_plugin3_show.ok /var/upgrade/menu_plugin3_style.ok
-  rm -f /var/upgrade/menu_plugin2.disabled /var/upgrade/menu_plugin3.disabled /var/upgrade/menu_plugin2.try /var/upgrade/menu_plugin3.try
-fi
 exit 0
 '''
 
@@ -645,6 +743,8 @@ def main():
                     help="部署/启用自定义 mqtt_handle 外壳（默认关闭；该外壳曾触发 mqtt_handle 看门狗重启）")
     ap.add_argument("--no-menu", action="store_true", help="不安装 launcher 菜单插件")
     ap.add_argument("--no-backup", action="store_true", help="跳过安装前备份")
+    ap.add_argument("--allow-missing-profile", action="store_true",
+                    help="允许缺少 saveprofile.txt 继续安装（旧固件可能导致语音唤醒失败，仅开发者使用）")
     ap.add_argument("--dry-run", action="store_true", help="只显示将执行的操作，不修改设备")
     ap.add_argument("--no-open", action="store_true", help="安装/重启完成后不自动打开 Web 控制页面")
     args = ap.parse_args()
@@ -664,6 +764,17 @@ def main():
             print("  " + m)
         print("请从仓库根目录或解压后的 xiaozhi-zhiban-contrib 目录运行本脚本。")
         return 2
+
+    local_profile = find_local_profile()
+    if local_profile is None:
+        msg = ("安装包缺少 saveprofile.txt（旧固件 DUI 授权兼容所需，缺失时刷完可能语音无法唤醒）。\n"
+               "请重新解压完整分享包 xiaozhi-zhiban.zip，确认根目录存在 saveprofile.txt 后再运行。")
+        if args.dry_run or args.allow_missing_profile:
+            log("警告：" + msg.replace("\n", " "))
+        else:
+            print("[install] 安装已中止：" + msg)
+            print("[install] 如你确认设备不需要该兼容文件（新固件/开发者），可加 --allow-missing-profile 继续。")
+            return 2
 
     host = args.host
     transport = None
@@ -718,6 +829,12 @@ def main():
             except Exception as e:
                 log("无线连接失败: %s" % e)
                 return 1
+
+    # 刷机前只读环境检查：检测旧改造/旧插件/旧绑定挂载，并在默认情况下禁用旧 mqtt_handle 外壳
+    try:
+        audit_existing(transport, args)
+    except Exception as e:
+        log("环境检查异常（继续安装）: %s" % e)
 
     ts = datetime.now().strftime("%Y%m%d-%H%M%S")
     # 目录准备
@@ -838,24 +955,32 @@ def main():
     # 2. sair + resource
     upload_file(transport, ROOT / "device" / "assistant" / "prebuilt" / "sair",
                 UPGRADE + "/sair", 755, args.dry_run)
-    # 2a. optional DUI device profile (needed by old firmware auth path)
-    saveprofile_path = next((p for p in SAVEPROFILE_CANDIDATES if p.exists()), None)
+    # 2a. DUI device profile (needed by old firmware auth path)
+    saveprofile_path = local_profile
     if saveprofile_path is not None:
         upload_file(transport, saveprofile_path, UPGRADE + "/saveprofile.txt", 644, args.dry_run)
     else:
-        log("未发现本地 saveprofile.txt（可选；旧固件 DUI 授权需要，放到安装包根目录即可自动上传）")
+        log("警告：未发现本地 saveprofile.txt；旧固件 DUI 授权可能失败")
     # 2b. DUI libsair_asr compatibility patch (old firmware auth check workaround)
+    asr_patch_ok = False
     tmp_asr = ROOT / ".install_asr_patch.sh"
     try:
         write_text_lf(tmp_asr, ASR_PATCH_SCRIPT)
         if args.dry_run:
             log("将应用 DUI libsair_asr.so 兼容补丁 -> /var/upgrade/libsair_asr.so")
+            asr_patch_ok = True
         else:
             transport.upload(tmp_asr, UPGRADE + "/.install_asr_patch.sh", 755)
             rc, out = transport.run("sh /var/upgrade/.install_asr_patch.sh")
             transport.run("rm -f /var/upgrade/.install_asr_patch.sh")
             tail = out.strip().splitlines()[-1] if out.strip() else ("rc=%d" % rc)
-            log("DUI 兼容补丁: %s" % tail)
+            dst_md5 = transport.md5(UPGRADE + "/libsair_asr.so")
+            asr_patch_ok = (dst_md5 == "abd002f7a873d03860933588f6e08572")
+            if asr_patch_ok:
+                log("DUI 兼容补丁: 已就绪 (%s)" % dst_md5)
+            else:
+                log("DUI 兼容补丁: 未成功（%s，当前 MD5=%s）" % (tail, dst_md5 or "不存在"))
+                log("  警告：设备原厂 libsair_asr.so 与已知版本不同；若刷机后语音无法唤醒，请运行一键工具「异常修复 → 语音唤醒」")
     finally:
         try:
             tmp_asr.unlink()
@@ -996,8 +1121,15 @@ def main():
     if isinstance(transport, AdbTransport):
         log("USB 直连访问：%s forward tcp:%d tcp:%d 后打开 http://127.0.0.1:%d/（待机时钟同理转发 tcp:8090）。" % (
             os.path.basename(adb), args.http_port, args.http_port, args.http_port))
-    if menu_enabled:
-        log("提示：首次安装菜单插件后，请依次点击 时钟、AI助手、待机、风格 确认一次，否则下次启动会自动回滚。")
+    if asr_patch_ok:
+        log("语音唤醒授权兼容补丁已就绪。")
+    else:
+        log("警告：语音唤醒授权兼容补丁未就绪；刷完后若唤醒无反应，请运行 tool.bat 选 3「异常修复 → 语音唤醒」。")
+    log("刷机后必做设置（按顺序）：")
+    log("  1) 打开控制台 http://<设备IP>:8080/ →「助手」页查看激活码")
+    log("  2) 登录 https://xiaozhi.me 添加设备并绑定激活码，然后关闭 OTA 升级")
+    log("  3) 在小智平台/助手页配置角色、MCP 与唤醒词（默认：智伴智伴 / 小智小智 / 你好小智）")
+    log("  4) 对设备说唤醒词测试；若无反应，打开 tool.bat 选 3「异常修复 → 语音唤醒」")
     if args.no_reboot:
         log("已指定 --no-reboot，请手动重启设备使新文件生效。")
     else:

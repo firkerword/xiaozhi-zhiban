@@ -15,7 +15,10 @@ EXPECT_PATCHED_MD5=abd002f7a873d03860933588f6e08572
 
 echo "=== DUI auth compatibility patch ==="
 
-if [ -f "$STOCK" ]; then
+DST_MD5=$(md5sum "$DST" 2>/dev/null | awk '{print $1}')
+if [ "$DST_MD5" = "$EXPECT_PATCHED_MD5" ]; then
+  echo "libsair_asr.so: already patched ($DST_MD5)"
+elif [ -f "$STOCK" ]; then
   H=$(dd if="$STOCK" bs=1 skip=8816 count=4 2>/dev/null | md5sum | awk '{print $1}')
   if [ "$H" = "$EXPECT_ORIG_MD5" ]; then
     cp -f "$STOCK" "$DST" || { echo "ERROR: copy stock lib failed"; exit 1; }
@@ -24,10 +27,7 @@ if [ -f "$STOCK" ]; then
       echo "ERROR: patch stock lib failed"; exit 1;
     }
   else
-    MD5=$(md5sum "$DST" 2>/dev/null | awk '{print $1}')
-    if [ "$MD5" != "$EXPECT_PATCHED_MD5" ]; then
-      echo "WARN: stock lib pattern mismatch ($H) and no patched lib present"
-    fi
+    echo "WARN: stock lib pattern mismatch ($H) and no patched lib present"
   fi
 else
   echo "WARN: $STOCK missing"
