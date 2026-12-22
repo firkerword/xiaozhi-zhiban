@@ -4649,25 +4649,36 @@ static void leave_clock_to_menu(const char *reason, int send_home)
 }
 
 /* ---------- 时钟/设置/消息/聊天状态下语音唤醒：等 launcher 画出对话眼睛再亮屏 ---------- */
-#define XWAKE_SAMPLE_STEP 128
-#define XWAKE_SIG_N ((FB_W * FB_H) / XWAKE_SAMPLE_STEP)
+/* 512 ??????????? Cortex-A5 CPU??????????? launcher ???? */
+#define XWAKE_SAMPLE_N 512
+#define XWAKE_SAMPLE_STEP ((FB_W * FB_H) / XWAKE_SAMPLE_N)
+#define XWAKE_SIG_N XWAKE_SAMPLE_N
 
-static int xwake_sample_page(int page, uint16_t *sig, int *nb_out, int *lum_out)
+static int xwake_sample_page_full(int page, uint16_t *sig, int *nb_out, int *lum_out, int *cyan_out)
 {
     if (!g_fb || page < 0 || page > 1) return -1;
     const uint16_t *pg = (const uint16_t *)((const uint8_t *)g_fb + (size_t)page * PAGE_BYTES);
     long lum = 0;
-    int nb = 0;
+    int nb = 0, cyan = 0;
     for (int i = 0; i < XWAKE_SIG_N; i++) {
         uint16_t v = pg[i * XWAKE_SAMPLE_STEP];
         if (sig) sig[i] = v;
-        int l = (((v >> 11) & 31) * 255 / 31 + ((v >> 5) & 63) * 255 / 63 + (v & 31) * 255 / 31) / 3;
+        int r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+        int l = ((r * 8 + g * 4 + b * 8) * 86) >> 8;
         lum += l;
         if (l > 6) nb++;
+        /* 纯黑底 OLED 眼睛：只统计高亮青色眼像素（约 15%），与白色像素时钟区分 */
+        if (l > 10 && g >= 32 && b >= 16 && r <= 18) cyan++;
     }
     if (nb_out) *nb_out = nb;
     if (lum_out) *lum_out = (int)(lum / XWAKE_SIG_N);
+    if (cyan_out) *cyan_out = cyan;
     return 0;
+}
+
+static int xwake_sample_page(int page, uint16_t *sig, int *nb_out, int *lum_out)
+{
+    return xwake_sample_page_full(page, sig, nb_out, lum_out, NULL);
 }
 
 static int xwake_diff(const uint16_t *a, const uint16_t *b, int tol)
@@ -4689,92 +4700,314 @@ static int xwake_diff(const uint16_t *a, const uint16_t *b, int tol)
  * ???????????????????????????? launcher ??? */
 #define VOICE_UI_READY_MARKER "/tmp/sair_voice_ui_ready"
 
-static int voice_ui_marker_page(int *fresh, const struct stat *st0, int had0)
+#define XWAKE_TARGET_MARKER VOICE_UI_READY_MARKER
+typedef struct {
+    int have;
+    uint16_t ref[XWAKE_SIG_N];
+} xwake_refs_t;
+
+static void xwake_capture_refs(xwake_refs_t *refs)
 {
-    struct stat st;
-    if (stat(VOICE_UI_READY_MARKER, &st) != 0)
-        return -2;
-    if (fresh) {
-        int ok = (!had0) || (st.st_ino != st0->st_ino) || (st.st_mtime != st0->st_mtime);
-        *fresh = ok;
-        if (!ok) return -2; /* ???????????????? */
+    if (!refs) return;
+    int page = fb_read_pan_page();
+    if (page < 0) page = 0;
+    int nb = 0, lum = 0;
+    refs->have = (g_fb && xwake_sample_page(page, refs->ref, &nb, &lum) == 0);
+}
+
+static int xwake_eye_like(int lum, int nb, int cyan)
+{
+    /* 兼容三类对话眼睛：
+     * - 原厂/凯伦：深色背景亮度>6 的采样点占比 >=60%（实测 ~98%）；
+     * - OLED：纯黑背景只有青色大眼睛，高亮青色像素约 15%（像素时钟青像素 <1%）；
+     * 原版桌面亮度约 126 仍被排除。 */
+    return (lum >= 6 && lum <= 90 &&
+            (nb >= (XWAKE_SIG_N * 60) / 100 || cyan >= (XWAKE_SIG_N * 4) / 100));
+}
+
+static void xwake_write_marker(int page)
+{
+    char body[24];
+    int n = snprintf(body, sizeof(body), "%d\n", page);
+    int fd = open(XWAKE_TARGET_MARKER, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd >= 0) {
+        if (n > 0) {
+            ssize_t wr = write(fd, body, (size_t)n);
+            (void)wr;
+        }
+        close(fd);
     }
-    int fd = open(VOICE_UI_READY_MARKER, O_RDONLY);
-    if (fd < 0) return -2;
+}
+
+static int xwake_read_marker(void)
+{
+    int fd = open(XWAKE_TARGET_MARKER, O_RDONLY);
+    if (fd < 0) return -1;
     char b[32] = {0};
     int n = read(fd, b, sizeof(b) - 1);
     close(fd);
-    if (n <= 0) return -3;
-    int p = -2;
-    if (sscanf(b, "%d", &p) == 1) {
-        if (p == 0 || p == 1) return p;
-        if (p == -1) return -1;
-    }
-    return -3;
+    if (n <= 0) return -1;
+    int p = -1;
+    if (sscanf(b, "%d", &p) == 1 && (p == 0 || p == 1)) return p;
+    return -1;
 }
 
-static uint64_t voice_hold_until_eyes(int front, int *target_out, int *forced_out)
+/* ---- 对话眼睛首帧缓存：上次唤醒成功显示过的眼睛画面存到 flash，
+ * 下次从 HOME/CLOCK 唤醒时先贴出这张静态眼睛帧（立即有画面、不黑屏、不闪桌面），
+ * launcher 在后台同步画出实时眼睛后无缝接替。缓存只在缺失时写一次。 ---- */
+#define EYE_CACHE_PATH "/var/upgrade/clock/eyes_cache.raw"
+
+typedef struct {
+    const uint8_t *map;
+    size_t len;
+    int page;
+    uint16_t sig[XWAKE_SIG_N];
+} eye_cache_t;
+
+static void eye_cache_close(eye_cache_t *c)
+{
+    if (!c) return;
+    if (c->map) {
+        munmap((void *)c->map, c->len);
+        c->map = NULL;
+    }
+    c->len = 0;
+    c->page = -1;
+}
+
+static int eye_cache_open(eye_cache_t *c)
+{
+    if (!c) return -1;
+    memset(c, 0, sizeof(*c));
+    c->page = -1;
+    struct stat st;
+    if (stat(EYE_CACHE_PATH, &st) != 0 || st.st_size != (off_t)PAGE_BYTES)
+        return -1;
+    int fd = open(EYE_CACHE_PATH, O_RDONLY);
+    if (fd < 0) return -1;
+    void *m = mmap(NULL, PAGE_BYTES, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) return -1;
+    c->map = (const uint8_t *)m;
+    c->len = PAGE_BYTES;
+    const uint16_t *pg = (const uint16_t *)c->map;
+    for (int i = 0; i < XWAKE_SIG_N; i++)
+        c->sig[i] = pg[i * XWAKE_SAMPLE_STEP];
+    return 0;
+}
+
+static int eye_cache_show(eye_cache_t *c)
+{
+    if (!g_fb || !c || !c->map) return -1;
+    int page = fb_read_pan_page();
+    if (page < 0) page = 0;
+    memcpy((uint8_t *)g_fb + (size_t)page * PAGE_BYTES, c->map, PAGE_BYTES);
+    fb_write_pan_page(page);
+    c->page = page;
+    return 0;
+}
+
+static void eye_cache_save_page(int page)
+{
+    if (!g_fb || page < 0 || page > 1) return;
+    struct stat st;
+    if (stat(EYE_CACHE_PATH, &st) == 0 && st.st_size == (off_t)PAGE_BYTES)
+        return;
+    char tmp[96];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", EYE_CACHE_PATH);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    const uint8_t *src = (const uint8_t *)g_fb + (size_t)page * PAGE_BYTES;
+    size_t off = 0;
+    int ok = 1;
+    while (off < PAGE_BYTES) {
+        size_t chunk = PAGE_BYTES - off;
+        if (chunk > 32768) chunk = 32768;
+        ssize_t w = write(fd, src + off, chunk);
+        if (w != (ssize_t)chunk) { ok = 0; break; }
+        off += chunk;
+    }
+    close(fd);
+    if (ok && rename(tmp, EYE_CACHE_PATH) == 0)
+        log_msg("eye cache saved (%d bytes, page=%d)", (int)PAGE_BYTES, page);
+    else {
+        unlink(tmp);
+        log_msg("eye cache save failed");
+    }
+}
+
+/* 有缓存时的唤醒过渡：缓存眼睛页保持可见并防止 launcher 过渡帧覆盖/翻走；
+ * launcher 实时眼睛画到任一页后立刻切换过去。 */
+static uint64_t voice_wait_eyes_cached(const xwake_refs_t *refs, eye_cache_t *cache,
+                                       int *target_out, int *forced_out)
 {
     uint64_t t0 = mono_ms();
-    struct stat st0;
-    int had0 = (stat(VOICE_UI_READY_MARKER, &st0) == 0);
-    int forced = 0, target = -1, ready = 0, bad = 0;
-    while (mono_ms() - t0 < 800) {
-        int fresh = 1;
-        int rp = voice_ui_marker_page(&fresh, &st0, had0);
-        if (rp >= 0 || rp == -1) {
-            target = rp;
-            ready = 1;
-            break;
+    static uint16_t cur[XWAKE_SIG_N];
+    int cache_page = cache->page;
+    int other = cache_page ^ 1;
+    int target = -1;
+    int live_streak = 0, cache_eye_streak = 0;
+    int restores = 0, pan_changes = 0;
+    int last_diff = 0, last_lum = 0, last_nb = 0;
+    int last_pan = fb_read_pan_page();
+    while (mono_ms() - t0 < 1600) {
+        if (!g_fb || cache_page < 0) break;
+        int pan = fb_read_pan_page();
+        if (pan >= 0 && pan != last_pan) {
+            pan_changes++;
+            last_pan = pan;
         }
-        if (rp == -3) {
-            if (++bad >= 60) { target = -1; ready = 1; break; }
-        } else {
-            bad = 0;
+        if (pan >= 0 && pan != cache_page) {
+            fb_write_pan_page(cache_page);
+            pan_changes++;
         }
-        int vp = fb_read_pan_page();
-        if (vp >= 0 && vp != front) {
-            fb_write_pan_page(front);
-            forced++;
+        int nb = 0, lum = 0, cyan = 0;
+        /* 1) 保护缓存页：launcher 若覆盖成桌面/黑页立即还原；若覆盖成暗色眼睛帧则准备接管 */
+        if (xwake_sample_page_full(cache_page, cur, &nb, &lum, &cyan) == 0) {
+            int d = xwake_diff(cur, cache->sig, 10);
+            if (d > 4) {
+                if (xwake_eye_like(lum, nb, cyan)) {
+                    cache_eye_streak++;
+                    if (cache_eye_streak >= 2) { target = cache_page; break; }
+                } else {
+                    cache_eye_streak = 0;
+                    memcpy((uint8_t *)g_fb + (size_t)cache_page * PAGE_BYTES,
+                           cache->map, PAGE_BYTES);
+                    restores++;
+                }
+            } else {
+                cache_eye_streak = 0;
+            }
         }
-        usleep(2000);
+        /* 2) 另一页是否已经画出 launcher 实时对话眼睛 */
+        nb = 0; lum = 0; cyan = 0;
+        if (xwake_sample_page_full(other, cur, &nb, &lum, &cyan) == 0) {
+            int d = refs->have ? xwake_diff(cur, refs->ref, 10) : XWAKE_SIG_N;
+            int changed = (!refs->have) || (d >= XWAKE_SIG_N / 40);
+            last_diff = d; last_lum = lum; last_nb = nb;
+            if (changed && xwake_eye_like(lum, nb, cyan)) {
+                live_streak++;
+                if (live_streak >= 2) { target = other; break; }
+            } else {
+                live_streak = 0;
+            }
+        }
+        usleep(3000);
     }
-    if (ready && target >= 0) {
-        int vp = fb_read_pan_page();
-        if (vp != target)
-            fb_write_pan_page(target);
+    if (target >= 0) {
+        fb_write_pan_page(target);
+        xwake_write_marker(target);
+    } else {
+        xwake_write_marker(-1);
     }
     if (target_out) *target_out = target;
-    if (forced_out) *forced_out = forced;
-    return mono_ms() - t0;
+    if (forced_out) *forced_out = pan_changes;
+    uint64_t waited = mono_ms() - t0;
+    log_msg("voice eye wait(cached): %llums target=%d restores=%d pan_changes=%d other(diff=%d lum=%d nb=%d)",
+            (unsigned long long)waited, target, restores, pan_changes,
+            last_diff, last_lum, last_nb);
+    return waited;
+}
+
+/* 语音唤醒过渡：先灭背光，再恢复 launcher 让它画眼睛；
+ * 按物理页独立检测（不再按可见/隐藏页角色判断，也不和 launcher 抢 pan），
+ * 连续两帧暗色且明显变化即认为对话眼睛就绪，切到该页再亮屏。
+ * 期间任何原版桌面/过渡帧都在黑屏下不可见，彻底避免闪原版桌面。 */
+static uint64_t voice_wait_eyes(const xwake_refs_t *refs, int *target_out, int *forced_out)
+{
+    uint64_t t0 = mono_ms();
+    static uint16_t cur[XWAKE_SIG_N];
+    int streak[2] = {0, 0};
+    int last_diff[2] = {0, 0}, last_lum[2] = {0, 0}, last_nb[2] = {0, 0};
+    int target = -1, pan_changes = 0;
+    int last_pan = fb_read_pan_page();
+    while (mono_ms() - t0 < 1600) {
+        if (g_fb) {
+            for (int p = 0; p < 2 && target < 0; p++) {
+                int nb = 0, lum = 0, cyan = 0;
+                if (xwake_sample_page_full(p, cur, &nb, &lum, &cyan) != 0) {
+                    streak[p] = 0;
+                    continue;
+                }
+                int diff = refs->have ? xwake_diff(cur, refs->ref, 10) : XWAKE_SIG_N;
+                int changed = (!refs->have) || (diff >= XWAKE_SIG_N / 40);
+                int good = changed && xwake_eye_like(lum, nb, cyan);
+                last_diff[p] = diff; last_lum[p] = lum; last_nb[p] = nb;
+                if (good) {
+                    streak[p]++;
+                    if (streak[p] >= 2) { target = p; break; }
+                } else {
+                    streak[p] = 0;
+                }
+            }
+        }
+        int pan = fb_read_pan_page();
+        if (pan >= 0 && pan != last_pan) {
+            pan_changes++;
+            last_pan = pan;
+        }
+        if (target >= 0) break;
+        usleep(8000);
+    }
+    if (target >= 0) {
+        fb_write_pan_page(target);
+        xwake_write_marker(target);
+    } else {
+        xwake_write_marker(-1);
+    }
+    if (target_out) *target_out = target;
+    if (forced_out) *forced_out = pan_changes;
+    uint64_t waited = mono_ms() - t0;
+    log_msg("voice eye wait: %llums target=%d pan_changes=%d p0(diff=%d lum=%d nb=%d) p1(diff=%d lum=%d nb=%d)",
+            (unsigned long long)waited, target, pan_changes,
+            last_diff[0], last_lum[0], last_nb[0],
+            last_diff[1], last_lum[1], last_nb[1]);
+    return waited;
 }
 
 static void leave_clock_to_voice_wake(const char *reason)
 {
     uint64_t t0 = mono_ms();
-    int front = fb_read_pan_page();
-    if (front < 0) front = 0;
     if (g_clock_lights_dimmed && lights_led_master_enabled()) set_top_led(1);
     g_clock_lights_dimmed = 0;
     g_clock_lights_dim_at_ms = 0;
+    xwake_refs_t refs;
+    xwake_capture_refs(&refs);
+    unlink(VOICE_UI_READY_MARKER);
+    eye_cache_t cache;
+    int cache_used = (eye_cache_open(&cache) == 0 && eye_cache_show(&cache) == 0);
+    if (!cache_used) write_sysfs_int(BL_POWER, 1);
     fb_backup_free();
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
     }
-    /* ?? sair ??? launcher??????? 0x235 */
     {
         int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) close(fd);
     }
-    int target = -1, forced = 0;
-    uint64_t waited = voice_hold_until_eyes(front, &target, &forced);
-    /* ???? sair display_ctrl ???????????????????
-     * ?????????????????????????????? */
-    if (read_file_int(BL_POWER, 0) == 0)
+    int target = -1, pan_changes = 0;
+    uint64_t waited;
+    if (cache_used) {
+        waited = voice_wait_eyes_cached(&refs, &cache, &target, &pan_changes);
+        eye_cache_close(&cache);
+    } else {
+        waited = voice_wait_eyes(&refs, &target, &pan_changes);
+    }
+    if (cache_used || target >= 0) {
         set_backlight_on();
+    } else {
+        int vp = fb_read_pan_page();
+        int cb = 0, cl = 0;
+        if (vp < 0) vp = 0;
+        if (xwake_sample_page(vp, NULL, &cb, &cl) == 0 && cl <= 90)
+            set_backlight_on();
+        else
+            log_msg("voice eye timeout on bright frame, keep panel off");
+    }
     set_key_backlight(1);
+    if (target >= 0) eye_cache_save_page(target);
     grab_inputs(0);
     int dummy = 0;
     drain_inputs(&dummy);
@@ -4783,16 +5016,14 @@ static void leave_clock_to_voice_wake(const char *reason)
     g_screen_off_since_ms = 0;
     g_state = ST_NORMAL;
     g_last_activity_ms = mono_ms();
-    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE wait=%llums forced=%d target=%d total=%llums",
-            reason ? reason : "?", (unsigned long long)waited, forced, target,
+    log_msg("leave CLOCK/UI (%s) -> VOICE WAKE wait=%llums target=%d pan=%d total=%llums",
+            reason ? reason : "?", (unsigned long long)waited, target, pan_changes,
             (unsigned long long)(mono_ms() - t0));
 }
 
 static void leave_home_to_voice_wake(const char *reason)
 {
     uint64_t t0 = mono_ms();
-    int front = fb_read_pan_page();
-    if (front < 0) front = 0;
     grab_inputs(0);
     int dummy = 0;
     drain_inputs(&dummy);
@@ -4807,21 +5038,49 @@ static void leave_home_to_voice_wake(const char *reason)
     g_key_input = 0;
     g_last_key_code = 0;
     g_home_swipe_dir = 0;
+    xwake_refs_t refs;
+    xwake_capture_refs(&refs);
+    unlink(VOICE_UI_READY_MARKER);
+    eye_cache_t cache;
+    int cache_used = (eye_cache_open(&cache) == 0 && eye_cache_show(&cache) == 0);
+    if (!cache_used) write_sysfs_int(BL_POWER, 1);
     fb_backup_free();
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
     }
-    int target = -1, forced = 0;
-    uint64_t waited = voice_hold_until_eyes(front, &target, &forced);
+    {
+        int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd >= 0) close(fd);
+    }
+    int target = -1, pan_changes = 0;
+    uint64_t waited;
+    if (cache_used) {
+        waited = voice_wait_eyes_cached(&refs, &cache, &target, &pan_changes);
+        eye_cache_close(&cache);
+    } else {
+        waited = voice_wait_eyes(&refs, &target, &pan_changes);
+    }
+    if (cache_used || target >= 0) {
+        set_backlight_on();
+    } else {
+        int vp = fb_read_pan_page();
+        int cb = 0, cl = 0;
+        if (vp < 0) vp = 0;
+        if (xwake_sample_page(vp, NULL, &cb, &cl) == 0 && cl <= 90)
+            set_backlight_on();
+        else
+            log_msg("voice eye timeout on bright frame, keep panel off");
+    }
     set_key_backlight(1);
+    if (target >= 0) eye_cache_save_page(target);
     g_state = ST_NORMAL;
     g_voice_end_ms = 0;
     g_screen_off_since_ms = 0;
     g_last_activity_ms = mono_ms();
-    log_msg("leave HOME (%s) -> launcher (voice wait=%llums forced=%d target=%d total=%llums)",
-            reason ? reason : "?", (unsigned long long)waited, forced, target,
+    log_msg("leave HOME (%s) -> launcher (voice wait=%llums target=%d pan=%d total=%llums)",
+            reason ? reason : "?", (unsigned long long)waited, target, pan_changes,
             (unsigned long long)(mono_ms() - t0));
 }
 
@@ -8669,6 +8928,8 @@ int main(int argc, char **argv)
             }
         }
 
+        /* 收到 sair 唤醒信号时强制立即重读状态，避免沿用旧 sair_active 误走信号分支 */
+        if (g_sim_wake) g_prev_sair_poll_ms = 0;
         /* 每 200ms 读一次 sair 状态 */
         if (!g_sleep_active && now - g_prev_sair_poll_ms >= 80) {
             g_prev_sair_poll_ms = now;
@@ -8829,6 +9090,23 @@ int main(int argc, char **argv)
                 g_voice_end_ms = 0;
                 g_manual_dismiss_ms = 0;
             }
+            {
+                static uint64_t last_eye_cache_chk = 0;
+                if (now - last_eye_cache_chk >= 1000) {
+                    last_eye_cache_chk = now;
+                    struct stat cst;
+                    if (stat(EYE_CACHE_PATH, &cst) != 0 || cst.st_size != (off_t)PAGE_BYTES) {
+                        if (g_fb || fb_open() == 0) {
+                            int vp = fb_read_pan_page();
+                            int nb = 0, lum = 0, cyan = 0;
+                            if (vp < 0) vp = 0;
+                            if (xwake_sample_page_full(vp, NULL, &nb, &lum, &cyan) == 0 &&
+                                xwake_eye_like(lum, nb, cyan))
+                                eye_cache_save_page(vp);
+                        }
+                    }
+                }
+            }
             if (g_manual_dismiss_ms && now >= g_manual_dismiss_ms) {
                 g_manual_dismiss_ms = 0;
                 if (g_alarm_resume_pending) {
@@ -8941,38 +9219,10 @@ int main(int argc, char **argv)
                 }
             }
 
-            {
-                int launcher_app_now = home_enabled() ? home_launcher_app_active() : 0;
-                if (launcher_app_now)
-                    g_home_official_seen = 1;
-                if (home_enabled() && g_sair_idle && !sair_active && !g_alarm_resume_pending &&
-                    mono_ms() - g_startup_ms >= 1500 &&
-                    mono_ms() >= g_home_hold_until_ms &&
-                    !launcher_app_now) {
-                    int hide_desktop = g_home_official_seen;
-                    if (hide_desktop) set_backlight_off();
-                    int hr = enter_home(hide_desktop ? "app-exit" : "default");
-                    if (hr == 0) {
-                        g_home_official_seen = 0;
-                        g_voice_end_ms = 0;
-                        g_manual_dismiss_ms = 0;
-                        g_home_fail_log_ms = 0;
-                        continue;
-                    }
-                    if (hide_desktop) set_backlight_on();
-                    if (hr == -2) {
-                        msleep(80);
-                        continue;
-                    }
-                    if (now - g_home_fail_log_ms >= 3000) {
-                        g_home_fail_log_ms = now;
-                        log_msg("enter HOME failed (%d), fallback normal", hr);
-                    }
-                }
-            }
-
-            if (g_cfg.enabled && g_sair_idle && !sair_active) {
+            if (g_cfg.enabled && g_sair_idle && !sair_active && !g_alarm_resume_pending) {
                 /* 语音结束优先回到时钟(默认 2s 后), 其余无操作达到 IDLE_SEC 自动进入;
+                 * 必须在自定义 HOME 自动进入之前判断, 否则语音结束会被 HOME 分支
+                 * 抢先接管并清掉 g_voice_end_ms, 导致回不到时钟;
                  * 背光即使被其它进程关闭也接管点亮 */
                 uint64_t voice_end_wait = g_cfg.voice_end_sec > 0
                     ? (uint64_t)g_cfg.voice_end_sec * 1000ull : 250ull;
@@ -8996,6 +9246,37 @@ int main(int argc, char **argv)
             } else {
                 /* sair 活跃或时钟功能关闭时, 丢弃预览标记 */
                 g_web_show_request = 0;
+            }
+
+            {
+                int launcher_app_now = home_enabled() ? home_launcher_app_active() : 0;
+                if (launcher_app_now)
+                    g_home_official_seen = 1;
+                if (home_enabled() && g_sair_idle && !sair_active && !g_alarm_resume_pending &&
+                    g_voice_end_ms == 0 &&
+                    mono_ms() - g_startup_ms >= 1500 &&
+                    mono_ms() >= g_home_hold_until_ms &&
+                    !launcher_app_now) {
+                    int hide_desktop = g_home_official_seen;
+                    if (hide_desktop) set_backlight_off();
+                    int hr = enter_home(hide_desktop ? "app-exit" : "default");
+                    if (hr == 0) {
+                        g_home_official_seen = 0;
+                        g_voice_end_ms = 0;
+                        g_manual_dismiss_ms = 0;
+                        g_home_fail_log_ms = 0;
+                        continue;
+                    }
+                    if (hide_desktop) set_backlight_on();
+                    if (hr == -2) {
+                        msleep(80);
+                        continue;
+                    }
+                    if (now - g_home_fail_log_ms >= 3000) {
+                        g_home_fail_log_ms = now;
+                        log_msg("enter HOME failed (%d), fallback normal", hr);
+                    }
+                }
             }
             wait_for_events(g_home_fast_return ? 10 : 200);
         } else if (g_state == ST_CLOCK) {

@@ -2090,18 +2090,35 @@ static int handle_get_diag(int fd, const char *body, const char *query) {
          * syslogd, 卸载助手后 manager 广播 TERM 杀掉 xwebd, 重启后无人拉起,
          * 设备失联只剩 USB。只查存在性查不出内容被覆盖的情况) */
         int sh_ok = 0;
-        char sh_buf[512] = "";
         int sh_fd = open(XWEBD_TEST_SH, O_RDONLY);
         if (sh_fd >= 0)
         {
-            int n = read(sh_fd, sh_buf, sizeof(sh_buf) - 1);
-            close(sh_fd);
-            if (n > 0)
+            /* 扫描完整 test.sh（不再只看前 512 字节：保留的旧脚本/注释较长时，
+             * 标准启动行可能位于 512 字节之后，导致自检误报缺少 xwebd）。 */
+            char chunk[512];
+            char window[1024] = "";
+            int wlen = 0;
+            ssize_t n;
+            while ((n = read(sh_fd, chunk, sizeof(chunk))) > 0)
             {
-                sh_buf[n] = '\0';
-                if (strstr(sh_buf, "xwebd") != NULL)
+                if (wlen + (int)n > (int)sizeof(window) - 1)
+                    wlen = 0;
+                memcpy(window + wlen, chunk, (size_t)n);
+                wlen += (int)n;
+                window[wlen] = '\0';
+                if (strstr(window, "xwebd") != NULL)
+                {
                     sh_ok = 1;
+                    break;
+                }
+                if (wlen > 8)
+                {
+                    memmove(window, window + wlen - 8, 8);
+                    wlen = 8;
+                    window[wlen] = '\0';
+                }
             }
+            close(sh_fd);
         }
         pos = diag_append(buf, pos, sizeof(buf), first,
             "test.sh自启动", sh_ok,

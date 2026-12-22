@@ -936,7 +936,11 @@ static void music_norm(const char *src, char *dst, int osz)
         {
             unsigned char c = *p;
             if (c >= 0x80) dst[o++] = (char)c;
-            else if (isalnum(c)) dst[o++] = (char)tolower(c);
+            else if ((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))
+            {
+                if (c >= 'A' && c <= 'Z') c = (unsigned char)(c - 'A' + 'a');
+                dst[o++] = (char)c;
+            }
         }
     }
     dst[o] = '\0';
@@ -1133,8 +1137,12 @@ static int music_ha_lookup(const char *base, const char *query, char *title, int
     if (json_object_get_str(root.start, root.len, "path", p, sizeof(p)) != 1 || p[0] != '/')
         return -1;
     for (const char *s = id; *s; s++)
-        if (!(isalnum((unsigned char)*s) || *s == '-' || *s == '_'))
-            return -1;
+    {
+        unsigned char c = (unsigned char)*s;
+        int ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+                 (c >= 'A' && c <= 'Z') || c == '-' || c == '_';
+        if (!ok) return -1;
+    }
     if (title && tsz > 0) snprintf(title, (size_t)tsz, "%s", t[0] ? t : query);
     if (out_id && idsz > 0) snprintf(out_id, (size_t)idsz, "%s", id);
     if (out_path && psz > 0) snprintf(out_path, (size_t)psz, "%s", p);
@@ -1678,11 +1686,11 @@ void mcp_handler_process_message(mcp_handler_t *mcp, const char *json, size_t le
                                  "{\"name\":\"self.screen_off_now\",\"description\":\"Turn off screen now, voice chat continues. 关屏幕/息屏. Touch wakes screen.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.sleep_now\",\"description\":\"Enter sleep/standby/screen off and end chat politely. Use for 我要睡了/睡觉/晚安/休息/再见/拜拜/不玩了/待机/休眠. Does NOT power off (never use poweroff for these).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.screen_on_now\",\"description\":\"Turn the screen back on after it was turned off. Use when user says 亮屏/打开屏幕/把屏幕点亮.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                                 "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation ONLY when user explicitly says ??/????/????/????. NEVER call for ??/????/??/??/??/???/??/??/?? (call self.sleep_now). NOT for ?? (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}},"
-                                 "{\"name\":\"self.alarm_add\",\"description\":\"Add alarm, countdown or reminder. ???/???/??. kind=alarm|countdown|reminder|annual; alarm needs time HH:MM and optional date YYYY-MM-DD or days (daily/work/weekend/once); countdown needs minutes; reminder needs date+time; annual needs date MM-DD and time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"time\":{\"type\":\"string\"},\"date\":{\"type\":\"string\"},\"days\":{\"type\":\"string\"},\"minutes\":{\"type\":\"integer\"},\"seconds\":{\"type\":\"integer\"}}},\"annotations\":{\"audience\":[\"user\"]}},"
+                                 "{\"name\":\"self.poweroff\",\"description\":\"Shut down device with native animation ONLY when user explicitly says 关机/关闭设备/关掉电源/请关机. NEVER call for 睡觉/待机/休息/暂停/休眠/再见/拜拜/晚安/不玩了 (call self.sleep_now). NOT for 重启 (use self.reboot).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}},\"annotations\":{\"audience\":[\"user\"]}},"
+                                 "{\"name\":\"self.alarm_add\",\"description\":\"Add alarm, countdown or reminder. 添加闹钟/倒计时/提醒. kind=alarm|countdown|reminder|annual; alarm needs time HH:MM and optional date YYYY-MM-DD or days (daily/work/weekend/once); countdown needs minutes; reminder needs date+time; annual needs date MM-DD and time.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"kind\":{\"type\":\"string\"},\"title\":{\"type\":\"string\"},\"time\":{\"type\":\"string\"},\"date\":{\"type\":\"string\"},\"days\":{\"type\":\"string\"},\"minutes\":{\"type\":\"integer\"},\"seconds\":{\"type\":\"integer\"}}},\"annotations\":{\"audience\":[\"user\"]}},"
                                  "{\"name\":\"self.alarm_list\",\"description\":\"List all alarms, countdowns and reminders with exact id, kind, time/date, title and enabled state. Always call this before cancelling to identify the exact item. 查看闹钟/定时列表\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.alarm_cancel\",\"description\":\"Cancel exactly ONE alarm/countdown/reminder by id (preferred, from self.alarm_list) or a specific unique title. NEVER delete all items. If user did not specify which item, or multiple items match, call self.alarm_list first, show matching items with id/time/title and ask user to confirm which one before cancelling. Never guess. 取消单个定时\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"id\":{\"type\":\"integer\"},\"title\":{\"type\":\"string\"}}}},"
-                                 "{\"name\":\"self.alarm_dismiss\",\"description\":\"Stop the currently ringing alarm. ????/???\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
+                                 "{\"name\":\"self.alarm_dismiss\",\"description\":\"Stop the currently ringing alarm. 停止闹钟/关闭闹钟\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
                                  ",{\"name\":\"self.sing_song\",\"description\":\"Sing/play REAL song audio on device (HA song library or local /var/upgrade/music). MUST call this when user asks to sing: 唱歌/唱首歌/唱XX/来首歌/想听歌/唱一个. Never recite lyrics. After calling, keep your spoken reply extremely short (or empty).\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"song\":{\"type\":\"string\",\"description\":\"song title / 歌名; use random when user did not specify\"}},\"required\":[\"song\"]}}"
                                  ",{\"name\":\"self.song_list\",\"description\":\"List songs available for singing (HA library + local device). 会唱哪些歌/有什么歌/歌单/你能唱什么.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"
                                  ",{\"name\":\"self.stop_song\",\"description\":\"Stop the currently playing song. 别唱了/停/停止唱歌/不要唱了.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}}"

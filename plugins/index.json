@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-19",
+  "updated": "2026-12-22",
   "repo": "firkerword/xiaozhi-zhiban",
   "base_url": "https://raw.githubusercontent.com/firkerword/xiaozhi-zhiban/main/plugins/",
   "plugins": [
@@ -19,9 +19,9 @@
     {
       "id": "eyes-karen",
       "name": "凯伦像素眼表情包",
-      "version": "1.7.0",
+      "version": "1.7.1",
       "type": "eyes_style",
-      "description": "参考 esp32-sh1106-oled-emojis-web 的 18 种情绪像素眼 SWF 风格包：60 个动画 + 18 张 PNG 表情预览；支持应用凯伦像素眼或恢复原厂动画，切换采用镜像内原子替换，不卸载挂载点。",
+      "description": "参考 esp32-sh1106-oled-emojis-web 的 18 种情绪像素眼 SWF 风格包：60 个动画 + 18 张 PNG 表情预览；支持应用凯伦像素眼或恢复原厂动画，切换采用镜像内原子替换，不卸载挂载点；切换表情风格时自动清除唤醒首帧缓存，避免旧风格眼睛闪现。",
       "manifest": "eyes-karen/manifest.json",
       "plugin_name": "eyes",
       "plugin_binary": "eyes-karen/xwplug-eyes",
@@ -30,8 +30,8 @@
       "files_count": 60,
       "size": 363864,
       "stickers_count": 18,
-      "plugin_size": 58576,
-      "plugin_sha256": "133aa9e81adb808d0cbe18d68c0c56bab97748a49a0b929824b04627d7507c01",
+      "plugin_size": 58536,
+      "plugin_sha256": "2952815ddde53947c17a2da449a059fafb5058a23d5472933bcf6659c2bfc895",
       "sticker_packs_count": 1,
       "style_ids": [
         "karen"
@@ -40,9 +40,9 @@
     {
       "id": "eyes-oled",
       "name": "OLED 灵动大眼表情包",
-      "version": "3.1.0",
+      "version": "3.1.1",
       "type": "eyes_style",
-      "description": "参考照片同款霓虹青纯色大眼与 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：无瞳孔、圆弧凹底笑眼与圆角斜眼睑，800x480 平滑矢量 SWF；v3.1 优化对话默认表情与动态：更柔和的默认大眼造型、自然呼吸/平滑扫视/柔和眨眼，聆听时两侧三点脉冲光点，重新设计待机与问答默认动画；含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换。",
+      "description": "参考照片同款霓虹青纯色大眼与 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：无瞳孔、圆弧凹底笑眼与圆角斜眼睑，800x480 平滑矢量 SWF；v3.1 优化对话默认表情与动态：更柔和的默认大眼造型、自然呼吸/平滑扫视/柔和眨眼，聆听时两侧三点脉冲光点，重新设计待机与问答默认动画；含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换；切换表情风格时自动清除唤醒首帧缓存，避免旧风格眼睛闪现。",
       "manifest": "eyes-oled/manifest.json",
       "plugin_name": "eyes",
       "plugin_binary": "eyes-oled/xwplug-eyes",
@@ -51,8 +51,8 @@
       "files_count": 60,
       "size": 459053,
       "stickers_count": 18,
-      "plugin_size": 58576,
-      "plugin_sha256": "133aa9e81adb808d0cbe18d68c0c56bab97748a49a0b929824b04627d7507c01",
+      "plugin_size": 58536,
+      "plugin_sha256": "2952815ddde53947c17a2da449a059fafb5058a23d5472933bcf6659c2bfc895",
       "sticker_packs_count": 1,
       "style_ids": [
         "oled"
@@ -85,14 +85,14 @@
     {
       "id": "files",
       "name": "文件管理",
-      "version": "1.0.2",
+      "version": "1.0.3",
       "type": "xwplug",
       "description": "设备文件浏览、下载、上传与清理（内置插件）",
       "manifest": "builtin/files.json",
       "file": "builtin/xwplug-files",
       "plugin_name": "files",
-      "size": 12752,
-      "sha256": "b7b25cf888989c517f3ebc6d8a3aa4c9a2d098af45bad5ef9e4a713919b3c556"
+      "size": 15088,
+      "sha256": "e6fc8b9c19edad09abf631335c5633faded2db5989cf595d25babeb2defb85e9"
     },
     {
       "id": "lights",

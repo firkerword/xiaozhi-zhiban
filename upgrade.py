@@ -395,17 +395,8 @@ def main():
             (ROOT / "device" / "assistant" / "say_hi_mute.sh", UPGRADE + "/say_hi_mute.sh", 755),
             (ROOT / "device" / "assistant" / "resources" / "silent_hi.wav",
              UPGRADE + "/silent_hi.wav", 644),
-            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_0.bin",
-             UPGRADE + "/greeting_cache_0.bin", 644),
-            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_1.bin",
-             UPGRADE + "/greeting_cache_1.bin", 644),
-            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_2.bin",
-             UPGRADE + "/greeting_cache_2.bin", 644),
-            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_3.bin",
-             UPGRADE + "/greeting_cache_3.bin", 644),
-            (ROOT / "device" / "assistant" / "resources" / "greeting_variants" / "greeting_4.bin",
-             UPGRADE + "/greeting_cache_4.bin", 644),
         ]
+        # 不预置/不覆盖 greeting_cache_*.bin：首次唤醒回复由设备按当前小智音色自动采集
         for local_p, remote_p, mode in extras:
             upload_if_changed(local_p, remote_p, mode)
 

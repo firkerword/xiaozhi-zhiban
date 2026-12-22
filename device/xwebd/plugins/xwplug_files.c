@@ -30,6 +30,52 @@ static const char *k_protect[] = {
     "xwebd", "sair", "sair_backup", "boot_watchdog.sh",
     "test.sh", "test.sh.new", "xiaozhi.log", "xwebd_persist.conf", NULL,
 };
+/* 文件页系统保护：核心程序/脚本/配置/插件/授权文件禁止删除（后端强制，UI 也隐藏删除） */
+static int is_in_list(const char **list, const char *name);
+static const char *k_protect_root[] = {
+    "xwebd", "sair", "sair_backup", "sair_new", "sair_old",
+    "boot_watchdog.sh", "watchdog_guard.sh", "memwatch.sh", "restore_stock.sh",
+    "test.sh", "test.sh.new", "xiaozhi.log", "xwebd_persist.conf",
+    "eventlogd", "eventlogd_init.sh", "wakecfg", "saveprofile.txt",
+    "libsair_asr.so", "dui_auth_patch.sh", "batt_prompt",
+    "battery_low.mp3", "battery_full.mp3", "alarm.wav", "alarm_chime.mp3",
+    "alarm_voice_alarm.mp3", "alarm_voice_countdown.mp3",
+    "alarm_voice_reminder.mp3", "alarm_voice_annual.mp3",
+    "use_limit_exhausted.mp3", "silent_hi.wav",
+    "say_hi_mute.sh", "menu_plugin_apply.sh",
+    NULL
+};
+static const char *k_protect_dirs[] = {
+    "/var/upgrade/clock", "/var/upgrade/plugins",
+    "/var/upgrade/menu_plugin", "/var/upgrade/eyes",
+    "/var/upgrade/wxbridge", NULL
+};
+static int has_suffix(const char *s, const char *suf)
+{
+    size_t a = strlen(s), b = strlen(suf);
+    return a >= b && strcmp(s + a - b, suf) == 0;
+}
+static int is_protected_path(const char *full_path)
+{
+    if (!full_path) return 1;
+    if (strncmp(full_path, FILES_BASE_DIR, FILES_BASE_DIR_LEN) != 0) return 1;
+    for (int i = 0; k_protect_dirs[i]; i++) {
+        size_t n = strlen(k_protect_dirs[i]);
+        if (strncmp(full_path, k_protect_dirs[i], n) == 0 &&
+            (full_path[n] == '/' || full_path[n] == '\0'))
+            return 1;
+    }
+    const char *rel = full_path + FILES_BASE_DIR_LEN;
+    if (*rel == '/') rel++;
+    if (!*rel) return 1;
+    if (strchr(rel, '/') != NULL) return 0; /* music 等用户数据子目录可管理 */
+    if (is_in_list(k_protect_root, rel)) return 1;
+    if (strncmp(rel, "xwplug_", 7) == 0) return 1;
+    if (has_suffix(rel, ".conf") || has_suffix(rel, ".sh") ||
+        has_suffix(rel, ".so") || has_suffix(rel, ".log"))
+        return 1;
+    return 0;
+}
 /* 清理时直接删除的废弃/临时文件 */
 static const char *k_cleanup[] = {
     "sair_new", "sair_old", ".upload_pid", ".api_token",
@@ -149,6 +195,7 @@ typedef struct {
     long size;
     long mtime;
     int is_dir;
+    int is_prot;
 } file_entry_t;
 
 static int file_entry_cmp(const void *a, const void *b)
@@ -193,6 +240,7 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         fe->size = (long)st.st_size;
         fe->mtime = (long)st.st_mtime;
         fe->is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+        fe->is_prot = is_protected_path(full_path) ? 1 : 0;
     }
     closedir(dir);
     qsort(entries, (size_t)count, sizeof(file_entry_t), file_entry_cmp);
@@ -215,9 +263,10 @@ static int ep_list(const xwplug_req_t *req, char *resp, int resp_size)
         if (len >= resp_size - 384) { truncated = 1; break; }
         char esc_name[512];
         json_escape(entries[i].name, esc_name, sizeof(esc_name));
-        APPEND_PRINTF(resp, len, resp_size, "%s{\"name\":\"%s\",\"size\":%ld,\"is_dir\":%s,\"mtime\":%ld}",
+        APPEND_PRINTF(resp, len, resp_size, "%s{\"name\":\"%s\",\"size\":%ld,\"is_dir\":%s,\"mtime\":%ld,\"protected\":%s}",
             i ? "," : "", esc_name, entries[i].size,
-            entries[i].is_dir ? "true" : "false", entries[i].mtime);
+            entries[i].is_dir ? "true" : "false", entries[i].mtime,
+            entries[i].is_prot ? "true" : "false");
     }
     APPEND_PRINTF(resp, len, resp_size, "]}");
     free(entries);
@@ -234,14 +283,20 @@ static int ep_delete(const xwplug_req_t *req, char *resp, int resp_size)
         snprintf(resp, resp_size, "{\"error\":\"Invalid or unsafe path\"}");
         return 400;
     }
-    const char *fname = strrchr(resolved, '/');
-    fname = fname ? fname + 1 : resolved;
-    if (is_in_list(k_protect, fname)) {
-        snprintf(resp, resp_size, "{\"error\":\"Cannot delete protected file\"}");
+    if (is_protected_path(resolved)) {
+        snprintf(resp, resp_size, "{\"error\":\"Protected system file\"}");
+        return 403;
+    }
+    struct stat st;
+    if (lstat(resolved, &st) != 0) {
+        snprintf(resp, resp_size, "{\"error\":\"File not found\"}");
+        return 404;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        snprintf(resp, resp_size, "{\"error\":\"Only regular files can be deleted\"}");
         return 400;
     }
     if (remove(resolved) != 0) {
-        if (errno == ENOENT) { snprintf(resp, resp_size, "{\"error\":\"File not found\"}"); return 404; }
         snprintf(resp, resp_size, "{\"error\":\"Delete failed\"}");
         return 500;
     }
@@ -251,7 +306,7 @@ static int ep_delete(const xwplug_req_t *req, char *resp, int resp_size)
 
 static int ep_batch_delete(const xwplug_req_t *req, char *resp, int resp_size)
 {
-    int deleted = 0;
+    int deleted = 0, skipped = 0;
     const char *p = strstr(req->body, "\"paths\"");
     if (!p) { snprintf(resp, resp_size, "{\"error\":\"Missing paths field\"}"); return 400; }
     p = strchr(p, '[');
@@ -272,13 +327,18 @@ static int ep_batch_delete(const xwplug_req_t *req, char *resp, int resp_size)
         if (*p == '"') p++;
 
         char resolved[PATH_MAX];
-        if (validate_path(path_val, resolved, sizeof(resolved)) == 0) {
-            const char *fname = strrchr(resolved, '/');
-            fname = fname ? fname + 1 : resolved;
-            if (!is_in_list(k_protect, fname) && remove(resolved) == 0) deleted++;
+        if (validate_path(path_val, resolved, sizeof(resolved)) == 0 &&
+            !is_protected_path(resolved)) {
+            struct stat st;
+            if (lstat(resolved, &st) == 0 && S_ISREG(st.st_mode) && remove(resolved) == 0)
+                deleted++;
+            else
+                skipped++;
+        } else {
+            skipped++;
         }
     }
-    snprintf(resp, resp_size, "{\"deleted\":%d}", deleted);
+    snprintf(resp, resp_size, "{\"deleted\":%d,\"skipped\":%d}", deleted, skipped);
     return 200;
 }
 
@@ -314,25 +374,60 @@ static int trim_log_tail(const char *full_path, long max_size, long keep_size, l
     return 1;
 }
 
+static void cleanup_add_item(char *items, int *ipos, int isz, int *count,
+                             const char *rel_path, long size, const char *action)
+{
+    if (!items || !ipos || !count || *ipos >= isz - 256) return;
+    char esc_path[512];
+    json_escape(rel_path, esc_path, sizeof(esc_path));
+    *ipos += snprintf(items + *ipos, (size_t)(isz - *ipos),
+                      "%s{\"path\":\"%s\",\"size\":%ld,\"action\":\"%s\"}",
+                      (*count) ? "," : "", esc_path, size, action);
+    (*count)++;
+}
+
 static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
 {
-    (void)req;
+    int preview = (req && req->query && strstr(req->query, "preview=1") != NULL);
     long cleaned_bytes = 0;
     int cleaned_files = 0;
+    char *items = NULL;
+    int ipos = 0, icount = 0, isz = 16384;
+    if (preview) {
+        items = (char *)calloc(1, (size_t)isz);
+        if (!items) { snprintf(resp, resp_size, "{\"error\":\"out of memory\"}"); return 500; }
+    }
     long now = (long)time(NULL);
 
     for (int i = 0; k_trim_logs[i].path; i++) {
         char p[PATH_MAX];
         snprintf(p, sizeof(p), "%s/%s", FILES_BASE_DIR, k_trim_logs[i].path);
-        long saved = 0;
-        if (trim_log_tail(p, k_trim_logs[i].max_size, k_trim_logs[i].keep_size, &saved) == 1) {
-            cleaned_bytes += saved;
-            cleaned_files++;
+        struct stat st;
+        if (stat(p, &st) == 0 && S_ISREG(st.st_mode) && st.st_size > k_trim_logs[i].max_size) {
+            if (preview) {
+                long keep = k_trim_logs[i].keep_size;
+                if (keep < 1024) keep = 1024;
+                if (keep > st.st_size) keep = (long)st.st_size;
+                long saved = (long)st.st_size - keep;
+                cleanup_add_item(items, &ipos, isz, &icount, k_trim_logs[i].path, saved, "trim");
+                cleaned_bytes += saved;
+                cleaned_files++;
+            } else {
+                long saved = 0;
+                if (trim_log_tail(p, k_trim_logs[i].max_size, k_trim_logs[i].keep_size, &saved) == 1) {
+                    cleaned_bytes += saved;
+                    cleaned_files++;
+                }
+            }
         }
     }
 
     DIR *dir = opendir(FILES_BASE_DIR);
-    if (!dir) { snprintf(resp, resp_size, "{\"error\":\"Cannot open base directory\"}"); return 500; }
+    if (!dir) {
+        free(items);
+        snprintf(resp, resp_size, "{\"error\":\"Cannot open base directory\"}");
+        return 500;
+    }
 
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
@@ -341,9 +436,10 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
         char full_path[PATH_MAX];
         snprintf(full_path, sizeof(full_path), "%s/%s", FILES_BASE_DIR, ent->d_name);
         struct stat st;
-        if (stat(full_path, &st) != 0 || S_ISDIR(st.st_mode)) continue;
-        if (is_in_list(k_protect, ent->d_name)) continue;
+        if (lstat(full_path, &st) != 0 || S_ISDIR(st.st_mode)) continue;
+        if (is_in_list(k_protect, ent->d_name) || is_protected_path(full_path)) continue;
 
+        int junk = 0;
         if (!strcmp(ent->d_name, ".upload_pid")) {
             /* 上传 pid 文件: 进程不在或非 xwebd 时删除 */
             char pid_buf[16] = {0};
@@ -358,24 +454,28 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
                 snprintf(comm_path, sizeof(comm_path), "/proc/%d/comm", pid);
                 int cfd = open(comm_path, O_RDONLY);
                 if (cfd >= 0) { read(cfd, comm, sizeof(comm)-1); close(cfd); }
-                if (pid <= 0 || !strstr(comm, "xwebd")) {
-                    if (remove(full_path) == 0) { cleaned_bytes += st.st_size; cleaned_files++; }
-                }
+                if (pid <= 0 || !strstr(comm, "xwebd")) junk = 1;
             }
-            continue;
+        } else {
+            junk = is_in_list(k_cleanup, ent->d_name);
+            size_t namelen = strlen(ent->d_name);
+            if (!junk && namelen >= 4 && !strcmp(ent->d_name + namelen - 4, ".tmp")) junk = 1;
+            if (!junk && namelen >= 4 && !strcmp(ent->d_name + namelen - 4, ".old")) junk = 1;
+            if (!junk && namelen >= 11 && !strncmp(ent->d_name, "test.sh.bak", 11)) junk = 1;
+            if (!junk && namelen >= 24 && !strncmp(ent->d_name, "menu_plugin_apply.sh.bak", 24)) junk = 1;
+            /* 上传中的 .upload_XXXXXX 可能仍在写入，仅清理超过 10 分钟的残留 */
+            if (!junk && !strncmp(ent->d_name, ".upload_", 8) && (now - st.st_mtime) > 600) junk = 1;
         }
 
-        int junk = is_in_list(k_cleanup, ent->d_name);
-        size_t namelen = strlen(ent->d_name);
-        if (!junk && namelen >= 4 && !strcmp(ent->d_name + namelen - 4, ".tmp")) junk = 1;
-        if (!junk && namelen >= 4 && !strcmp(ent->d_name + namelen - 4, ".old")) junk = 1;
-        if (!junk && namelen >= 11 && !strncmp(ent->d_name, "test.sh.bak", 11)) junk = 1;
-        if (!junk && namelen >= 24 && !strncmp(ent->d_name, "menu_plugin_apply.sh.bak", 24)) junk = 1;
-        /* 上传中的 .upload_XXXXXX 可能仍在写入，仅清理超过 10 分钟的残留 */
-        if (!junk && !strncmp(ent->d_name, ".upload_", 8) && (now - st.st_mtime) > 600) junk = 1;
-
         if (junk) {
-            if (remove(full_path) == 0) { cleaned_bytes += st.st_size; cleaned_files++; }
+            if (preview) {
+                cleanup_add_item(items, &ipos, isz, &icount, ent->d_name, (long)st.st_size, "delete");
+                cleaned_bytes += st.st_size;
+                cleaned_files++;
+            } else if (remove(full_path) == 0) {
+                cleaned_bytes += st.st_size;
+                cleaned_files++;
+            }
         }
     }
     closedir(dir);
@@ -393,14 +493,29 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
             char fp[PATH_MAX];
             snprintf(fp, sizeof(fp), "%s/%s", mp_dir, ent->d_name);
             struct stat st;
-            if (stat(fp, &st) == 0 && S_ISREG(st.st_mode) && remove(fp) == 0) {
-                cleaned_bytes += st.st_size;
-                cleaned_files++;
+            if (stat(fp, &st) == 0 && S_ISREG(st.st_mode)) {
+                if (preview) {
+                    char rel[512];
+                    snprintf(rel, sizeof(rel), "menu_plugin/%s", ent->d_name);
+                    cleanup_add_item(items, &ipos, isz, &icount, rel, (long)st.st_size, "delete");
+                    cleaned_bytes += st.st_size;
+                    cleaned_files++;
+                } else if (remove(fp) == 0) {
+                    cleaned_bytes += st.st_size;
+                    cleaned_files++;
+                }
             }
         }
         closedir(md);
     }
 
+    if (preview) {
+        snprintf(resp, resp_size,
+                 "{\"ok\":true,\"dry_run\":true,\"cleaned_files\":%d,\"cleaned_bytes\":%ld,\"items\":[%s]}",
+                 cleaned_files, cleaned_bytes, items ? items : "");
+        free(items);
+        return 200;
+    }
     snprintf(resp, resp_size, "{\"ok\":true,\"cleaned_files\":%d,\"cleaned_bytes\":%ld}",
              cleaned_files, cleaned_bytes);
     return 200;

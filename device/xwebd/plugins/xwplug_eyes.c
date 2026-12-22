@@ -34,6 +34,7 @@
 #define EYES_ORIG      "/tmp/eyes_orig"
 #define EYES_MERGED    "/tmp/eyes_merged"
 #define EYES_CONF      "/var/upgrade/xwplug_eyes.conf"
+#define EYE_CACHE_PATH "/var/upgrade/clock/eyes_cache.raw"
 #define MOUNTED_LIST   "/tmp/xwplug_eyes_mounted.list"
 #define MAX_STYLES     32
 #define MAX_LINE       192
@@ -61,6 +62,14 @@ static void trim(char *s)
     size_t n = strlen(s);
     while (n > 0 && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n'))
         s[--n] = '\0';
+}
+
+/* 表情风格切换后旧风格的首帧缓存必须失效，否则下次唤醒时 xclock 会先贴出
+ * 旧风格眼睛再被实时新眼睛替换，出现“闪之前的表情”。 */
+static void clear_eye_cache(void)
+{
+    unlink(EYE_CACHE_PATH);
+    unlink(EYE_CACHE_PATH ".tmp");
 }
 
 static int valid_style_name(const char *s)
@@ -649,6 +658,7 @@ static int apply_style(const char *style, char *resp, int resp_size)
         return 500;
     }
     write_active_style(style);
+    clear_eye_cache();
     snprintf(resp, resp_size,
              "{\"ok\":true,\"style\":\"%s\",\"mounted\":%d,\"merged\":true}",
              style, count);
@@ -660,6 +670,7 @@ static int reset_style(char *resp, int resp_size)
     unmount_all_swf();
     write_applied_list(NULL, 0);
     write_active_style("");
+    clear_eye_cache();
     snprintf(resp, resp_size, "{\"ok\":true,\"style\":\"\",\"mounted\":0,\"merged\":false}");
     return 200;
 }
@@ -684,6 +695,7 @@ static int delete_style(const char *style, char *resp, int resp_size)
         unmount_all_swf();
         write_applied_list(NULL, 0);
         write_active_style("");
+        clear_eye_cache();
     }
     remove_tree(dir);
     if (stat(dir, &st) == 0) {

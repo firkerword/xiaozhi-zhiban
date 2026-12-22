@@ -135,6 +135,16 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 @keyframes diag-spin{to{transform:rotate(360deg)}}
 .demo-diag .diag-item-name{font-weight:600;color:var(--txt);flex:0 0 auto;white-space:nowrap}
 .demo-diag .diag-item-msg{color:var(--dim);font-size:11px;flex:1;min-width:0;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
+.file-modal-mask{position:fixed;inset:0;background:rgba(2,8,18,.68);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9999}
+.file-modal{width:min(580px,100%);max-height:82vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
+.file-modal h3{margin:0 0 10px;font-size:15px}
+.file-modal-list{max-height:46vh;overflow:auto;background:var(--log-bg);border:1px solid var(--line2);border-radius:10px;padding:9px 11px;font-size:12px;line-height:1.7;word-break:break-all}
+.file-modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:14px}
+.file-progress{height:8px;background:var(--line2);border-radius:999px;overflow:hidden}
+.file-progress>i{display:block;height:100%;width:0;background:linear-gradient(90deg,#36b8f5,#6f7fff);transition:width .12s}
+.file-lock{font-size:11px;color:var(--dim);border:1px solid var(--line2);border-radius:999px;padding:1px 7px;margin-left:6px;white-space:nowrap}
+.file-crumb{display:flex;align-items:center;flex-wrap:wrap;gap:6px;font-size:12.5px;margin-bottom:10px}
+.file-toolbar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%) translateY(18px);opacity:0;pointer-events:none;background:var(--toast-bg);border:1px solid var(--toast-border);color:var(--toast-txt);padding:10px 15px;border-radius:12px;font-size:13px;transition:.2s;z-index:99;box-shadow:0 12px 30px var(--shadow-rgba);max-width:90vw;text-align:center}
 .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
 .loading{padding:26px 10px;text-align:center;color:var(--dim);font-size:13px}
@@ -2066,6 +2076,56 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
   }
 
   /* ---------- 文件 ---------- */
+  var fileModalEl = null;
+  function closeFileModal(){ if(fileModalEl && fileModalEl.parentNode) fileModalEl.parentNode.removeChild(fileModalEl); fileModalEl = null; }
+  function openFileModal(title, bodyHtml, buttons){
+    closeFileModal();
+    var mask = document.createElement('div');
+    mask.className = 'file-modal-mask';
+    var modal = document.createElement('div');
+    modal.className = 'file-modal';
+    modal.innerHTML = '<h3>'+esc(title)+'</h3><div class="file-modal-list">'+bodyHtml+'</div><div class="file-modal-actions"></div>';
+    var acts = modal.querySelector('.file-modal-actions');
+    (buttons||[]).forEach(function(b){
+      var btn = document.createElement('button');
+      btn.type = 'button'; btn.className = 'btn sm' + (b.cls ? ' ' + b.cls : ''); btn.textContent = b.text;
+      btn.addEventListener('click', function(){ if(b.onClick) b.onClick(btn); else closeFileModal(); });
+      acts.appendChild(btn);
+    });
+    mask.appendChild(modal); document.body.appendChild(mask);
+    mask.addEventListener('click', function(e){ if(e.target === mask) closeFileModal(); });
+    fileModalEl = mask;
+  }
+  function fileIcon(f){
+    if(f.is_dir) return '📁';
+    var n = String(f.name||'').toLowerCase();
+    var i = n.lastIndexOf('.');
+    var ext = i >= 0 ? n.slice(i+1) : '';
+    if(['mp3','wav','flac','ogg','m4a','aac','opus'].indexOf(ext) >= 0) return '🎵';
+    if(['mp4','mkv','avi','mov','webm'].indexOf(ext) >= 0) return '🎬';
+    if(['png','jpg','jpeg','gif','webp','bmp','svg'].indexOf(ext) >= 0) return '🖼️';
+    if(['zip','rar','7z','tar','gz','bz2'].indexOf(ext) >= 0) return '📦';
+    if(['sh','py','js','bat','ps1'].indexOf(ext) >= 0) return '⚙️';
+    if(['conf','json','yaml','yml','ini','cfg','txt','md'].indexOf(ext) >= 0) return '🔧';
+    if(['log'].indexOf(ext) >= 0) return '📄';
+    if(!ext) return '⚙️';
+    return '📄';
+  }
+  function uploadFileWithProgress(file, rel, onProgress){
+    return new Promise(function(resolve, reject){
+      var xhr = new XMLHttpRequest();
+      xhr.open('POST', '/api/upload', true);
+      xhr.setRequestHeader('Content-Type', 'application/octet-stream');
+      xhr.setRequestHeader('X-Filename', latin1Header(rel));
+      xhr.upload.onprogress = function(ev){ if(ev.lengthComputable && onProgress) onProgress(ev.loaded, ev.total); };
+      xhr.onload = function(){
+        if(xhr.status >= 200 && xhr.status < 300) resolve(xhr.responseText || '');
+        else reject(new Error('HTTP ' + xhr.status + ' ' + String(xhr.responseText || '').slice(0, 200)));
+      };
+      xhr.onerror = function(){ reject(new Error('网络错误')); };
+      xhr.send(file);
+    });
+  }
   async function loadFiles(){
     var box = $('filesBox');
     var r;
@@ -2075,50 +2135,200 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       box.innerHTML = '<div class="card-head"><h2>设备文件</h2></div><div class="err">读取失败：' + esc(e.message) + '</div>'; return;
     }
     var files = r.files || [];
-    var rows = files.map(function(f){
-      var full = (state.filesPath.replace(/\/+$/, '') + '/' + f.name).replace(/\/+/g, '/');
-      var nameCell = f.is_dir ? '<button class="link-btn" data-dir="'+esc(full)+'" type="button">📁 '+esc(f.name)+'</button>' :
-        '<a href="/api/files/download?path='+encodeURIComponent(full)+'" target="_blank" rel="noopener">'+esc(f.name)+'</a>';
-      return '<tr><td style="font-weight:650;word-break:break-all">'+nameCell+'</td><td class="num">'+(f.is_dir?'目录':esc(fmtSize(f.size)))+'</td><td class="num">'+esc(fmtTime(f.mtime))+'</td><td class="num">'+(f.is_dir?'':'<button class="btn sm danger" data-del="'+esc(full)+'" type="button">删除</button>')+'</td></tr>';
-    }).join('');
+    var rawPath = r.path || state.filesPath || '/var/upgrade';
+    state.filesPath = rawPath;
+    var selection = {};
+    var search = state.fileSearch || '';
+    var sortBy = state.fileSort || 'name';
+    var sortDir = state.fileDir || 1;
+    var basePath = '/var/upgrade';
+    function fullPath(f){ return (rawPath.replace(/\/+$/, '') + '/' + f.name).replace(/\/+/g, '/'); }
+    function makeCrumb(){
+      var html = '<button class="link-btn" type="button" data-bc="/var/upgrade">🏠 设备根目录</button>';
+      var rel = rawPath.indexOf(basePath) === 0 ? rawPath.slice(basePath.length) : '';
+      var parts = rel.split('/').filter(function(x){ return !!x; });
+      var cur = basePath;
+      parts.forEach(function(part){
+        cur += '/' + part;
+        html += '<span style="color:var(--mute)">/</span><button class="link-btn" type="button" data-bc="' + esc(cur) + '">' + esc(part) + '</button>';
+      });
+      return html;
+    }
     var spaceHint = (r.free_kb != null) ? ('可用 ' + fmtSize((r.free_kb || 0) * 1024) + ' / 总计 ' + fmtSize((r.total_kb || 0) * 1024)) : '/var/upgrade 可写空间';
     if(r.truncated) spaceHint += ' · 文件列表已截断';
-    box.innerHTML = '<div class="card-head"><h2>设备文件</h2><span class="hint">' + esc(spaceHint) + '</span></div>' +
-      '<div class="actions" style="margin-bottom:12px"><input id="filePath" class="input" type="text" value="'+esc(state.filesPath)+'" style="flex:1 1 240px"><button class="btn sm primary" id="fileGo" type="button">前往</button><button class="btn sm" id="fileUp" type="button">上一级</button><button class="btn sm" id="fileRefresh" type="button">刷新</button><button class="btn sm" id="fileCleanup" type="button">清理垃圾文件</button></div>' +
-      '<div class="actions" style="margin-bottom:12px"><input id="fileInput" type="file" style="font-size:12px;color:var(--dim)"><button class="btn sm" id="fileUpload" type="button">上传到当前目录</button></div>' +
-      '<div class="table-wrap"><table><thead><tr><th>名称</th><th style="text-align:right">大小</th><th style="text-align:right">修改时间</th><th style="text-align:right">操作</th></tr></thead><tbody>' +
-      (rows || '<tr><td colspan="4" style="text-align:center;color:var(--dim);padding:18px">空目录</td></tr>') + '</tbody></table></div>';
-    bind('fileGo', function(){ state.filesPath = ($('filePath').value||'').trim() || '/var/upgrade'; loadFiles(); });
-    bind('fileUp', function(){ var p=state.filesPath.replace(/\/+$/,''), i=p.lastIndexOf('/'); state.filesPath = i>0 ? p.slice(0,i) : '/'; loadFiles(); });
-    bind('fileRefresh', function(){ loadFiles(); });
-    bind('fileCleanup', async function(){
-      if(!confirm('确定清理设备垃圾文件？将清理旧版残留/临时文件，并裁剪超大日志。')) return;
-      var btn = $('fileCleanup'); btnBusy(btn, true, '清理中…');
-      try{
-        var cr = await getJson('/api/files/cleanup', jsonOpts('POST', {}));
-        var bytes = Math.max(0, Number(cr.cleaned_bytes) || 0);
-        var freed = bytes >= 1048576 ? (bytes / 1048576).toFixed(2) + ' MB' : (bytes / 1024).toFixed(1) + ' KB';
-        toast('清理完成，释放 ' + freed);
-        loadFiles();
-      }catch(e){ btnBusy(btn, false, '清理垃圾文件'); toast('清理失败：' + e.message); }
+    box.innerHTML =
+      '<div class="card-head"><h2>设备文件</h2><span class="hint">' + esc(spaceHint) + '</span></div>' +
+      '<div class="file-crumb">' + makeCrumb() + '</div>' +
+      '<div class="file-toolbar" style="margin-bottom:10px">' +
+        '<input id="filePath" class="input" type="text" value="' + esc(rawPath) + '" style="flex:1 1 220px;min-width:180px">' +
+        '<button class="btn sm primary" id="fileGo" type="button">前往</button>' +
+        '<button class="btn sm" id="fileUp" type="button">上一级</button>' +
+        '<button class="btn sm" id="fileRefresh" type="button">刷新</button>' +
+        '<button class="btn sm" id="fileCleanup" type="button">清理垃圾文件</button>' +
+      '</div>' +
+      '<div class="file-toolbar" style="margin-bottom:10px">' +
+        '<input id="fileSearch" class="input" type="search" placeholder="搜索当前目录文件名…" value="' + esc(search) + '" style="flex:1 1 160px;min-width:140px">' +
+        '<select id="fileSort" class="input" style="width:auto;min-width:110px">' +
+          '<option value="name">按名称</option><option value="size">按大小</option><option value="mtime">按时间</option>' +
+        '</select>' +
+        '<button class="btn sm" id="fileSortDir" type="button">' + (sortDir >= 0 ? '↑ 升序' : '↓ 降序') + '</button>' +
+        '<input id="fileInput" type="file" style="font-size:12px;color:var(--dim);max-width:190px">' +
+        '<button class="btn sm" id="fileUpload" type="button">上传</button>' +
+      '</div>' +
+      '<div id="fileProgressWrap" style="display:none;margin-bottom:10px">' +
+        '<div class="hint" id="fileProgressText">准备上传…</div><div class="file-progress" style="display:block"><i id="fileProgressBar"></i></div>' +
+      '</div>' +
+      '<div class="file-toolbar" style="margin-bottom:10px">' +
+        '<label class="hint" style="display:flex;align-items:center;gap:6px;cursor:pointer"><input id="fileSelAll" type="checkbox"> 全选可删文件</label>' +
+        '<button class="btn sm danger" id="fileDelSel" type="button" disabled>删除所选 (0)</button>' +
+        '<span class="hint">🔒 系统保护文件不可删除；删除后不可恢复</span>' +
+      '</div>' +
+      '<div class="table-wrap"><table><thead><tr><th style="width:34px">选</th><th>名称</th><th style="text-align:right">大小</th><th style="text-align:right">修改时间</th></tr></thead><tbody id="fileTbody"></tbody></table></div>';
+    $('fileSort').value = sortBy;
+    var tbody = $('fileTbody');
+    function updateSelBar(){
+      var selCount = Object.keys(selection).length;
+      var delBtn = $('fileDelSel');
+      if(delBtn){ delBtn.disabled = selCount === 0; delBtn.textContent = '删除所选 (' + selCount + ')'; }
+      var all = $('fileSelAll');
+      if(all){
+        var selectableFiles = files.filter(function(f){ return !f.is_dir && !f.protected; });
+        var selAll = selectableFiles.length > 0 && selectableFiles.every(function(f){ return !!selection[fullPath(f)]; });
+        all.checked = selAll;
+        all.indeterminate = !selAll && selCount > 0;
+      }
+    }
+    function renderRows(){
+      var q = (search || '').trim().toLowerCase();
+      var list = files.filter(function(f){ return !q || String(f.name).toLowerCase().indexOf(q) >= 0; });
+      list.sort(function(a,b){
+        if(a.is_dir !== b.is_dir) return a.is_dir ? -1 : 1;
+        var c = 0;
+        if(sortBy === 'size') c = (Number(a.size)||0) - (Number(b.size)||0);
+        else if(sortBy === 'mtime') c = (Number(a.mtime)||0) - (Number(b.mtime)||0);
+        else c = String(a.name).localeCompare(String(b.name), 'zh-CN');
+        return c * sortDir;
+      });
+      var rows = list.map(function(f){
+        var full = fullPath(f);
+        var selectable = !f.is_dir && !f.protected;
+        var cb = selectable ? '<input type="checkbox" class="file-cb" data-path="' + esc(full) + '"' + (selection[full] ? ' checked' : '') + '>' : '';
+        var nameHtml = f.is_dir
+          ? '<button class="link-btn" data-dir="' + esc(full) + '" type="button">📁 ' + esc(f.name) + '</button>'
+          : '<a href="/api/files/download?path=' + encodeURIComponent(full) + '" target="_blank" rel="noopener">' + fileIcon(f) + ' ' + esc(f.name) + '</a>';
+        if(f.protected) nameHtml += '<span class="file-lock">🔒 系统保护</span>';
+        return '<tr><td>' + cb + '</td><td style="font-weight:650;word-break:break-all">' + nameHtml + '</td>' +
+          '<td class="num">' + (f.is_dir ? '目录' : esc(fmtSize(f.size))) + '</td>' +
+          '<td class="num">' + esc(fmtTime(f.mtime)) + '</td></tr>';
+      }).join('');
+      tbody.innerHTML = rows || '<tr><td colspan="4" style="text-align:center;color:var(--dim);padding:18px">' + (q ? '没有匹配的文件' : '空目录') + '</td></tr>';
+      tbody.querySelectorAll('.file-cb').forEach(function(cb){
+        cb.addEventListener('change', function(){
+          var p = cb.getAttribute('data-path');
+          if(cb.checked) selection[p] = true; else delete selection[p];
+          updateSelBar();
+        });
+      });
+      updateSelBar();
+    }
+    function askDelete(paths){
+      if(!paths.length) return;
+      var map = {};
+      files.forEach(function(f){ map[fullPath(f)] = f; });
+      var lines = paths.map(function(p){
+        var f = map[p];
+        return '• ' + esc(p) + (f && !f.is_dir ? '  <span style="color:var(--dim)">(' + esc(fmtSize(f.size)) + ')</span>' : '');
+      }).join('<br>');
+      var html = '<div class="banner warn" style="margin-bottom:8px">删除后无法恢复，请确认文件名和路径。</div>' + lines;
+      openFileModal('删除确认（' + paths.length + ' 个文件）', html, [
+        { text: '取消' },
+        { text: '确认删除（不可恢复）', cls: 'danger', onClick: async function(btn){
+            if(paths.length === 1){
+              try{
+                btn.disabled = true; btn.textContent = '删除中…';
+                await getJson('/api/files/download?path=' + encodeURIComponent(paths[0]), { method: 'DELETE' });
+                closeFileModal(); toast('已删除：' + paths[0].split('/').pop()); loadFiles();
+              }catch(e){ btn.disabled = false; btn.textContent = '确认删除（不可恢复）'; toast('删除失败：' + e.message); }
+            } else {
+              try{
+                btn.disabled = true; btn.textContent = '删除中…';
+                var rr = await getJson('/api/files/batch-delete', jsonOpts('POST', { paths: paths }));
+                closeFileModal();
+                toast('已删除 ' + (rr.deleted || 0) + ' 个' + (rr.skipped ? '，跳过 ' + rr.skipped + ' 个受保护文件' : ''));
+                loadFiles();
+              }catch(e){ btn.disabled = false; btn.textContent = '确认删除（不可恢复）'; toast('删除失败：' + e.message); }
+            }
+          } }
+      ]);
+    }
+    renderRows();
+    $('fileGo').addEventListener('click', function(){ state.filesPath = ($('filePath').value||'').trim() || '/var/upgrade'; loadFiles(); });
+    $('fileUp').addEventListener('click', function(){ var p = state.filesPath.replace(/\/+$/, ''), i = p.lastIndexOf('/'); state.filesPath = i > 0 ? p.slice(0, i) : '/'; if(state.filesPath.indexOf('/var/upgrade') !== 0) state.filesPath = '/var/upgrade'; loadFiles(); });
+    $('fileRefresh').addEventListener('click', loadFiles);
+    box.querySelectorAll('[data-bc]').forEach(function(b){ b.addEventListener('click', function(){ state.filesPath = b.getAttribute('data-bc'); loadFiles(); }); });
+    $('fileSearch').addEventListener('input', function(){ search = this.value; state.fileSearch = search; renderRows(); });
+    $('fileSort').addEventListener('change', function(){ sortBy = this.value; state.fileSort = sortBy; renderRows(); });
+    $('fileSortDir').addEventListener('click', function(){ sortDir = -sortDir; state.fileDir = sortDir; this.textContent = sortDir >= 0 ? '↑ 升序' : '↓ 降序'; renderRows(); });
+    $('fileSelAll').addEventListener('change', function(){
+      var q = (search || '').trim().toLowerCase();
+      files.forEach(function(f){
+        if(f.is_dir || f.protected) return;
+        if(q && String(f.name).toLowerCase().indexOf(q) < 0) return;
+        if(this.checked) selection[fullPath(f)] = true; else delete selection[fullPath(f)];
+      }, this);
+      renderRows();
     });
-    bind('fileUpload', async function(){
+    $('fileDelSel').addEventListener('click', function(){ askDelete(Object.keys(selection)); });
+    box.querySelectorAll('[data-dir]').forEach(function(b){ b.addEventListener('click', function(){ state.filesPath = b.getAttribute('data-dir'); loadFiles(); }); });
+    $('fileCleanup').addEventListener('click', async function(){
+      var btn = $('fileCleanup'); btnBusy(btn, true, '检查中…');
+      try{
+        var pv = await getJson('/api/files/cleanup?preview=1', jsonOpts('POST', {}));
+        btnBusy(btn, false, '清理垃圾文件');
+        var items = pv.items || [];
+        if(!items.length){ toast('没有可清理的垃圾文件'); return; }
+        var total = Number(pv.cleaned_bytes) || 0;
+        var lines = items.slice(0, 80).map(function(it){
+          return (it.action === 'trim' ? '✂️ 裁剪日志 ' : '🗑️ 删除残留 ') + '<b>' + esc(it.path) + '</b> <span style="color:var(--dim)">(' + esc(fmtSize(it.size)) + ')</span>';
+        }).join('<br>') + (items.length > 80 ? '<br>… 共 ' + items.length + ' 项' : '');
+        openFileModal('清理预览（将释放约 ' + fmtSize(total) + '）', lines, [
+          { text: '取消' },
+          { text: '确认清理', cls: 'danger', onClick: async function(b2){
+              try{
+                btnBusy(b2, true, '清理中…');
+                var cr = await getJson('/api/files/cleanup', jsonOpts('POST', {}));
+                var bytes = Math.max(0, Number(cr.cleaned_bytes) || 0);
+                closeFileModal(); toast('清理完成，释放 ' + fmtSize(bytes)); loadFiles();
+              }catch(e){ btnBusy(b2, false, '确认清理'); toast('清理失败：' + e.message); }
+            } }
+        ]);
+      }catch(e){ btnBusy(btn, false, '清理垃圾文件'); toast('清理预览失败：' + e.message); }
+    });
+    $('fileUpload').addEventListener('click', async function(){
       var inp = $('fileInput'), btn = $('fileUpload');
       if(!inp || !inp.files || !inp.files.length){ toast('请先选择文件'); return; }
       var file = inp.files[0];
-      if(files.some(function(f){ return !f.is_dir && f.name === file.name; }) && !confirm('当前目录已存在同名文件「' + file.name + '」，确定覆盖吗？')) return;
-      var dir = state.filesPath.replace(/\/+$/,'');
+      if(files.some(function(f){ return !f.is_dir && f.name === file.name; })){
+        if(!confirm('当前目录已存在同名文件「' + file.name + '」，确定覆盖吗？')) return;
+      }
+      var dir = state.filesPath.replace(/\/+$/, '');
       var rel = dir === '/var/upgrade' ? file.name : (dir.indexOf('/var/upgrade/') === 0 ? dir.slice('/var/upgrade/'.length) + '/' + file.name : file.name);
+      var wrap = $('fileProgressWrap'), bar = $('fileProgressBar'), ptext = $('fileProgressText');
+      wrap.style.display = ''; bar.style.width = '0%'; ptext.textContent = '准备上传 ' + file.name + '…';
       btnBusy(btn, true, '上传中…');
-      try{ await uploadRaw(rel, file); toast('上传成功：' + file.name); loadFiles(); }
-      catch(e){ btnBusy(btn, false, '上传到当前目录'); toast('上传失败：' + e.message); }
+      try{
+        await uploadFileWithProgress(file, rel, function(loaded, total){
+          var pct = total > 0 ? Math.round(loaded * 100 / total) : 0;
+          bar.style.width = pct + '%';
+          ptext.textContent = '上传 ' + file.name + ' ' + pct + '% (' + fmtSize(loaded) + ' / ' + fmtSize(total) + ')';
+        });
+        ptext.textContent = '上传完成：' + file.name;
+        bar.style.width = '100%';
+        toast('上传成功：' + file.name);
+        setTimeout(function(){ wrap.style.display = 'none'; }, 800);
+        loadFiles();
+      }catch(e){ btnBusy(btn, false, '上传'); ptext.textContent = '上传失败：' + e.message; wrap.style.display = ''; toast('上传失败：' + e.message); }
     });
-    box.querySelectorAll('[data-dir]').forEach(function(b){ b.addEventListener('click', function(){ state.filesPath = b.getAttribute('data-dir'); loadFiles(); }); });
-    box.querySelectorAll('[data-del]').forEach(function(b){ b.addEventListener('click', async function(){
-      var fp = b.getAttribute('data-del'); if(!confirm('确定删除文件？\n' + fp)) return; btnBusy(b, true, '删除中…');
-      try{ await getJson('/api/files/download?path=' + encodeURIComponent(fp), {method:'DELETE'}); toast('已删除'); loadFiles(); }
-      catch(e){ btnBusy(b, false, '删除'); toast('删除失败：' + e.message); }
-    });});
   }
 
   /* ---------- 日志 ---------- */

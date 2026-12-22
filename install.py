@@ -592,7 +592,7 @@ fi
 # 保留一份修改前备份（含旧插件/旧启动项），便于回查
 cp -f "$TSH" /var/upgrade/test.sh.before_install.bak 2>/dev/null || true
 # 去掉本工具管理的旧启动行，避免重装/旧改造设备出现重复启动项；其它非本工具行保留
-grep -v -E 'telnetd -p 23|usb\.sh ADD_FUNCTIONS|saveprofile\.txt /tmp/saveprofile\.txt|/var/upgrade/xwebd|/var/upgrade/boot_watchdog\.sh|/var/upgrade/eventlogd_init\.sh|/var/upgrade/clock/xclock|/var/upgrade/menu_plugin_apply\.sh|/var/upgrade/memwatch\.sh|/var/upgrade/say_hi_mute\.sh' "$TSH" > "$TSH.tmp" 2>/dev/null || true
+grep -v -E '小智·智伴 标准启动项|# Telnet 服务|# 保持 USB ADB|# DUI 授权 profile 复制|# Web 控制台|# 启动看门狗 / 日志采集|# 待机时钟（supervisor 守护）|# 菜单入口插件|# 内存/launcher 监控|# 静音原厂 say_hi|telnetd -p 23|usb\.sh ADD_FUNCTIONS|saveprofile\.txt /tmp/saveprofile\.txt|/var/upgrade/xwebd|/var/upgrade/boot_watchdog\.sh|/var/upgrade/eventlogd_init\.sh|/var/upgrade/clock/xclock|/var/upgrade/menu_plugin_apply\.sh|/var/upgrade/memwatch\.sh|/var/upgrade/say_hi_mute\.sh' "$TSH" > "$TSH.tmp" 2>/dev/null || true
 if ! head -n 1 "$TSH.tmp" 2>/dev/null | grep -q '^#!'; then
   printf '#!/bin/sh\n' > "$TSH.new"
   cat "$TSH.tmp" >> "$TSH.new" 2>/dev/null || true
@@ -1094,12 +1094,8 @@ def main():
     silent_hi = ROOT / "device" / "assistant" / "resources" / "silent_hi.wav"
     if silent_hi.exists():
         upload_file(transport, silent_hi, UPGRADE + "/silent_hi.wav", 644, args.dry_run)
-    greet_dir = ROOT / "device" / "assistant" / "resources" / "greeting_variants"
-    if greet_dir.is_dir():
-        for i in range(5):
-            gp = greet_dir / ("greeting_%d.bin" % i)
-            if gp.exists():
-                upload_file(transport, gp, UPGRADE + "/greeting_cache_%d.bin" % i, 644, args.dry_run)
+    # 不再预置首次唤醒回复缓存：保留设备按当前小智云端音色首次唤醒时自动采集的
+    # /var/upgrade/greeting_cache_*.bin，避免安装/升级把旧音色的预置语音写回来。
 
     # 2b. battery voice reminders (low battery / full charge)
     batt_dir = ROOT / "device" / "battery_reminder"

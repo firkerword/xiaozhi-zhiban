@@ -972,6 +972,33 @@ static int pre_applib_init(void)
  * @brief 广播助手唤醒消息，通知系统其他模块助手已激活
  * @param wakeup_result 唤醒结果，0=普通唤醒，非0=命令式唤醒
  */
+static void notify_xclock_voice_wake(void)
+{
+    DIR *d = opendir("/proc");
+    if (!d) return;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL)
+    {
+        if (de->d_name[0] < '0' || de->d_name[0] > '9') continue;
+        char path[64], buf[64];
+        snprintf(path, sizeof(path), "/proc/%s/comm", de->d_name);
+        FILE *f = fopen(path, "r");
+        if (!f) continue;
+        if (!fgets(buf, sizeof(buf), f)) { fclose(f); continue; }
+        fclose(f);
+        size_t l = strlen(buf);
+        while (l > 0 && (buf[l - 1] == '\n' || buf[l - 1] == '\r')) buf[--l] = '\0';
+        if (strcmp(buf, "xclock") == 0)
+        {
+            pid_t pid = (pid_t)atoi(de->d_name);
+            if (pid > 0 && pid != getpid())
+                kill(pid, SIGUSR1);
+            break;
+        }
+    }
+    closedir(d);
+}
+
 static void broadcast_sair_awake(int wakeup_result)
 {
     int msg[4] = {0};
@@ -1179,7 +1206,7 @@ static int tts_audio_count = 0;
  * 首次唤醒仍走云端 listen detect 生成回复；TTS 音频到达时抓包保存到
  * /var/upgrade/greeting_cache.bin。后续唤醒直接用本地缓存播放这条云端语音，
  * 同时后台建立云端连接，播完立即进入聆听，避免每次唤醒等云端 LLM+TTS。 */
-#define GREET_CACHE_SLOTS           5
+#define GREET_CACHE_SLOTS           10
 #define GREET_CACHE_PATH_FMT        "/var/upgrade/greeting_cache_%d.bin"
 #define GREET_CACHE_TMP_FMT         "/var/upgrade/greeting_cache_%d.tmp"
 #define GREET_CACHE_LEGACY_PATH     "/var/upgrade/greeting_cache.bin"
@@ -3424,6 +3451,7 @@ static void process_pending_wakeup(app_context_t *app)
     }
 
     state_machine_transition(&app->sm, kStateConnecting);
+    notify_xclock_voice_wake();
 
     if (!suppress_broadcast) {
         int cached_greet_started = (greet_cache_start(app) == 0);
