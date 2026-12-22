@@ -6030,6 +6030,7 @@ typedef struct {
     int icon;
     uint16_t top;
     uint16_t bot;
+    const char *plugin;   /* 非空：需对应内置/已安装插件存在才显示 */
 } home_tile_t;
 
 /* 第一页：当前可用功能；第二页：尚未开发/暂不可用功能（娱乐游戏入口按需求移除） */
@@ -6047,7 +6048,7 @@ static const home_tile_t g_home_tiles[2][8] = {
     {
         { "百科", 1, RGB565(72, 206, 156), RGB565(30, 174, 126) },
         { "听读", 2, RGB565(255, 128, 110), RGB565(240, 88, 88) },
-        { "今日播报", 3, RGB565(88, 194, 255), RGB565(40, 156, 240) },
+        { "今日播报", 3, RGB565(88, 194, 255), RGB565(40, 156, 240), "brief" },
         { "画板", 4, RGB565(118, 146, 255), RGB565(86, 104, 238) },
         { "便签", 5, RGB565(255, 206, 86), RGB565(246, 168, 46) },
         { "伙伴", 6, RGB565(255, 166, 96), RGB565(248, 124, 62) },
@@ -6055,6 +6056,62 @@ static const home_tile_t g_home_tiles[2][8] = {
         { "通话", 11, RGB565(92, 176, 255), RGB565(48, 140, 240) }
     }
 };
+
+static int home_plugin_installed(const char *plugin)
+{
+    if (!plugin || !plugin[0]) return 1;
+    char path[128];
+    snprintf(path, sizeof(path), "/var/upgrade/plugins/xwplug-%s", plugin);
+    return access(path, X_OK) == 0;
+}
+
+static int home_visible_tiles(int page, int out_idx[8])
+{
+    int n = 0;
+    page &= 1;
+    for (int i = 0; i < 8; i++) {
+        const home_tile_t *t = &g_home_tiles[page][i];
+        if (!t->label[0] || t->icon < 0) continue;
+        if (!home_plugin_installed(t->plugin)) continue;
+        out_idx[n++] = i;
+    }
+    return n;
+}
+
+static int xwplug_local_call(const char *plugin, const char *path, char *resp, int resp_sz)
+{
+    if (resp && resp_sz > 0) resp[0] = '\0';
+    if (!plugin || !plugin[0]) return -1;
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    struct timeval tv;
+    tv.tv_sec = 0;
+    tv.tv_usec = 300000;
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+    setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+    struct sockaddr_un sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "/tmp/xwplug/%s.sock", plugin);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        return -1;
+    }
+    char req[160];
+    int n = snprintf(req, sizeof(req),
+                     "GET %s HTTP/1.0\r\nHost: local\r\nContent-Length: 0\r\n\r\n", path);
+    int ok = 0;
+    if (n > 0 && write(fd, req, (size_t)n) == n) {
+        ok = 1;
+        if (resp && resp_sz > 0) {
+            ssize_t rn = read(fd, resp, (size_t)(resp_sz - 1));
+            if (rn > 0) resp[rn] = '\0';
+            else resp[0] = '\0';
+        }
+    }
+    close(fd);
+    return ok ? 0 : -1;
+}
 
 static void render_home_page(void)
 {
@@ -6127,9 +6184,10 @@ static void render_home_page(void)
     static const int cols[4] = { 127, 309, 491, 673 };
     static const int rows[2] = { 162, 328 };
 
-    for (int i = 0; i < 8; i++) {
-        const home_tile_t *t = &g_home_tiles[g_home_page & 1][i];
-        if (!t->label[0] || t->icon < 0) continue;
+    int vis[8];
+    int vn = home_visible_tiles(g_home_page, vis);
+    for (int i = 0; i < vn; i++) {
+        const home_tile_t *t = &g_home_tiles[g_home_page & 1][vis[i]];
         int cx = cols[i % 4], cy = rows[i / 4];
         home_draw_tile(cx, cy, t->label, t->icon, t->top, t->bot);
     }
@@ -6367,8 +6425,10 @@ static void home_handle_tap(int tx, int ty)
         if (ty >= rows[r] - 62 && ty <= rows[r] + 88) row = r;
     if (col < 0 || row < 0) return;
     int idx = row * 4 + col;
-    const home_tile_t *t = &g_home_tiles[g_home_page & 1][idx];
-    if (!t->label[0] || t->icon < 0) return;
+    int vis[8];
+    int vn = home_visible_tiles(g_home_page, vis);
+    if (idx < 0 || idx >= vn) return;
+    const home_tile_t *t = &g_home_tiles[g_home_page & 1][vis[idx]];
     switch (t->icon) {
     case 0:
         log_msg("home tap find-xiaozhi -> trigger assistant wake (keep HOME until sair active)");
@@ -6376,7 +6436,18 @@ static void home_handle_tap(int tx, int ty)
         break;
     case 1: home_set_msg("百科功能后续接入"); break;
     case 2: home_set_msg("听读功能后续接入"); break;
-    case 3: home_set_msg("今日播报后续接入"); break;
+    case 3: {
+        char pr[192] = "";
+        if (xwplug_local_call("brief", "/run", pr, sizeof(pr)) == 0 &&
+            strstr(pr, "\"ok\":true")) {
+            home_set_msg("正在播报今日天气…");
+        } else if (strstr(pr, "tts_not_configured")) {
+            home_set_msg("请先配置HA控制台TTS");
+        } else {
+            home_set_msg("今日播报插件未运行");
+        }
+        break;
+    }
     case 4: home_set_msg("画板功能后续接入"); break;
     case 5: home_set_msg("便签功能后续接入"); break;
     case 6: home_set_msg("伙伴功能后续接入"); break;

@@ -538,6 +538,7 @@ def main():
             (ROOT / "plugins" / "builtin" / "xwplug-lights", UPGRADE + "/plugins/xwplug-lights"),
             (ROOT / "plugins" / "builtin" / "xwplug-procs", UPGRADE + "/plugins/xwplug-procs"),
             (ROOT / "plugins" / "builtin" / "xwplug-alarm", UPGRADE + "/plugins/xwplug-alarm"),
+            (ROOT / "plugins" / "builtin" / "xwplug-brief", UPGRADE + "/plugins/xwplug-brief"),
             (ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg", UPGRADE + "/plugins/xwplug-wakecfg"),
             (ROOT / "plugins" / "eyes-karen" / "xwplug-eyes", UPGRADE + "/plugins/xwplug-eyes"),
         ]
@@ -551,18 +552,20 @@ def main():
                 if upload_if_changed(local_p, remote_p, 755):
                     pname = os.path.basename(remote_p)[len("xwplug-"):]
                     updated_plugins.append(pname)
-            elif os.path.basename(remote_p) == "xwplug-alarm":
+            elif os.path.basename(remote_p) in ("xwplug-alarm", "xwplug-brief"):
                 # New builtin plugin: install once on upgrade; if user later uninstalls it,
                 # the marker keeps it uninstalled.
-                rc_m, out_m = tr.run("test -f /var/upgrade/.alarm_plugin_initialized && echo ok")
+                pname = os.path.basename(remote_p)[len("xwplug-"):]
+                marker = "/var/upgrade/.%s_plugin_initialized" % pname
+                rc_m, out_m = tr.run("test -f %s && echo ok" % marker)
                 if rc_m == 0 and "ok" in out_m:
                     continue
                 if args.dry_run:
-                    log("will install new builtin plugin: alarm")
+                    log("will install new builtin plugin: %s" % pname)
                     continue
                 if upload_if_changed(local_p, remote_p, 755):
-                    tr.run("touch /var/upgrade/.alarm_plugin_initialized")
-                    new_installed_plugins.append("alarm")
+                    tr.run("touch %s" % marker)
+                    new_installed_plugins.append(pname)
         if new_installed_plugins and not args.dry_run:
             log("new builtin plugin uploaded: %s (auto-start within a few seconds)" % ",".join(new_installed_plugins))
         if not args.dry_run:

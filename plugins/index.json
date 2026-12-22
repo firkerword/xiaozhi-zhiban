@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-22",
+  "updated": "2026-12-23",
   "repo": "firkerword/xiaozhi-zhiban",
   "base_url": "https://raw.githubusercontent.com/firkerword/xiaozhi-zhiban/main/plugins/",
   "plugins": [
@@ -129,6 +129,18 @@
       "plugin_name": "alarm",
       "size": 82108,
       "sha256": "bb394d2b0e7131add56be67cb74ff90e1364309464fda883a7c95028dec9f02e"
+    },
+    {
+      "id": "brief",
+      "name": "今日播报",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "一键语音播报今天日期、星期、天气与温馨提示（复用 HA 控制台 TTS，按需子进程执行，常驻内存极低）",
+      "manifest": "builtin/brief.json",
+      "file": "builtin/xwplug-brief",
+      "plugin_name": "brief",
+      "size": 61064,
+      "sha256": "307043f091dc98fe22483d1fa9094f94153c3b9dbd058fee406297d126129034"
     }
   ]
 }
