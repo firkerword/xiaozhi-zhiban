@@ -28,18 +28,26 @@ log_line() {
 
 read_mem() {
     MEMFREE=0; MEMCACHED=0; MEMAVAIL=0; MEMBUFFERS=0
+    MEMSLAB=0; MEMSUNRECLAIM=0; MEMVMALLOC=0; MEMANON=0
     while read k v rest; do
         case "$k" in
             MemFree:) MEMFREE=$v ;;
             MemAvailable:) MEMAVAIL=$v ;;
             Cached:) MEMCACHED=$v ;;
             Buffers:) MEMBUFFERS=$v ;;
+            Slab:) MEMSLAB=$v ;;
+            SUnreclaim:) MEMSUNRECLAIM=$v ;;
+            VmallocUsed:) MEMVMALLOC=$v ;;
+            AnonPages:) MEMANON=$v ;;
         esac
     done < /proc/meminfo
     # 3.x 老内核可能没有 MemAvailable：用 free + buffers + cached 近似可用内存
     if [ "$MEMAVAIL" -le 0 ]; then
         MEMAVAIL=$((MEMFREE + MEMCACHED + MEMBUFFERS))
     fi
+}
+kernel_detail() {
+    echo "slab=${MEMSLAB}kB sunreclaim=${MEMSUNRECLAIM}kB vmalloc=${MEMVMALLOC}kB anon=${MEMANON}kB"
 }
 launcher_pids() { pidof launcher 2>/dev/null; }
 rss_summary() {
@@ -78,8 +86,9 @@ now=$(date +%s)
 read_mem; free=$MEMFREE; cache=$MEMCACHED; avail=$MEMAVAIL
 lp=$(launcher_pids); set -- $lp; n=$#
 detail=$(rss_summary)
+kdetail=$(kernel_detail)
 tune_oom
-log_line "memwatch start free=${free}kB avail=${avail}kB cached=${cache}kB launchers=$n pids=${lp:-none} $detail"
+log_line "memwatch start free=${free}kB avail=${avail}kB cached=${cache}kB $kdetail launchers=$n pids=${lp:-none} $detail"
 last_alert=$now
 last_beat=$now
 last_reclaim=0
@@ -133,12 +142,14 @@ while true; do
         if [ $((now - last_alert)) -ge 60 ]; then
             last_alert=$now
             detail=$(rss_summary)
-            log_line "ALERT $alert free=${free}kB avail=${avail}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
+            kdetail=$(kernel_detail)
+            log_line "ALERT $alert free=${free}kB avail=${avail}kB cached=${cache}kB $kdetail launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
         fi
     elif [ $((now - last_beat)) -ge 300 ]; then
         last_beat=$now
         detail=$(rss_summary)
-        log_line "ok free=${free}kB avail=${avail}kB cached=${cache}kB launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
+        kdetail=$(kernel_detail)
+        log_line "ok free=${free}kB avail=${avail}kB cached=${cache}kB $kdetail launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
 
     # Poll quickly when memory is tight; 5s under warning, 2s under severe pressure.
