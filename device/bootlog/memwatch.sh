@@ -92,32 +92,35 @@ log_line "memwatch start free=${free}kB avail=${avail}kB cached=${cache}kB $kdet
 last_alert=$now
 last_beat=$now
 last_reclaim=0
+last_tune=0
 
 while true; do
     now=$(date +%s)
-    tune_oom
+    if [ $((now - last_tune)) -ge 15 ]; then
+        last_tune=$now
+        tune_oom
+    fi
     read_mem; free=$MEMFREE; cache=$MEMCACHED; avail=$MEMAVAIL
 
-    # Emergency reclaim: free below 1.2MB or available below 4.5MB with cache.
-    # drop_caches=3 frees pagecache + reclaimable slab to buy headroom fast.
-    if [ -n "$free" ] && [ -n "$avail" ] && [ -n "$cache" ] \
-       && { [ "$free" -lt 1200 ] || { [ "$avail" -lt 4500 ] && [ "$cache" -gt 1500 ]; }; } \
-       && [ $((now - last_reclaim)) -ge 8 ]; then
+    # 仅按 MemAvailable 判断真实内存压力：Linux 下 free 很低但缓存充足是正常状态，
+    # 不能因 free 低就反复 drop_caches，否则会显著抬高 CPU 负载并拖慢 Web 管理页。
+    if [ -n "$avail" ] && [ -n "$cache" ] \
+       && [ "$avail" -lt 4500 ] && [ "$cache" -gt 1000 ] \
+       && [ $((now - last_reclaim)) -ge 15 ]; then
         last_reclaim=$now
         echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
         read_mem; free2=$MEMFREE; avail2=$MEMAVAIL; cache2=$MEMCACHED
         log_line "EMERGENCY reclaim free_before=${free}kB free_after=${free2}kB avail_before=${avail}kB avail_after=${avail2}kB cached_before=${cache}kB cached_after=${cache2}kB"
-        if [ -n "$free2" ] && { [ "$free2" -lt 1000 ] || { [ -n "$avail2" ] && [ "$avail2" -lt 5000 ]; }; }; then
+        if [ -n "$avail2" ] && [ "$avail2" -lt 5000 ]; then
             log_line "PRESSURE still_low free=${free2}kB avail=${avail2}kB cached=${cache2}kB"
         fi
         free=$free2; avail=$avail2; cache=$cache2
     fi
 
-    # Normal reclaim: 30s cooldown (was 120s), trigger earlier to avoid dropping into OOM.
-    if [ -n "$free" ] && [ -n "$avail" ] && [ -n "$cache" ] \
-       && [ "$avail" -lt 10000 ] && [ "$cache" -gt 2500 ] \
-       && { [ "$free" -lt 2200 ] || [ "$avail" -lt 8200 ]; } \
-       && [ $((now - last_reclaim)) -ge 30 ]; then
+    # 正常回收仅在可用内存真正偏低时做，冷却 60s。
+    if [ -n "$avail" ] && [ -n "$cache" ] \
+       && [ "$avail" -lt 8000 ] && [ "$cache" -gt 2500 ] \
+       && [ $((now - last_reclaim)) -ge 60 ]; then
         last_reclaim=$now
         echo 1 > /proc/sys/vm/drop_caches 2>/dev/null
         read_mem; free2=$MEMFREE; avail2=$MEMAVAIL; cache2=$MEMCACHED
@@ -134,8 +137,7 @@ while true; do
         alert="NO_LAUNCHER"
     elif [ -z "$wx" ]; then
         alert="NO_WXBRIDGE"
-    elif [ -n "$free" ] && [ -n "$avail" ] \
-         && { [ "$free" -lt 3200 ] || [ "$avail" -lt 8000 ]; }; then
+    elif [ -n "$avail" ] && [ "$avail" -lt 6000 ]; then
         alert="LOW_MEM"
     fi
     if [ -n "$alert" ]; then
@@ -152,10 +154,10 @@ while true; do
         log_line "ok free=${free}kB avail=${avail}kB cached=${cache}kB $kdetail launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
 
-    # Poll quickly when memory is tight; 5s under warning, 2s under severe pressure.
-    if [ -n "$free" ] && { [ "$free" -lt 1200 ] || { [ -n "$avail" ] && [ "$avail" -lt 4500 ]; }; }; then
+    # Poll quickly only when available memory is truly tight.
+    if [ -n "$avail" ] && [ "$avail" -lt 4500 ]; then
         sleep 2
-    elif [ -n "$free" ] && { [ "$free" -lt 3200 ] || { [ -n "$avail" ] && [ "$avail" -lt 8000 ]; }; }; then
+    elif [ -n "$avail" ] && [ "$avail" -lt 8000 ]; then
         sleep 5
     else
         sleep 10

@@ -3001,6 +3001,140 @@ static void draw_custom_bg(void)
     }
 }
 
+static void custom_fill_bg_region(int x0, int y0, int x1, int y1, uint16_t top, uint16_t bot)
+{
+    for (int y = y0; y < y1; y++) {
+        uint16_t rowc = rgb_mix565(top, bot, y * 255 / (LS_H - 1));
+        for (int x = x0; x < x1; x++) put_ls_px(x, y, rowc);
+    }
+}
+
+static void custom_stars_region(uint32_t seed, int count, uint16_t col, int x0, int y0, int x1, int y1)
+{
+    for (int i = 0; i < count; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        int x = (int)((seed >> 16) % LS_W);
+        seed = seed * 1664525u + 1013904223u;
+        int y = (int)((seed >> 16) % (LS_H - 40));
+        int b = 70 + (int)((seed >> 8) % 170);
+        if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
+        blend_ls_px(x, y, col, b);
+        if (b > 205) {
+            if (x + 1 < x1) blend_ls_px(x + 1, y, col, b / 3);
+            if (x - 1 >= x0) blend_ls_px(x - 1, y, col, b / 3);
+            if (y + 1 < y1) blend_ls_px(x, y + 1, col, b / 3);
+            if (y - 1 >= y0) blend_ls_px(x, y - 1, col, b / 3);
+        }
+    }
+}
+
+static void draw_custom_bg_region(int x0, int y0, int x1, int y1)
+{
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > LS_W) x1 = LS_W;
+    if (y1 > LS_H) y1 = LS_H;
+    if (x0 >= x1 || y0 >= y1) return;
+    switch (g_cfg.custom_bg) {
+    case 1: {
+        custom_fill_bg_region(x0, y0, x1, y1, RGB565(2, 6, 20), RGB565(3, 24, 28));
+        custom_stars_region(0x0a0b0c0du, 120, RGB565(200, 230, 255), x0, y0, x1, y1);
+        struct { int baseY, amp, cycles, phase0, thick; uint16_t col; int maxA, amp2, cycles2; } rb[3] = {
+            { 138, 48, 1, 0, 96, RGB565(40, 230, 150), 98, 18, 2 },
+            { 178, 38, 1, 22, 82, RGB565(40, 190, 255), 72, 14, 2 },
+            { 112, 28, 1, 45, 70, RGB565(145, 90, 255), 56, 12, 3 },
+        };
+        for (int k = 0; k < 3; k++) {
+            for (int x = x0; x < x1; x++) {
+                int p1 = rb[k].phase0 + (x * rb[k].cycles * 64) / LS_W;
+                int p2 = rb[k].phase0 * 2 + (x * rb[k].cycles2 * 64) / LS_W + 17;
+                int yc = rb[k].baseY + (isin_turn(p1) * rb[k].amp + isin_turn(p2) * rb[k].amp2) / 1000;
+                int fade = 255;
+                if (x < 90) fade = x * 255 / 90;
+                else if (x > LS_W - 90) fade = (LS_W - x) * 255 / 90;
+                if (fade < 0) fade = 0;
+                for (int dy = -rb[k].thick; dy <= rb[k].thick; dy++) {
+                    int y = yc + dy;
+                    if (y < y0 || y >= y1) continue;
+                    int d = dy < 0 ? -dy : dy;
+                    int tt = rb[k].thick - d;
+                    int inten = tt * tt * rb[k].maxA / (rb[k].thick * rb[k].thick);
+                    blend_ls_px(x, y, rb[k].col, inten * fade / 255);
+                }
+            }
+        }
+        for (int x = x0; x < x1; x++) {
+            int hy = 440 + (isin_turn((x * 48) / LS_W) * 16 + isin_turn((x * 104) / LS_W + 13) * 8) / 1000;
+            int sy = hy < y0 ? y0 : hy;
+            for (int y = sy; y < y1; y++) put_ls_px(x, y, RGB565(2, 14, 14));
+        }
+        break;
+    }
+    case 2:
+        custom_fill_bg_region(x0, y0, x1, y1, RGB565(20, 8, 46), RGB565(6, 4, 16));
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
+                int dx = (x - 360) * 2, dy = (y - 230) * 3;
+                int d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+                if (d < 560) blend_ls_px(x, y, RGB565(168, 30, 196), (560 - d) * 155 / 560);
+                int dx2 = (x - 660) * 2, dy2 = (y - 120) * 2;
+                int d2 = (dx2 < 0 ? -dx2 : dx2) + (dy2 < 0 ? -dy2 : dy2);
+                if (d2 < 420) blend_ls_px(x, y, RGB565(20, 150, 220), (420 - d2) * 110 / 420);
+                int dx3 = (x - 120) * 2, dy3 = (y - 360) * 2;
+                int d3 = (dx3 < 0 ? -dx3 : dx3) + (dy3 < 0 ? -dy3 : dy3);
+                if (d3 < 380) blend_ls_px(x, y, RGB565(230, 60, 140), (380 - d3) * 80 / 380);
+            }
+        }
+        break;
+    case 3:
+        custom_fill_bg_region(x0, y0, x1, y1, RGB565(36, 20, 72), RGB565(92, 34, 46));
+        for (int y = y0; y < y1; y++) {
+            for (int x = x0; x < x1; x++) {
+                int dx = (x - 400) * 2, dy = (y - 320) * 2;
+                int d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+                if (d < 520) blend_ls_px(x, y, RGB565(255, 138, 82), (520 - d) * 170 / 520);
+                int dx2 = (x - 580) * 2, dy2 = (y - 110) * 2;
+                int d2 = (dx2 < 0 ? -dx2 : dx2) + (dy2 < 0 ? -dy2 : dy2);
+                if (d2 < 460) blend_ls_px(x, y, RGB565(206, 72, 150), (460 - d2) * 120 / 460);
+                int dx3 = (x - 140) * 2, dy3 = (y - 80) * 2;
+                int d3 = (dx3 < 0 ? -dx3 : dx3) + (dy3 < 0 ? -dy3 : dy3);
+                if (d3 < 400) blend_ls_px(x, y, RGB565(96, 66, 190), (400 - d3) * 90 / 400);
+            }
+        }
+        break;
+    case 4:
+        custom_fill_bg_region(x0, y0, x1, y1, RGB565(4, 34, 28), RGB565(2, 16, 12));
+        for (int y = y0; y < y1; y++) {
+            int dy = (y - 250) * 3;
+            int ady = dy < 0 ? -dy : dy;
+            for (int x = x0; x < x1; x++) {
+                int dx = (x - 300) * 2;
+                int adx = dx < 0 ? -dx : dx;
+                int d = adx + ady;
+                if (d < 520) blend_ls_px(x, y, RGB565(24, 168, 104), (520 - d) * 145 / 520);
+                int dx2 = (x - 620) * 2, dy2 = (y - 120) * 2;
+                int d2 = (dx2 < 0 ? -dx2 : dx2) + (dy2 < 0 ? -dy2 : dy2);
+                if (d2 < 400) blend_ls_px(x, y, RGB565(92, 196, 150), (400 - d2) * 85 / 400);
+            }
+        }
+        break;
+    default:
+        custom_fill_bg_region(x0, y0, x1, y1, RGB565(12, 22, 66), RGB565(4, 8, 24));
+        for (int y = y0; y < y1; y++) {
+            int dy = (y - 230) * 3;
+            int ady = dy < 0 ? -dy : dy;
+            for (int x = x0; x < x1; x++) {
+                int dx = (x - 400) * 2;
+                int adx = dx < 0 ? -dx : dx;
+                int d = adx + ady;
+                if (d < 560) blend_ls_px(x, y, RGB565(38, 92, 214), (560 - d) * 150 / 560);
+            }
+        }
+        custom_stars_region(0x13579bdfu, 90, RGB565(200, 225, 255), x0, y0, x1, y1);
+        break;
+    }
+}
+
 static void draw_style_background(int style)
 {
     switch (style) {
@@ -4588,6 +4722,7 @@ static void ui_draw_text(int x, int top_y, const char *s, int size, uint16_t col
 static void ui_draw_text_clip_rect(int x, int top_y, const char *s, int size, uint16_t color, int clip_x0, int clip_x1);
 static void ui_draw_text_weight(int x, int top_y, const char *s, int size, uint16_t color, int weight);
 static int ui_glyph_vcenter_delta(int ref_cp, int cp, int size);
+static void ui_glyph_vbounds(int cp, int size, int top_y, int *y0, int *y1);
 static int ui_glyph_hcenter_delta(int cp, int size);
 
 static void custom_ui_text_left(const char *s, int left_x, int center_y, int size, uint16_t col)
@@ -4862,6 +4997,16 @@ static int custom_time_scale_pm(void)
     }
 }
 
+static int g_custom_time_ready = 0;
+static int g_custom_time_fsize = 0;
+static int g_custom_time_top = 0;
+static int g_custom_time_weight = 0;
+static int g_custom_sec_x = 0;
+static int g_custom_sec_w = 0;
+static int g_custom_clear_y0 = 0;
+static int g_custom_clear_y1 = 0;
+static uint16_t g_custom_digit_col = 0;
+
 static void home_weather_start(void);
 
 static void render_custom_clock(void)
@@ -4913,6 +5058,14 @@ static void render_custom_clock(void)
     /* 冒号视觉中心对齐数字，并水平居中于其间隔 */
     int colon_dy = ui_glyph_vcenter_delta('0', ':', fsize);
     int colon_dx = ui_glyph_hcenter_delta(':', fsize);
+    int dmax = 0;
+    for (int c = '0'; c <= '9'; c++) {
+        char one[2] = { (char)c, 0 };
+        int dw = ui_text_width_nocache(one, fsize);
+        if (dw > dmax) dmax = dw;
+    }
+    int group_idx = 0;
+    int sec_x = 0;
     int penX = 400 - totalW / 2;
     const char *pp = hms;
     while (*pp) {
@@ -4925,9 +5078,26 @@ static void render_custom_clock(void)
             int si = 0;
             while (*pp && *pp != ':' && si < 3) seg[si++] = *pp++;
             seg[si] = '\0';
+            if (g_cfg.show_seconds && group_idx == 2) sec_x = penX;
             ui_draw_text_weight(penX, top_y, seg, fsize, col_digit, weight);
             penX += ui_text_width_nocache(seg, fsize);
+            group_idx++;
         }
+    }
+    {
+        int vy0 = top_y, vy1 = top_y + fsize;
+        ui_glyph_vbounds('0', fsize, top_y, &vy0, &vy1);
+        g_custom_time_top = top_y;
+        g_custom_time_fsize = fsize;
+        g_custom_time_weight = weight;
+        g_custom_digit_col = col_digit;
+        g_custom_sec_x = sec_x;
+        g_custom_sec_w = dmax * 2;
+        g_custom_clear_y0 = vy0 - 6;
+        if (g_custom_clear_y0 < 0) g_custom_clear_y0 = 0;
+        g_custom_clear_y1 = vy1 + 8;
+        if (g_custom_clear_y1 > LS_H) g_custom_clear_y1 = LS_H;
+        g_custom_time_ready = g_cfg.show_seconds ? 1 : 0;
     }
 
     if (g_cfg.top_bar)
@@ -4942,6 +5112,26 @@ static void render_custom_clock(void)
     g_render_wifi = wifi;
     g_render_charging = charging;
     g_render_style = g_cfg.style;
+}
+
+static int custom_update_seconds(int second)
+{
+    if (!g_page || !g_custom_time_ready || !g_cfg.show_seconds || g_clock_front < 0) return 0;
+    int x0 = g_custom_sec_x - 2;
+    int x1 = g_custom_sec_x + g_custom_sec_w + 10;
+    int y0 = g_custom_clear_y0;
+    int y1 = g_custom_clear_y1;
+    if (x0 < 0) x0 = 0;
+    if (x1 > LS_W) x1 = LS_W;
+    if (y0 < 0) y0 = 0;
+    if (y1 > LS_H) y1 = LS_H;
+    if (x0 >= x1 || y0 >= y1) return 0;
+    draw_custom_bg_region(x0, y0, x1, y1);
+    char ss[4];
+    snprintf(ss, sizeof(ss), "%02d", second);
+    ui_draw_text_weight(g_custom_sec_x, g_custom_time_top, ss, g_custom_time_fsize, g_custom_digit_col, g_custom_time_weight);
+    g_render_second = second;
+    return 1;
 }
 
 static void render_clock_page(void)
@@ -6629,6 +6819,23 @@ static stbtt_fontinfo g_ui_font;
 static ui_glyph_t g_ui_glyphs[2048];
 static int g_ui_glyph_count = 0;
 
+static void ui_font_release(void)
+{
+    if (g_ui_font_state <= 0 && !g_ui_font_data && g_ui_glyph_count == 0) return;
+    for (int i = 0; i < g_ui_glyph_count; i++) {
+        if (g_ui_glyphs[i].bmp) {
+            free(g_ui_glyphs[i].bmp);
+            g_ui_glyphs[i].bmp = NULL;
+        }
+    }
+    g_ui_glyph_count = 0;
+    if (g_ui_font_data) {
+        free(g_ui_font_data);
+        g_ui_font_data = NULL;
+    }
+    g_ui_font_state = 0;
+}
+
 static int ui_font_load(void)
 {
     if (g_ui_font_state > 0) return 1;
@@ -6886,6 +7093,19 @@ static int ui_glyph_hcenter_delta(int cp, int size)
     int adv = (int)(g->adv * scale + 0.5f);
     int vis_c = g->xoff + g->w / 2;
     return adv / 2 - vis_c;
+}
+
+static void ui_glyph_vbounds(int cp, int size, int top_y, int *y0, int *y1)
+{
+    if (!ui_font_load()) { *y0 = top_y; *y1 = top_y + size; return; }
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    int asc = 0, desc = 0, lg = 0;
+    stbtt_GetFontVMetrics(&g_ui_font, &asc, &desc, &lg);
+    int baseline = top_y + (int)(asc * scale + 0.5f);
+    ui_glyph_t *g = ui_get_glyph(cp, size);
+    if (!g) { *y0 = baseline - size; *y1 = baseline; return; }
+    *y0 = baseline + g->yoff;
+    *y1 = baseline + g->yoff + g->h;
 }
 
 static void ui_fill_rect(int x, int y, int w, int h, uint16_t c)
@@ -10476,6 +10696,7 @@ int main(int argc, char **argv)
     unlink("/tmp/sair_manual_exit");
 
     /* 若启动时已有旧锁存(不应该), 做一次清理提示 */
+    uint64_t ui_font_idle_since = 0;
     while (!g_stop) {
         uint64_t now = mono_ms();
         int input_event = 0;
@@ -10491,6 +10712,21 @@ int main(int argc, char **argv)
                 g_in_last_logged = g_in_count;
                 log_msg("input devices ready: count=%d", g_in_count);
             }
+        }
+        if (g_ui_font_state > 0) {
+            int idle_ok = (g_state == ST_SCREEN_OFF || g_state == ST_NORMAL ||
+                           (g_state == ST_CLOCK && g_cfg.style != STYLE_CUSTOM));
+            if (idle_ok) {
+                if (ui_font_idle_since == 0) ui_font_idle_since = now;
+                else if (now - ui_font_idle_since >= 5000) {
+                    ui_font_release();
+                    ui_font_idle_since = 0;
+                }
+            } else {
+                ui_font_idle_since = 0;
+            }
+        } else {
+            ui_font_idle_since = 0;
         }
         config_watch_tick(now);
         if (g_state == ST_SCREEN_OFF) {
@@ -11067,11 +11303,18 @@ int main(int argc, char **argv)
                 }
                 int secChanged = !low_power_now && style_shows_seconds((int)g_cfg.style) &&
                                  tmv.tm_sec != g_render_second;
-                if (minute != g_render_minute || secChanged || dateKey != g_render_date ||
-                    pct != g_render_pct || wifi != g_render_wifi || charging != g_render_charging ||
-                    (int)g_cfg.style != g_render_style) {
+                int full_need = (minute != g_render_minute || dateKey != g_render_date ||
+                                 pct != g_render_pct || wifi != g_render_wifi || charging != g_render_charging ||
+                                 (int)g_cfg.style != g_render_style);
+                if (g_weather_update_pending) { g_weather_update_pending = 0; full_need = 1; }
+                if (full_need) {
                     g_cat_phase_ms = (now >= g_clock_start_ms) ? ((now - g_clock_start_ms) % 10000ull) : 0;
                     render_clock_into_fb();
+                } else if (secChanged) {
+                    if (!((int)g_cfg.style == STYLE_CUSTOM && g_cfg.show_seconds && custom_update_seconds(tmv.tm_sec))) {
+                        g_cat_phase_ms = (now >= g_clock_start_ms) ? ((now - g_clock_start_ms) % 10000ull) : 0;
+                        render_clock_into_fb();
+                    }
                 }
                 int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
                 if (wd >= 0 && wd < WD_EXIT_MS) {
