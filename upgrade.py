@@ -421,6 +421,8 @@ def main():
             (ROOT / "device" / "bootlog" / "prebuilt" / "eventlogd", UPGRADE + "/eventlogd", 755),
             (ROOT / "device" / "bootlog" / "eventlogd_init.sh", UPGRADE + "/eventlogd_init.sh", 755),
             (ROOT / "device" / "bootlog" / "memwatch.sh", UPGRADE + "/memwatch.sh", 755),
+            (ROOT / "device" / "bootlog" / "boot_diag.sh", UPGRADE + "/boot_diag.sh", 755),
+            (ROOT / "device" / "bootlog" / "power_evt.sh", UPGRADE + "/power_evt.sh", 755),
             (ROOT / "device" / "assistant" / "say_hi_mute.sh", UPGRADE + "/say_hi_mute.sh", 755),
             (ROOT / "device" / "assistant" / "resources" / "silent_hi.wav", UPGRADE + "/silent_hi.wav", 644),
             (ROOT / "device" / "xclock" / "xclock_supervisor.sh", UPGRADE + "/clock/xclock_supervisor.sh", 755),

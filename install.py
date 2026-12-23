@@ -180,7 +180,7 @@ _KNOWN_TESTSH_TOKENS = (
     "telnetd -p 23", "usb.sh ADD_FUNCTIONS", "saveprofile.txt /tmp/saveprofile.txt",
     "/var/upgrade/xwebd", "/var/upgrade/boot_watchdog.sh", "/var/upgrade/eventlogd_init.sh",
     "/var/upgrade/clock/xclock", "/var/upgrade/menu_plugin_apply.sh",
-    "/var/upgrade/memwatch.sh", "/var/upgrade/say_hi_mute.sh",
+    "/var/upgrade/memwatch.sh", "/var/upgrade/boot_diag.sh", "/var/upgrade/power_evt.sh", "/var/upgrade/say_hi_mute.sh",
 )
 
 
@@ -527,7 +527,7 @@ done
 
 # 2) 停止旧版扩展辅助进程（保留 xwebd/telnetd 以便继续上传；不杀 manager 监管的 sair/launcher 等）
 touch /var/upgrade/clock/.xclock_stop 2>/dev/null || true
-for p in $(ps w 2>/dev/null | grep -E 'xclock_supervisor|boot_watchdog|memwatch\.sh|eventlogd' | grep -v grep | awk '{print $1}'); do
+for p in $(ps w 2>/dev/null | grep -E 'xclock_supervisor|boot_watchdog|memwatch\.sh|boot_diag\.sh|power_evt\.sh|eventlogd' | grep -v grep | awk '{print $1}'); do
   kill "$p" 2>/dev/null
 done
 sleep 1
@@ -592,7 +592,7 @@ fi
 # 保留一份修改前备份（含旧插件/旧启动项），便于回查
 cp -f "$TSH" /var/upgrade/test.sh.before_install.bak 2>/dev/null || true
 # 去掉本工具管理的旧启动行，避免重装/旧改造设备出现重复启动项；其它非本工具行保留
-grep -v -E '小智·智伴 标准启动项|# Telnet 服务|# 保持 USB ADB|# DUI 授权 profile 复制|# Web 控制台|# 启动看门狗 / 日志采集|# 待机时钟（supervisor 守护）|# 菜单入口插件|# 内存/launcher 监控|# 静音原厂 say_hi|telnetd -p 23|usb\.sh ADD_FUNCTIONS|saveprofile\.txt /tmp/saveprofile\.txt|/var/upgrade/xwebd|/var/upgrade/boot_watchdog\.sh|/var/upgrade/eventlogd_init\.sh|/var/upgrade/clock/xclock|/var/upgrade/menu_plugin_apply\.sh|/var/upgrade/memwatch\.sh|/var/upgrade/say_hi_mute\.sh' "$TSH" > "$TSH.tmp" 2>/dev/null || true
+grep -v -E '小智·智伴 标准启动项|# Telnet 服务|# 保持 USB ADB|# DUI 授权 profile 复制|# Web 控制台|# 启动看门狗 / 日志采集|# 待机时钟（supervisor 守护）|# 菜单入口插件|# 内存/launcher 监控|# 静音原厂 say_hi|telnetd -p 23|usb\.sh ADD_FUNCTIONS|saveprofile\.txt /tmp/saveprofile\.txt|/var/upgrade/xwebd|/var/upgrade/boot_watchdog\.sh|/var/upgrade/eventlogd_init\.sh|/var/upgrade/clock/xclock|/var/upgrade/menu_plugin_apply\.sh|/var/upgrade/memwatch\.sh|/var/upgrade/boot_diag\.sh|/var/upgrade/power_evt\.sh|# boot completeness diagnostics|启动完整性诊断|# power source plug|/var/upgrade/say_hi_mute\.sh' "$TSH" > "$TSH.tmp" 2>/dev/null || true
 if ! head -n 1 "$TSH.tmp" 2>/dev/null | grep -q '^#!'; then
   printf '#!/bin/sh\n' > "$TSH.new"
   cat "$TSH.tmp" >> "$TSH.new" 2>/dev/null || true
@@ -621,6 +621,10 @@ if [ -x /var/upgrade/clock/xclock_supervisor.sh ]; then (cd /var/upgrade/clock &
 if [ -x /var/upgrade/menu_plugin_apply.sh ]; then /var/upgrade/menu_plugin_apply.sh; fi
 # 内存/launcher 监控
 if [ -x /var/upgrade/memwatch.sh ]; then /var/upgrade/memwatch.sh </dev/null >/dev/null 2>&1 & fi
+# 启动完整性诊断与半启动自愈
+if [ -x /var/upgrade/boot_diag.sh ]; then ( /var/upgrade/boot_diag.sh </dev/null >/dev/null 2>&1 & ); fi
+# 电源插拔事件记录
+if [ -x /var/upgrade/power_evt.sh ]; then ( /var/upgrade/power_evt.sh </dev/null >/dev/null 2>&1 & ); fi
 # 静音原厂 say_hi，唤醒回复由小智云端生成
 if [ -x /var/upgrade/say_hi_mute.sh ]; then /var/upgrade/say_hi_mute.sh; fi
 XZ_MANAGED_EOF
@@ -642,7 +646,7 @@ fi
 if [ -x /var/upgrade/wakecfg ]; then
   /var/upgrade/wakecfg show 2>/dev/null | grep -qF 'MAIN_WAKE_WORD = []' && /var/upgrade/wakecfg set 'zhi ban zhi ban' '0.28' >/dev/null 2>&1 || true
 fi
-for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
+for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/boot_diag.sh /var/upgrade/power_evt.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
 mkdir -p /var/upgrade/music /var/upgrade/music_cache 2>/dev/null || true
@@ -983,6 +987,10 @@ def main():
                 UPGRADE + "/eventlogd_init.sh", 755, args.dry_run)
     upload_file(transport, ROOT / "device" / "bootlog" / "memwatch.sh",
                 UPGRADE + "/memwatch.sh", 755, args.dry_run)
+    upload_file(transport, ROOT / "device" / "bootlog" / "boot_diag.sh",
+                UPGRADE + "/boot_diag.sh", 755, args.dry_run)
+    upload_file(transport, ROOT / "device" / "bootlog" / "power_evt.sh",
+                UPGRADE + "/power_evt.sh", 755, args.dry_run)
     # 1c. built-in xwebd plugins + wakecfg plugin (fresh install must include them)
     builtin_dir = ROOT / "plugins" / "builtin"
     if builtin_dir.is_dir():
