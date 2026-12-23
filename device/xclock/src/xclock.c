@@ -138,6 +138,7 @@ typedef enum {
     STYLE_SMART,
     STYLE_LED,
     STYLE_AQUARIUM,
+    STYLE_CUSTOM,
     STYLE_COUNT
 } style_id_t;
 
@@ -231,6 +232,14 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         RGB565(150, 250, 220), RGB565(4, 16, 24),
         0, 0, 0, 0, 0, 0
     },
+    [STYLE_CUSTOM] = {
+        "custom", "自定义时钟", "独立自定义：拟物状态栏 · 天气居中 · 农历与闹钟两行底部栏 · 时间字体颜色大小",
+        0, 1, 2,
+        RGB565(245, 251, 255), RGB565(120, 225, 255), RGB565(218, 238, 255),
+        RGB565(235, 248, 255), RGB565(235, 245, 255), RGB565(170, 245, 220),
+        RGB565(160, 255, 220), RGB565(6, 20, 22),
+        0, 0, 0, 0, 0, 0
+    },
 };
 
 typedef struct {
@@ -259,6 +268,28 @@ typedef struct {
     int power_save_clock_sec;
     int low_power_sec;
     int sleep_mode;
+    /* 以下显示增强配置仅 STYLE_CUSTOM（自定义时钟）使用，不影响其它风格 */
+    int top_bar;
+    int show_weather;
+    int show_city;
+    int show_date;
+    int show_weekday;
+    int show_battery;
+    int show_wifi;
+    int bottom_bar;
+    int show_lunar;
+    int show_solar_term;
+    int show_festival;
+    int show_festival_countdown;
+    int show_next_alarm;
+    int time_font;
+    int time_color;
+    int time_size;
+    int show_seconds;
+    int bottom_font_size;
+    int custom_bg;
+    int box_color;
+    int box_alpha;
     char chat_url[192];          /* 小智控制台地址，如 http://192.168.1.10:8095 */
 } clock_cfg_t;
 
@@ -359,6 +390,7 @@ static pthread_mutex_t g_weather_mutex = PTHREAD_MUTEX_INITIALIZER;
 static char g_weather_city[48] = "";
 static char g_weather_cond[32] = "";
 static char g_weather_temp[24] = "";
+static char g_weather_temp_range[24] = "";
 static char g_weather_hum[16] = "";
 static int g_weather_code = -1;
 static int g_weather_valid = 0;
@@ -600,6 +632,27 @@ static void load_config(void)
     g_cfg.power_save_clock_sec = 10;
     g_cfg.low_power_sec = 60;
     g_cfg.sleep_mode = 1;
+    g_cfg.top_bar = 1;
+    g_cfg.show_weather = 1;
+    g_cfg.show_city = 1;
+    g_cfg.show_date = 1;
+    g_cfg.show_weekday = 1;
+    g_cfg.show_battery = 1;
+    g_cfg.show_wifi = 1;
+    g_cfg.bottom_bar = 1;
+    g_cfg.show_lunar = 1;
+    g_cfg.show_solar_term = 1;
+    g_cfg.show_festival = 1;
+    g_cfg.show_festival_countdown = 1;
+    g_cfg.show_next_alarm = 1;
+    g_cfg.time_font = 0;
+    g_cfg.time_color = 0;
+    g_cfg.time_size = 0;
+    g_cfg.show_seconds = 0;
+    g_cfg.bottom_font_size = 0;
+    g_cfg.custom_bg = 0;
+    g_cfg.box_color = RGB565(15, 27, 58);
+    g_cfg.box_alpha = 60;
     g_cfg.chat_url[0] = '\0';
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {
@@ -631,6 +684,27 @@ static void load_config(void)
         else if (!strcasecmp(k, "POWER_SAVE_CLOCK_SEC")) g_cfg.power_save_clock_sec = atoi(p);
         else if (!strcasecmp(k, "LOW_POWER_SEC")) g_cfg.low_power_sec = atoi(p);
         else if (!strcasecmp(k, "SLEEP_MODE")) g_cfg.sleep_mode = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "TOP_BAR")) g_cfg.top_bar = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_WEATHER")) g_cfg.show_weather = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_CITY")) g_cfg.show_city = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_DATE")) g_cfg.show_date = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_WEEKDAY")) g_cfg.show_weekday = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_BATTERY")) g_cfg.show_battery = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_WIFI")) g_cfg.show_wifi = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "BOTTOM_BAR")) g_cfg.bottom_bar = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_LUNAR")) g_cfg.show_lunar = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_SOLAR_TERM")) g_cfg.show_solar_term = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_FESTIVAL")) g_cfg.show_festival = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_FESTIVAL_COUNTDOWN")) g_cfg.show_festival_countdown = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SHOW_NEXT_ALARM")) g_cfg.show_next_alarm = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "TIME_FONT")) g_cfg.time_font = atoi(p);
+        else if (!strcasecmp(k, "TIME_COLOR")) g_cfg.time_color = atoi(p);
+        else if (!strcasecmp(k, "TIME_SIZE")) g_cfg.time_size = atoi(p);
+        else if (!strcasecmp(k, "SHOW_SECONDS")) g_cfg.show_seconds = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "BOTTOM_FONT_SIZE")) g_cfg.bottom_font_size = atoi(p);
+        else if (!strcasecmp(k, "CUSTOM_BG")) g_cfg.custom_bg = atoi(p);
+        else if (!strcasecmp(k, "BOX_COLOR")) g_cfg.box_color = atoi(p);
+        else if (!strcasecmp(k, "BOX_ALPHA")) g_cfg.box_alpha = atoi(p);
         else if (!strcasecmp(k, "CHAT_URL")) normalize_chat_url(p, g_cfg.chat_url, sizeof(g_cfg.chat_url));
     }
     fclose(fp);
@@ -650,6 +724,13 @@ static void load_config(void)
     if (g_cfg.power_save_clock_sec > CLOCK_SEC_MAX) g_cfg.power_save_clock_sec = CLOCK_SEC_MAX;
     if (g_cfg.low_power_sec > 0 && g_cfg.low_power_sec < 5) g_cfg.low_power_sec = 5;
     if (g_cfg.low_power_sec > 3600) g_cfg.low_power_sec = 3600;
+    if (g_cfg.time_font < 0 || g_cfg.time_font > 2) g_cfg.time_font = 0;
+    if (g_cfg.time_color < 0 || g_cfg.time_color > 65535) g_cfg.time_color = 0;
+    if (g_cfg.time_size < 0 || g_cfg.time_size > 4) g_cfg.time_size = 0;
+    if (g_cfg.bottom_font_size < 0 || g_cfg.bottom_font_size > 4) g_cfg.bottom_font_size = 0;
+    if (g_cfg.custom_bg < 0 || g_cfg.custom_bg > 4) g_cfg.custom_bg = 0;
+    if (g_cfg.box_color < 0 || g_cfg.box_color > 65535) g_cfg.box_color = RGB565(15, 27, 58);
+    if (g_cfg.box_alpha < 0 || g_cfg.box_alpha > 100) g_cfg.box_alpha = 60;
     struct stat st;
     if (stat(g_cfg_path, &st) == 0) {
         g_cfg_mtime = st.st_mtime;
@@ -2804,6 +2885,122 @@ static void draw_bg_aquarium(void)
     aq_present();
 }
 
+/* ---------------- 自定义时钟内置背景 ---------------- */
+static void draw_bg_custom_blue(void)
+{
+    fill_vertical(RGB565(12, 22, 66), RGB565(4, 8, 24));
+    for (int y = 0; y < LS_H; y++) {
+        int dy = (y - 230) * 3;
+        int ady = dy < 0 ? -dy : dy;
+        for (int x = 0; x < LS_W; x++) {
+            int dx = (x - 400) * 2;
+            int adx = dx < 0 ? -dx : dx;
+            int d = adx + ady;
+            if (d < 560) {
+                int a = (560 - d) * 150 / 560;
+                blend_ls_px(x, y, RGB565(38, 92, 214), a);
+            }
+        }
+    }
+    draw_stars(0x13579bdfu, 90, RGB565(200, 225, 255));
+}
+
+static void draw_bg_custom_neon(void)
+{
+    fill_vertical(RGB565(20, 8, 46), RGB565(6, 4, 16));
+    for (int y = 0; y < LS_H; y++) {
+        for (int x = 0; x < LS_W; x++) {
+            int dx = (x - 360) * 2;
+            int dy = (y - 230) * 3;
+            int d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            if (d < 560) {
+                int a = (560 - d) * 155 / 560;
+                blend_ls_px(x, y, RGB565(168, 30, 196), a);
+            }
+            int dx2 = (x - 660) * 2;
+            int dy2 = (y - 120) * 2;
+            int d2 = (dx2 < 0 ? -dx2 : dx2) + (dy2 < 0 ? -dy2 : dy2);
+            if (d2 < 420) {
+                int a = (420 - d2) * 110 / 420;
+                blend_ls_px(x, y, RGB565(20, 150, 220), a);
+            }
+            int dx3 = (x - 120) * 2;
+            int dy3 = (y - 360) * 2;
+            int d3 = (dx3 < 0 ? -dx3 : dx3) + (dy3 < 0 ? -dy3 : dy3);
+            if (d3 < 380) {
+                int a = (380 - d3) * 80 / 380;
+                blend_ls_px(x, y, RGB565(230, 60, 140), a);
+            }
+        }
+    }
+}
+
+static void draw_bg_sunset(void)
+{
+    fill_vertical(RGB565(36, 20, 72), RGB565(92, 34, 46));
+    for (int y = 0; y < LS_H; y++) {
+        for (int x = 0; x < LS_W; x++) {
+            int dx = (x - 400) * 2;
+            int dy = (y - 320) * 2;
+            int d = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+            if (d < 520) {
+                int a = (520 - d) * 170 / 520;
+                blend_ls_px(x, y, RGB565(255, 138, 82), a);
+            }
+            int dx2 = (x - 580) * 2;
+            int dy2 = (y - 110) * 2;
+            int d2 = (dx2 < 0 ? -dx2 : dx2) + (dy2 < 0 ? -dy2 : dy2);
+            if (d2 < 460) {
+                int a = (460 - d2) * 120 / 460;
+                blend_ls_px(x, y, RGB565(206, 72, 150), a);
+            }
+            int dx3 = (x - 140) * 2;
+            int dy3 = (y - 80) * 2;
+            int d3 = (dx3 < 0 ? -dx3 : dx3) + (dy3 < 0 ? -dy3 : dy3);
+            if (d3 < 400) {
+                int a = (400 - d3) * 90 / 400;
+                blend_ls_px(x, y, RGB565(96, 66, 190), a);
+            }
+        }
+    }
+}
+
+static void draw_bg_custom_green(void)
+{
+    fill_vertical(RGB565(4, 34, 28), RGB565(2, 16, 12));
+    for (int y = 0; y < LS_H; y++) {
+        int dy = (y - 250) * 3;
+        int ady = dy < 0 ? -dy : dy;
+        for (int x = 0; x < LS_W; x++) {
+            int dx = (x - 300) * 2;
+            int adx = dx < 0 ? -dx : dx;
+            int d = adx + ady;
+            if (d < 520) {
+                int a = (520 - d) * 145 / 520;
+                blend_ls_px(x, y, RGB565(24, 168, 104), a);
+            }
+            int dx2 = (x - 620) * 2;
+            int dy2 = (y - 120) * 2;
+            int d2 = (dx2 < 0 ? -dx2 : dx2) + (dy2 < 0 ? -dy2 : dy2);
+            if (d2 < 400) {
+                int a = (400 - d2) * 85 / 400;
+                blend_ls_px(x, y, RGB565(92, 196, 150), a);
+            }
+        }
+    }
+}
+
+static void draw_custom_bg(void)
+{
+    switch (g_cfg.custom_bg) {
+    case 1: draw_bg_aurora(); break;
+    case 2: draw_bg_custom_neon(); break;
+    case 3: draw_bg_sunset(); break;
+    case 4: draw_bg_custom_green(); break;
+    default: draw_bg_custom_blue(); break;
+    }
+}
+
 static void draw_style_background(int style)
 {
     switch (style) {
@@ -2816,6 +3013,7 @@ static void draw_style_background(int style)
     case STYLE_SMART:    draw_bg_smart(); break;
     case STYLE_LED:      draw_bg_pixel(); break;
     case STYLE_AQUARIUM: draw_bg_aquarium(); break;
+    case STYLE_CUSTOM:   draw_custom_bg(); break;
     case STYLE_FOREST:
     default:             draw_bg_forest(); break;
     }
@@ -3804,7 +4002,946 @@ static void draw_dash_cards(const clock_theme_t *th)
 
 static int style_shows_seconds(int style)
 {
+    if (style == STYLE_CUSTOM) return g_cfg.show_seconds ? 1 : 0;
     return style == STYLE_NEON || style == STYLE_FLIP || style == STYLE_PIXEL;
+}
+
+/* ---------------- 显示增强：农历/节气/节日/闹钟/状态栏 ---------------- */
+static const unsigned int s_lunar_info[200] = {
+    0x04bd8, 0x04ae0, 0x0a570, 0x054d5, 0x0d260, 0x0d950, 0x16554, 0x056a0, 0x09ad0, 0x055d2,
+    0x04ae0, 0x0a5b6, 0x0a4d0, 0x0d250, 0x1d255, 0x0b540, 0x0d6a0, 0x0ada2, 0x095b0, 0x14977,
+    0x04970, 0x0a4b0, 0x0b4b5, 0x06a50, 0x06d40, 0x1ab54, 0x02b60, 0x09570, 0x052f2, 0x04970,
+    0x06566, 0x0d4a0, 0x0ea50, 0x16a95, 0x05ad0, 0x02b60, 0x186e3, 0x092e0, 0x1c8d7, 0x0c950,
+    0x0d4a0, 0x1d8a6, 0x0b550, 0x056a0, 0x1a5b4, 0x025d0, 0x092d0, 0x0d2b2, 0x0a950, 0x0b557,
+    0x06ca0, 0x0b550, 0x15355, 0x04da0, 0x0a5b0, 0x14573, 0x052b0, 0x0a9a8, 0x0e950, 0x06aa0,
+    0x0aea6, 0x0ab50, 0x04b60, 0x0aae4, 0x0a570, 0x05260, 0x0f263, 0x0d950, 0x05b57, 0x056a0,
+    0x096d0, 0x04dd5, 0x04ad0, 0x0a4d0, 0x0d4d4, 0x0d250, 0x0d558, 0x0b540, 0x0b6a0, 0x195a6,
+    0x095b0, 0x049b0, 0x0a974, 0x0a4b0, 0x0b27a, 0x06a50, 0x06d40, 0x0af46, 0x0ab60, 0x09570,
+    0x04af5, 0x04970, 0x064b0, 0x074a3, 0x0ea50, 0x06b58, 0x05ac0, 0x0ab60, 0x096d5, 0x092e0,
+    0x0c960, 0x0d954, 0x0d4a0, 0x0da50, 0x07552, 0x056a0, 0x0abb7, 0x025d0, 0x092d0, 0x0cab5,
+    0x0a950, 0x0b4a0, 0x0baa4, 0x0ad50, 0x055d9, 0x04ba0, 0x0a5b0, 0x15176, 0x052b0, 0x0a930,
+    0x07954, 0x06aa0, 0x0ad50, 0x05b52, 0x04b60, 0x0a6e6, 0x0a4e0, 0x0d260, 0x0ea65, 0x0d530,
+    0x05aa0, 0x076a3, 0x096d0, 0x04afb, 0x04ad0, 0x0a4d0, 0x1d0b6, 0x0d250, 0x0d520, 0x0dd45,
+    0x0b5a0, 0x056d0, 0x055b2, 0x049b0, 0x0a577, 0x0a4b0, 0x0aa50, 0x1b255, 0x06d20, 0x0ada0,
+    0x14b63, 0x09370, 0x049f8, 0x04970, 0x064b0, 0x168a6, 0x0ea50, 0x06aa0, 0x1a6c4, 0x0aae0,
+    0x092e0, 0x0d2e3, 0x0c960, 0x0d557, 0x0d4a0, 0x0da50, 0x05d55, 0x056a0, 0x0a6d0, 0x055d4,
+    0x052d0, 0x0a9b8, 0x0a950, 0x0b4a0, 0x0b6a6, 0x0ad50, 0x055a0, 0x0aba4, 0x0a5b0, 0x052b0,
+    0x0b273, 0x06930, 0x07337, 0x06aa0, 0x0ad50, 0x14b55, 0x04b60, 0x0a570, 0x054e4, 0x0d160,
+    0x0e968, 0x0d520, 0x0daa0, 0x16aa6, 0x056d0, 0x04ae0, 0x0a9d4, 0x0a2d0, 0x0d150, 0x0f252,
+};
+
+static int lunar_year_days_idx(int idx)
+{
+    if (idx < 0 || idx >= 200) return 354;
+    unsigned int yi = s_lunar_info[idx];
+    int leap = (yi & 0xF) ? 1 : 0;
+    int days = (12 + leap) * 29;
+    unsigned int bits = yi >> 4;
+    for (int i = 0; i < 12 + leap; i++) {
+        if (bits & 1) days++;
+        bits >>= 1;
+    }
+    return days;
+}
+
+static int lunar_month_days(unsigned int yi, int month, int leap)
+{
+    if (leap) return 29 + (int)((yi >> 16) & 1);
+    return 29 + (int)((yi >> (16 - month)) & 1);
+}
+
+static long civil_days(int y, int m, int d)
+{
+    y -= (m <= 2);
+    long era = (y >= 0 ? y : y - 399) / 400;
+    unsigned yoe = (unsigned)(y - era * 400);
+    unsigned doy = (153u * (unsigned)(m + (m > 2 ? -3 : 9)) + 2u) / 5u + (unsigned)(d - 1);
+    unsigned doe = yoe * 365u + yoe / 4u - yoe / 100u + doy;
+    return era * 146097L + (long)doe - 719468L;
+}
+
+static void civil_from_days(long z, int *y, int *m, int *d)
+{
+    z += 719468L;
+    long era = (z >= 0 ? z : z - 146096L) / 146097L;
+    unsigned doe = (unsigned)(z - era * 146097L);
+    unsigned yoe = (doe - doe / 1460u + doe / 36524u - doe / 146096u) / 365u;
+    int yy = (int)yoe + (int)(era * 400L);
+    unsigned doy = doe - (365u * yoe + yoe / 4u - yoe / 100u);
+    unsigned mp = (5u * doy + 2u) / 153u;
+    int dd = (int)(doy - (153u * mp + 2u) / 5u) + 1;
+    int mm = (int)mp + (mp < 10u ? 3 : -9);
+    yy += (mm <= 2);
+    if (y) *y = yy;
+    if (m) *m = mm;
+    if (d) *d = dd;
+}
+
+static int solar_to_lunar(int y, int m, int d, int *ly, int *lm, int *ld, int *leap)
+{
+    long offset = civil_days(y, m, d) - civil_days(1900, 1, 31);
+    if (offset < 0) return -1;
+    int idx = 0;
+    for (; idx < 200; idx++) {
+        int yd = lunar_year_days_idx(idx);
+        if (offset < yd) break;
+        offset -= yd;
+    }
+    if (idx >= 200) return -1;
+    unsigned int yi = s_lunar_info[idx];
+    int lmo = (int)(yi & 0xF);
+    int cur = 0;
+    for (int mo = 1; mo <= 12; mo++) {
+        if (lmo > 0 && cur == lmo - 1) {
+            int dl = lunar_month_days(yi, mo, 1);
+            if (offset < dl) {
+                if (ly) *ly = 1900 + idx;
+                if (lm) *lm = mo;
+                if (ld) *ld = (int)offset + 1;
+                if (leap) *leap = 1;
+                return 0;
+            }
+            offset -= dl;
+            cur++;
+        }
+        int dn = lunar_month_days(yi, mo, 0);
+        if (offset < dn) {
+            if (ly) *ly = 1900 + idx;
+            if (lm) *lm = mo;
+            if (ld) *ld = (int)offset + 1;
+            if (leap) *leap = 0;
+            return 0;
+        }
+        offset -= dn;
+        cur++;
+    }
+    return -1;
+}
+
+static const char *k_lunar_months[12] = { "正", "二", "三", "四", "五", "六", "七", "八", "九", "十", "冬", "腊" };
+static const char *k_lunar_days[30] = {
+    "初一","初二","初三","初四","初五","初六","初七","初八","初九","初十",
+    "十一","十二","十三","十四","十五","十六","十七","十八","十九","二十",
+    "廿一","廿二","廿三","廿四","廿五","廿六","廿七","廿八","廿九","三十"
+};
+
+static void lunar_text(int y, int m, int d, char *out, int osz)
+{
+    int ly = 0, lm = 0, ld = 0, leap = 0;
+    if (solar_to_lunar(y, m, d, &ly, &lm, &ld, &leap) != 0 || lm < 1 || lm > 12 || ld < 1 || ld > 30) {
+        snprintf(out, (size_t)osz, "农历--");
+        return;
+    }
+    snprintf(out, (size_t)osz, "农历%s%s%s", leap ? "闰" : "", k_lunar_months[lm - 1], k_lunar_days[ld - 1]);
+}
+
+static const char *solar_term_name(int y, int m, int d)
+{
+    static const struct { int month; double c; const char *name; } terms[24] = {
+        {1, 5.4055, "小寒"}, {1, 20.12, "大寒"}, {2, 3.87, "立春"}, {2, 18.73, "雨水"},
+        {3, 5.63, "惊蛰"}, {3, 20.646, "春分"}, {4, 4.81, "清明"}, {4, 20.1, "谷雨"},
+        {5, 5.52, "立夏"}, {5, 21.04, "小满"}, {6, 5.678, "芒种"}, {6, 21.37, "夏至"},
+        {7, 7.108, "小暑"}, {7, 22.83, "大暑"}, {8, 7.5, "立秋"}, {8, 23.13, "处暑"},
+        {9, 7.646, "白露"}, {9, 23.042, "秋分"}, {10, 8.318, "寒露"}, {10, 23.438, "霜降"},
+        {11, 7.438, "立冬"}, {11, 22.36, "小雪"}, {12, 7.18, "大雪"}, {12, 21.94, "冬至"}
+    };
+    int yy = y % 100;
+    for (int i = 0; i < 24; i++) {
+        if (terms[i].month != m) continue;
+        int day = (int)(yy * 0.2422 + terms[i].c) - (yy - 1) / 4;
+        if (day == d) return terms[i].name;
+    }
+    return NULL;
+}
+
+static const char *festival_on(int y, int m, int d)
+{
+    static const struct { int mo, day; const char *name; } fixed[] = {
+        {1, 1, "元旦"}, {2, 14, "情人节"}, {3, 8, "妇女节"}, {3, 12, "植树节"},
+        {5, 1, "劳动节"}, {5, 4, "青年节"}, {6, 1, "儿童节"}, {8, 1, "建军节"},
+        {9, 10, "教师节"}, {10, 1, "国庆节"}, {12, 24, "平安夜"}, {12, 25, "圣诞节"}
+    };
+    for (unsigned i = 0; i < sizeof(fixed) / sizeof(fixed[0]); i++)
+        if (fixed[i].mo == m && fixed[i].day == d) return fixed[i].name;
+    int ly = 0, lm = 0, ld = 0, leap = 0;
+    if (solar_to_lunar(y, m, d, &ly, &lm, &ld, &leap) == 0 && !leap) {
+        if (lm == 1 && ld == 1) return "春节";
+        if (lm == 1 && ld == 15) return "元宵";
+        if (lm == 5 && ld == 5) return "端午";
+        if (lm == 7 && ld == 7) return "七夕";
+        if (lm == 8 && ld == 15) return "中秋";
+        if (lm == 9 && ld == 9) return "重阳";
+        if (lm == 12 && ld == 8) return "腊八";
+    }
+    int ny, nm, nd;
+    long next = civil_days(y, m, d) + 1;
+    civil_from_days(next, &ny, &nm, &nd);
+    int nly = 0, nlm = 0, nld = 0, nleap = 0;
+    if (solar_to_lunar(ny, nm, nd, &nly, &nlm, &nld, &nleap) == 0 && !nleap && nlm == 1 && nld == 1)
+        return "除夕";
+    return NULL;
+}
+
+typedef struct {
+    int day_key;
+    char lunar[32];
+    char today[24];
+    char term[16];
+    char countdown[40];
+} display_day_cache_t;
+static display_day_cache_t g_disp_cache;
+
+static void display_cache_update(int y, int m, int d)
+{
+    int key = y * 10000 + m * 100 + d;
+    if (g_disp_cache.day_key == key) return;
+    g_disp_cache.day_key = key;
+    lunar_text(y, m, d, g_disp_cache.lunar, sizeof(g_disp_cache.lunar));
+    const char *f = festival_on(y, m, d);
+    const char *t = solar_term_name(y, m, d);
+    snprintf(g_disp_cache.today, sizeof(g_disp_cache.today), "%s", f ? f : "");
+    snprintf(g_disp_cache.term, sizeof(g_disp_cache.term), "%s", t ? t : "");
+    g_disp_cache.countdown[0] = '\0';
+    if (!f && !t) {
+        long base = civil_days(y, m, d);
+        for (int off = 1; off <= 60; off++) {
+            int yy, mm, dd;
+            civil_from_days(base + off, &yy, &mm, &dd);
+            const char *nf = festival_on(yy, mm, dd);
+            if (nf) {
+                if (off == 1) snprintf(g_disp_cache.countdown, sizeof(g_disp_cache.countdown), "明天%s", nf);
+                else snprintf(g_disp_cache.countdown, sizeof(g_disp_cache.countdown), "距%s%d天", nf, off);
+                break;
+            }
+        }
+    }
+}
+
+#define ALARM_EV_MAX 12
+static char g_alarm_events[ALARM_EV_MAX][96];
+static int g_alarm_event_count = 0;
+static long g_alarm_event_ts = 0;
+static int g_bottom_marquee_active = 0;
+static uint64_t g_marquee_last_tick_ms = 0;
+static uint64_t g_alarm_check_ms = 0;
+
+/* 从闹钟插件生成的 /tmp/alarm_ui.txt 读取已启用且有效的全部定时内容（插件已排序、格式化、过滤停用项） */
+static int parse_alarm_ui_file(char out[][96], int maxn)
+{
+    FILE *f = fopen("/tmp/alarm_ui.txt", "r");
+    if (!f) return -1;
+    char line[256];
+    int n = 0;
+    while (fgets(line, sizeof(line), f)) {
+        size_t ln = strlen(line);
+        while (ln > 0 && (line[ln - 1] == '\n' || line[ln - 1] == '\r')) line[--ln] = '\0';
+        if (strncmp(line, "line", 4) != 0) continue;
+        if (line[4] < '1' || line[4] > '9') continue;
+        if (line[5] != '=') continue;
+        const char *v = line + 6;
+        if (!v[0]) continue;
+        if (n < maxn) {
+            snprintf(out[n], 96, "%s", v);
+            n++;
+        }
+    }
+    fclose(f);
+    return n;
+}
+
+/* 兜底：直接读取 alarm_items.txt，只输出已启用且有效的条目，避免把节日提醒的默认 07:30 当成闹钟时间 */
+static int parse_alarm_items_file(char out[][96], int maxn, long now_epoch)
+{
+    FILE *f = fopen("/var/upgrade/alarm_items.txt", "r");
+    if (!f) return 0;
+    char line[512];
+    int n = 0;
+    while (fgets(line, sizeof(line), f) && n < maxn) {
+        size_t ln = strlen(line);
+        while (ln > 0 && (line[ln - 1] == '\n' || line[ln - 1] == '\r')) line[--ln] = '\0';
+        if (!line[0]) continue;
+        char *fields[15];
+        char *p = line;
+        int fi = 0;
+        while (fi < 15) {
+            fields[fi++] = p;
+            char *bar = strchr(p, '|');
+            if (bar) { *bar = '\0'; p = bar + 1; } else break;
+        }
+        if (fi < 8) continue;
+        if (!atoi(fields[7])) continue; /* 仅已启用 */
+        const char *kind = fields[1];
+        const char *title = fields[2];
+        const char *hm = fields[3];
+        const char *date = fields[4];
+        char tmp[96] = "";
+        if (!strcmp(kind, "alarm")) {
+            int hh = 0, mm = 0;
+            if (sscanf(hm, "%d:%d", &hh, &mm) != 2) continue;
+            long ep = (fi > 6) ? atol(fields[6]) : 0;
+            int days = (fi > 5) ? atoi(fields[5]) : 0;
+            if (ep > 0) {
+                if (ep <= now_epoch) continue;
+                char md[12] = "";
+                if (strlen(date) >= 10) snprintf(md, sizeof(md), "%.2s-%.2s", date + 5, date + 8);
+                snprintf(tmp, sizeof(tmp), "%s %s %s", md[0] ? md : "一次", hm, title[0] ? title : "闹钟");
+            } else {
+                if (days <= 0) continue;
+                const char *d = "每天";
+                if (days == 62) d = "工作日";
+                else if (days == 65) d = "周末";
+                else if (days != 127) d = "自定义";
+                snprintf(tmp, sizeof(tmp), "%s %s %s", d, hm, title[0] ? title : "闹钟");
+            }
+        } else if (!strcmp(kind, "reminder")) {
+            long ep = (fi > 6) ? atol(fields[6]) : 0;
+            if (ep <= now_epoch) continue;
+            snprintf(tmp, sizeof(tmp), "%s %s %s", date, hm, title[0] ? title : "定时提醒");
+        } else if (!strcmp(kind, "annual")) {
+            snprintf(tmp, sizeof(tmp), "%s 节日提醒", title[0] ? title : "节日提醒");
+        } else if (!strcmp(kind, "countdown")) {
+            snprintf(tmp, sizeof(tmp), "倒计时 %s", title[0] ? title : "倒计时");
+        }
+        if (tmp[0] && n < maxn) {
+            snprintf(out[n], 96, "%s", tmp);
+            n++;
+        }
+    }
+    fclose(f);
+    return n;
+}
+
+/* 刷新底部定时内容；返回是否发生变化，供时钟循环及时重绘 */
+static int next_alarm_refresh(long now_epoch)
+{
+    static uint64_t last_ms = 0;
+    uint64_t nowms = mono_ms();
+    if (last_ms != 0 && nowms - last_ms < 1500) return 0;
+    last_ms = nowms;
+    char new_ev[ALARM_EV_MAX][96];
+    int n = parse_alarm_ui_file(new_ev, ALARM_EV_MAX);
+    if (n < 0) n = parse_alarm_items_file(new_ev, ALARM_EV_MAX, now_epoch);
+    int changed = (n != g_alarm_event_count);
+    if (!changed) {
+        for (int i = 0; i < n; i++) {
+            if (strcmp(new_ev[i], g_alarm_events[i]) != 0) { changed = 1; break; }
+        }
+    }
+    if (changed) {
+        g_alarm_event_count = n;
+        for (int i = 0; i < n; i++)
+            snprintf(g_alarm_events[i], sizeof(g_alarm_events[i]), "%s", new_ev[i]);
+    }
+    g_alarm_event_ts = now_epoch;
+    return changed;
+}
+
+static void draw_text_utf8_right(int font, const char *s, int right_x, int center_y,
+                                 int gap, uint16_t col, int alpha)
+{
+    int w = measure_text_utf8(font, s, gap, NULL, NULL);
+    draw_text_utf8_centered(font, s, right_x - w, center_y, gap, col, alpha);
+}
+
+static void draw_text_utf8_left(int font, const char *s, int left_x, int center_y,
+                                int gap, uint16_t col, int alpha)
+{
+    draw_text_utf8_centered(font, s, left_x, center_y, gap, col, alpha);
+}
+
+static int bar_fit_parts(int font, const char *const *parts, int nparts, int max_w, int gap,
+                         char *out, int osz, const char **used, int *used_n)
+{
+    char buf[512];
+    buf[0] = '\0';
+    int used_cnt = 0;
+    for (int i = 0; i < nparts; i++) {
+        if (!parts[i] || !parts[i][0]) continue;
+        char trial[512];
+        if (buf[0]) snprintf(trial, sizeof(trial), "%s · %s", buf, parts[i]);
+        else snprintf(trial, sizeof(trial), "%s", parts[i]);
+        if (measure_text_utf8(font, trial, gap, NULL, NULL) > max_w) continue;
+        snprintf(buf, sizeof(buf), "%s", trial);
+        used_cnt++;
+        (void)used;
+    }
+    snprintf(out, (size_t)osz, "%s", buf);
+    if (used_n) *used_n = used_cnt;
+    return (int)strlen(buf);
+}
+
+static int text_utf8_supported(int font, const char *s)
+{
+    if (!s) return 0;
+    for (int i = 0; s[i]; ) {
+        int step = 1;
+        int cp = utf8_cp(s + i, &step);
+        i += step;
+        if (cp == ' ') continue;
+        if (!find_glyph(font, cp)) return 0;
+    }
+    return 1;
+}
+
+
+static void c_rect(int x, int y, int w, int h, uint16_t col, int alpha)
+{
+    for (int py = y; py < y + h; py++)
+        for (int px = x; px < x + w; px++)
+            blend_ls_px(px, py, col, alpha);
+}
+
+static void c_round_rect(int x, int y, int w, int h, int r, uint16_t col, int alpha)
+{
+    for (int py = y; py < y + h; py++)
+        for (int px = x; px < x + w; px++)
+            if (in_round_rect(px, py, x, y, w, h, r))
+                blend_ls_px(px, py, col, alpha);
+}
+
+static void c_circle(int cx, int cy, int r, uint16_t col, int alpha)
+{
+    if (r <= 0) { blend_ls_px(cx, cy, col, alpha); return; }
+    for (int py = cy - r; py <= cy + r; py++)
+        for (int px = cx - r; px <= cx + r; px++) {
+            int dx = px - cx, dy = py - cy;
+            if (dx * dx + dy * dy <= r * r)
+                blend_ls_px(px, py, col, alpha);
+        }
+}
+
+static void c_line(int x0, int y0, int x1, int y1, int thick, uint16_t col, int alpha)
+{
+    int dx = x1 - x0, dy = y1 - y0;
+    int steps = (dx < 0 ? -dx : dx) + (dy < 0 ? -dy : dy);
+    if (steps <= 0) { c_circle(x0, y0, thick / 2, col, alpha); return; }
+    int r = thick / 2;
+    if (r < 0) r = 0;
+    for (int i = 0; i <= steps; i++) {
+        int x = x0 + dx * i / steps;
+        int y = y0 + dy * i / steps;
+        c_circle(x, y, r, col, alpha);
+    }
+}
+
+static void c_arc(int cx, int cy, int r, int a0, int a1, int thick, uint16_t col, int alpha)
+{
+    int steps = (a1 - a0) * 2;
+    if (steps < 1) steps = 1;
+    for (int i = 0; i <= steps; i++) {
+        int deg = a0 + (a1 - a0) * i / steps;
+        /* 角度制：0° 向右, 逆时针增加(屏幕 y 向下)，270° 为正上方 */
+        int d = deg % 360;
+        if (d < 0) d += 360;
+        int ph = (d * 8) / 45;
+        int sn = isin_turn(ph);
+        int cs = isin_turn((ph + 16) & 63);
+        int x = cx + (r * cs) / 1000;
+        int y = cy - (r * sn) / 1000;
+        c_circle(x, y, thick / 2, col, alpha);
+    }
+}
+
+/* 拟物风 WiFi 图标：底部圆点 + 向上展开的三层弧线 */
+static void draw_custom_wifi_icon(int cx, int cy, int wifi, uint16_t col)
+{
+    uint16_t base = wifi ? RGB565(232, 247, 255) : RGB565(120, 136, 158);
+    uint16_t hi = wifi ? RGB565(255, 255, 255) : RGB565(150, 165, 185);
+    int by = cy + 6;
+    if (wifi) c_circle(cx, cy - 1, 16, RGB565(90, 200, 255), 16);
+    const int rr[3] = { 6, 11, 16 };
+    for (int i = 0; i < 3; i++) {
+        /* 0° 向右、逆时针为正：40°~140° 即向上展开的弧形 */
+        c_arc(cx, by, rr[i], 40, 140, 3, base, wifi ? 255 : 190);
+        if (wifi) c_arc(cx, by, rr[i], 68, 112, 1, hi, 150);
+    }
+    c_circle(cx, by, 2, base, 255);
+    if (wifi) c_circle(cx - 1, by - 1, 1, hi, 220);
+    if (!wifi) c_line(cx - 9, by - 17, cx + 9, by - 1, 3, RGB565(255, 120, 110), 235);
+    (void)col;
+}
+
+/* 拟物风电池图标：金属外壳 + 玻璃高光 + 渐变电量 + 充电闪电 */
+static void draw_custom_battery_icon(int x, int cy, int pct, int charging)
+{
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    int w = 28, h = 18;
+    int y = cy - h / 2;
+    c_round_rect(x - 1, y - 1, w + 2, h + 2, 5, RGB565(4, 8, 16), 130);
+    c_round_rect(x, y, w, h, 4, RGB565(228, 240, 250), 245);
+    c_round_rect(x + 1, y + 1, w - 2, h - 2, 3, RGB565(78, 96, 116), 255);
+    c_round_rect(x + 2, y + 2, w - 4, h - 4, 2, RGB565(14, 22, 34), 248);
+    c_round_rect(x + w, cy - 4, 4, 8, 2, RGB565(214, 228, 240), 240);
+    c_rect(x + w, cy - 2, 3, 4, RGB565(248, 252, 255), 220);
+    c_rect(x + 4, y + 1, w - 8, 1, RGB565(255, 255, 255), 155);
+
+    int iw = w - 6;
+    int fw = iw * pct / 100;
+    if (pct > 0 && fw < 1) fw = 1;
+    uint16_t fc, fhi, flo;
+    if (charging) { fc = RGB565(96, 224, 146); fhi = RGB565(196, 255, 218); flo = RGB565(38, 148, 92); }
+    else if (pct > 50) { fc = RGB565(92, 220, 132); fhi = RGB565(184, 255, 208); flo = RGB565(34, 148, 84); }
+    else if (pct > 20) { fc = RGB565(255, 190, 72); fhi = RGB565(255, 236, 164); flo = RGB565(182, 118, 24); }
+    else { fc = RGB565(255, 96, 84); fhi = RGB565(255, 176, 164); flo = RGB565(172, 42, 38); }
+    if (fw > 0) {
+        c_round_rect(x + 3, y + 3, fw, h - 6, 1, fc, 255);
+        c_rect(x + 4, y + 3, fw > 2 ? fw - 2 : fw, 2, fhi, 210);
+        c_rect(x + 4, y + h - 5, fw > 2 ? fw - 2 : fw, 1, flo, 210);
+    }
+    if (charging) {
+        uint16_t bolt = RGB565(255, 244, 140);
+        c_line(x + w / 2 + 3, y + 3, x + w / 2 - 3, y + 9, 3, bolt, 255);
+        c_line(x + w / 2 - 3, y + 9, x + w / 2 + 3, y + 9, 3, bolt, 255);
+        c_line(x + w / 2 + 3, y + 9, x + w / 2 - 2, y + 15, 3, bolt, 255);
+    }
+}
+
+static void custom_weather_sun(int cx, int cy, int r)
+{
+    c_circle(cx, cy, r + 5, RGB565(255, 170, 60), 24);
+    for (int i = 0; i < 8; i++) {
+        int ph = (i * 45 * 8 / 45) & 63;
+        int sn = isin_turn(ph);
+        int cs = isin_turn((ph + 16) & 63);
+        int sx = (cs * (r + 4)) / 1000;
+        int sy = (sn * (r + 4)) / 1000;
+        int ex = (cs * (r + 8)) / 1000;
+        int ey = (sn * (r + 8)) / 1000;
+        c_line(cx + sx, cy - sy, cx + ex, cy - ey, 2, RGB565(255, 206, 92), 235);
+    }
+    c_circle(cx, cy, r, RGB565(255, 190, 62), 255);
+    c_circle(cx - 1, cy - 1, r - 2, RGB565(255, 214, 96), 255);
+    int hr = r / 3;
+    if (hr < 1) hr = 1;
+    c_circle(cx - r / 3, cy - r / 3, hr, RGB565(255, 246, 196), 225);
+}
+
+static void custom_weather_cloud(int cx, int cy, int dim)
+{
+    uint16_t dark  = dim ? RGB565(92, 108, 132) : RGB565(74, 96, 128);
+    uint16_t base  = dim ? RGB565(158, 176, 198) : RGB565(176, 198, 224);
+    uint16_t mid   = dim ? RGB565(180, 198, 220) : RGB565(202, 220, 240);
+    uint16_t light = dim ? RGB565(212, 226, 244) : RGB565(236, 245, 255);
+    /* 阴影底层 */
+    c_circle(cx - 7, cy + 3, 8, dark, 220);
+    c_circle(cx + 1, cy + 2, 10, dark, 220);
+    c_circle(cx + 9, cy + 4, 7, dark, 220);
+    c_round_rect(cx - 13, cy + 3, 30, 8, 4, dark, 220);
+    /* 云体 */
+    c_circle(cx - 8, cy, 8, base, 255);
+    c_circle(cx + 1, cy - 2, 10, mid, 255);
+    c_circle(cx + 9, cy + 1, 7, base, 255);
+    c_round_rect(cx - 14, cy + 1, 32, 7, 4, base, 255);
+    /* 高光 */
+    c_circle(cx + 1, cy - 4, 7, light, 190);
+    c_circle(cx - 8, cy - 2, 5, light, 155);
+}
+
+static void draw_custom_weather_icon(int cx, int cy, int code)
+{
+    int sun_only = (code == 0);
+    int partly = (code == 1 || code == 2);
+    int rain = ((code >= 51 && code <= 67) || (code >= 80 && code <= 82));
+    int snow = ((code >= 71 && code <= 77) || code == 85 || code == 86);
+    int fog = (code == 45 || code == 48);
+    int thunder = (code >= 95);
+    if (sun_only) {
+        custom_weather_sun(cx, cy, 8);
+        return;
+    }
+    if (partly) {
+        custom_weather_sun(cx + 7, cy - 6, 5);
+        custom_weather_cloud(cx - 2, cy + 3, 0);
+        return;
+    }
+    if (code < 0 || code == 3) {
+        custom_weather_cloud(cx, cy - 1, code < 0 ? 1 : 0);
+        return;
+    }
+    custom_weather_cloud(cx, cy - 2, 0);
+    if (fog) {
+        c_line(cx - 10, cy + 9, cx + 8, cy + 9, 2, RGB565(196, 214, 232), 220);
+        c_line(cx - 6, cy + 12, cx + 10, cy + 12, 2, RGB565(176, 196, 218), 200);
+        c_line(cx - 10, cy + 15, cx + 4, cy + 15, 2, RGB565(160, 182, 206), 180);
+    } else if (rain) {
+        c_line(cx - 6, cy + 9, cx - 8, cy + 14, 2, RGB565(120, 205, 255), 245);
+        c_line(cx, cy + 10, cx - 2, cy + 15, 2, RGB565(120, 205, 255), 245);
+        c_line(cx + 6, cy + 9, cx + 4, cy + 14, 2, RGB565(120, 205, 255), 245);
+    } else if (snow) {
+        c_circle(cx - 6, cy + 12, 2, RGB565(232, 246, 255), 245);
+        c_circle(cx, cy + 14, 2, RGB565(232, 246, 255), 245);
+        c_circle(cx + 6, cy + 12, 2, RGB565(232, 246, 255), 245);
+    }
+    if (thunder) {
+        uint16_t bolt = RGB565(255, 236, 120);
+        c_line(cx + 3, cy + 6, cx - 2, cy + 12, 3, bolt, 255);
+        c_line(cx - 2, cy + 12, cx + 3, cy + 12, 3, bolt, 255);
+        c_line(cx + 3, cy + 12, cx - 1, cy + 18, 3, bolt, 255);
+    }
+}
+
+/* 自定义时钟与自定义桌面共用 gb2312.ttf UI 字体 */
+static int ui_text_width(const char *s, int size);
+static int ui_text_width_nocache(const char *s, int size);
+static void ui_draw_text(int x, int top_y, const char *s, int size, uint16_t color);
+static void ui_draw_text_clip_rect(int x, int top_y, const char *s, int size, uint16_t color, int clip_x0, int clip_x1);
+static void ui_draw_text_weight(int x, int top_y, const char *s, int size, uint16_t color, int weight);
+static int ui_glyph_vcenter_delta(int ref_cp, int cp, int size);
+static int ui_glyph_hcenter_delta(int cp, int size);
+
+static void custom_ui_text_left(const char *s, int left_x, int center_y, int size, uint16_t col)
+{
+    int top_y = center_y - (int)(size * 0.52f);
+    ui_draw_text(left_x, top_y, s, size, col);
+}
+
+static void custom_ui_text_bold(const char *s, int left_x, int center_y, int size, uint16_t col, int bold)
+{
+    int top_y = center_y - (int)(size * 0.52f);
+    ui_draw_text(left_x, top_y, s, size, col);
+    if (bold) ui_draw_text(left_x + 1, top_y, s, size, col);
+}
+
+static void custom_ui_text_clip(const char *s, int left_x, int center_y, int size, uint16_t col,
+                                int clip_x0, int clip_x1)
+{
+    int top_y = center_y - (int)(size * 0.52f);
+    ui_draw_text_clip_rect(left_x, top_y, s, size, col, clip_x0, clip_x1);
+}
+
+static int custom_fit_parts(int ttf_size, const char *const *parts, int nparts, int max_w,
+                            char *out, int osz)
+{
+    char buf[512] = "";
+    for (int i = 0; i < nparts; i++) {
+        if (!parts[i] || !parts[i][0]) continue;
+        char trial[512];
+        if (buf[0]) snprintf(trial, sizeof(trial), "%s · %s", buf, parts[i]);
+        else snprintf(trial, sizeof(trial), "%s", parts[i]);
+        if (ui_text_width_nocache(trial, ttf_size) > max_w) continue;
+        snprintf(buf, sizeof(buf), "%s", trial);
+    }
+    snprintf(out, (size_t)osz, "%s", buf);
+    return ui_text_width_nocache(buf, ttf_size);
+}
+
+/* 精致简约的彩色日历图标 */
+static void draw_custom_date_icon(int cx, int cy)
+{
+    int w = 18, h = 18;
+    int x = cx - w / 2, y = cy - h / 2;
+    c_round_rect(x, y, w, h, 4, RGB565(232, 245, 255), 245);
+    c_round_rect(x, y, w, 7, 3, RGB565(255, 104, 104), 255);
+    c_rect(x + 2, y + 5, w - 4, 2, RGB565(255, 104, 104), 255);
+    c_rect(x + 3, y, w - 6, 1, RGB565(255, 190, 186), 210);
+    c_round_rect(x + 4, y - 1, 2, 4, 1, RGB565(214, 234, 250), 250);
+    c_round_rect(x + 11, y - 1, 2, 4, 1, RGB565(214, 234, 250), 250);
+    c_rect(x + 3, y + 9, 3, 3, RGB565(76, 170, 255), 245);
+    c_rect(x + 8, y + 9, 3, 3, RGB565(76, 170, 255), 245);
+    c_rect(x + 13, y + 9, 2, 3, RGB565(126, 204, 255), 230);
+    c_rect(x + 3, y + 13, 3, 2, RGB565(126, 204, 255), 230);
+    c_rect(x + 8, y + 13, 3, 2, RGB565(126, 204, 255), 230);
+}
+
+/* 精致简约的彩色闹钟图标 */
+static void draw_custom_alarm_icon(int cx, int cy)
+{
+    c_circle(cx - 7, cy - 7, 4, RGB565(255, 194, 76), 245);
+    c_circle(cx + 7, cy - 7, 4, RGB565(255, 194, 76), 245);
+    c_circle(cx - 8, cy - 8, 2, RGB565(255, 238, 176), 210);
+    c_circle(cx + 6, cy - 8, 2, RGB565(255, 238, 176), 210);
+    c_line(cx - 5, cy + 7, cx - 7, cy + 10, 2, RGB565(255, 180, 70), 240);
+    c_line(cx + 5, cy + 7, cx + 7, cy + 10, 2, RGB565(255, 180, 70), 240);
+    c_circle(cx, cy, 10, RGB565(255, 176, 58), 255);
+    c_circle(cx - 1, cy - 1, 8, RGB565(255, 214, 110), 255);
+    c_circle(cx, cy, 7, RGB565(255, 252, 240), 255);
+    c_line(cx, cy, cx, cy - 5, 2, RGB565(58, 86, 138), 255);
+    c_line(cx, cy, cx + 4, cy + 2, 2, RGB565(58, 86, 138), 255);
+    c_circle(cx, cy, 1, RGB565(255, 112, 70), 255);
+}
+
+static void draw_custom_top_bar(const clock_theme_t *th, int year, int month, int mday,
+                                int wday, int pct, int charging, int wifi)
+{
+    (void)year; (void)month; (void)mday; (void)wday;
+    const int fsize = 15;
+    const int cy = 40;
+    uint16_t bcol = th->col_date;
+
+    /* 最左侧：天气图标 + 城市 + 天气状况 + 温度区间（字体略小） */
+    if (g_cfg.show_weather) {
+        char city[48] = "", cond[32] = "", temp[24] = "", trange[24] = "", wtext[128] = "";
+        int wcode = -1, wx_valid = 0;
+        pthread_mutex_lock(&g_weather_mutex);
+        snprintf(city, sizeof(city), "%s", g_weather_city);
+        snprintf(cond, sizeof(cond), "%s", g_weather_cond);
+        snprintf(temp, sizeof(temp), "%s", g_weather_temp);
+        snprintf(trange, sizeof(trange), "%s", g_weather_temp_range);
+        wcode = g_weather_code;
+        wx_valid = g_weather_valid;
+        pthread_mutex_unlock(&g_weather_mutex);
+        if (wx_valid) {
+            const char *tstr = trange[0] ? trange : (temp[0] ? temp : "--");
+            int show_city = (g_cfg.show_city && city[0]);
+            int show_cond = (cond[0] != 0);
+            if (show_city && show_cond)
+                snprintf(wtext, sizeof(wtext), "%s %s %s", city, cond, tstr);
+            else if (show_city)
+                snprintf(wtext, sizeof(wtext), "%s %s", city, tstr);
+            else if (show_cond)
+                snprintf(wtext, sizeof(wtext), "%s %s", cond, tstr);
+            else
+                snprintf(wtext, sizeof(wtext), "%s", tstr);
+        } else {
+            snprintf(wtext, sizeof(wtext), "--℃");
+        }
+        draw_custom_weather_icon(42, cy, wx_valid ? wcode : -1);
+        custom_ui_text_left(wtext, 62, cy, fsize, bcol);
+    }
+
+    /* 右侧：WiFi 在电量左边 · 电量文字靠右 */
+    int right = 772;
+    if (g_cfg.show_battery) {
+        char pctS[16];
+        snprintf(pctS, sizeof(pctS), "%d%%", pct);
+        int pw = ui_text_width(pctS, fsize);
+        custom_ui_text_left(pctS, right - pw, cy, fsize, bcol);
+        int batt_x = right - pw - 8 - 32;
+        draw_custom_battery_icon(batt_x, cy, pct, charging);
+        right = batt_x - 16;
+    }
+    if (g_cfg.show_wifi)
+        draw_custom_wifi_icon(right - 15, cy, wifi, bcol);
+}
+
+static int custom_bottom_font_px(void)
+{
+    switch (g_cfg.bottom_font_size) {
+    case 1: return 15;
+    case 2: return 18;
+    case 3: return 21;
+    case 4: return 24;
+    default: return 18;
+    }
+}
+
+static void draw_custom_bottom_bar(const clock_theme_t *th, int year, int month, int mday,
+                                   long now_epoch)
+{
+    display_cache_update(year, month, mday);
+    next_alarm_refresh(now_epoch);
+    const int fsize = custom_bottom_font_px();
+    const int pad_l = 18, pad_r = 26, iconW = 18, gap = 8;
+    const int max_box_w = 744;
+    const int max_text_w = max_box_w - pad_l - iconW - gap - pad_r;
+    uint16_t bcol = th->col_date;
+    static const char *wd_cn[] = { "日", "一", "二", "三", "四", "五", "六" };
+    int wday = (int)((civil_days(year, month, mday) + 4) % 7);
+    if (wday < 0) wday += 7;
+
+    /* 第一行：日历图标 + 阳历/星期 + 农历 + 节气/节日/倒计时 */
+    char s_solar[64] = "", s_lunar[40] = "", s_term[24] = "", s_fest[24] = "", s_cd[40] = "";
+    const char *p1[6];
+    int n1 = 0;
+    if (g_cfg.show_date && g_cfg.show_weekday)
+        snprintf(s_solar, sizeof(s_solar), "%d月%d日 周%s", month, mday, wd_cn[wday % 7]);
+    else if (g_cfg.show_date)
+        snprintf(s_solar, sizeof(s_solar), "%d月%d日", month, mday);
+    else if (g_cfg.show_weekday)
+        snprintf(s_solar, sizeof(s_solar), "周%s", wd_cn[wday % 7]);
+    if (s_solar[0]) p1[n1++] = s_solar;
+    if (g_cfg.show_lunar) { snprintf(s_lunar, sizeof(s_lunar), "%s", g_disp_cache.lunar); p1[n1++] = s_lunar; }
+    if (g_cfg.show_solar_term && g_disp_cache.term[0]) { snprintf(s_term, sizeof(s_term), "%s", g_disp_cache.term); p1[n1++] = s_term; }
+    if (g_cfg.show_festival && g_disp_cache.today[0]) { snprintf(s_fest, sizeof(s_fest), "%s", g_disp_cache.today); p1[n1++] = s_fest; }
+    if (g_cfg.show_festival_countdown && g_disp_cache.countdown[0]) { snprintf(s_cd, sizeof(s_cd), "%s", g_disp_cache.countdown); p1[n1++] = s_cd; }
+    char line1[512];
+    custom_fit_parts(fsize, p1, n1, max_text_w, line1, sizeof(line1));
+    int w1 = line1[0] ? ui_text_width_nocache(line1, fsize) : 0;
+
+    /* 第二行：闹钟图标 + 全部已启用且有效的定时内容 */
+    const char *p2[ALARM_EV_MAX];
+    int n2 = 0;
+    if (g_cfg.show_next_alarm && g_alarm_event_count > 0) {
+        for (int k = 0; k < g_alarm_event_count && k < ALARM_EV_MAX; k++)
+            p2[n2++] = g_alarm_events[k];
+    } else {
+        p2[n2++] = "今日无闹钟提醒";
+    }
+    char line2[1024] = "";
+    for (int k = 0; k < n2; k++) {
+        if (line2[0]) strncat(line2, " · ", sizeof(line2) - strlen(line2) - 1);
+        strncat(line2, p2[k], sizeof(line2) - strlen(line2) - 1);
+    }
+    if (!line2[0]) { g_bottom_marquee_active = 0; return; }
+    int w2 = ui_text_width_nocache(line2, fsize);
+
+    /* 显示框宽度按最长一行自适应，整体上移并居中；高度随底部字号变化 */
+    int contentW = w1 > w2 ? w1 : w2;
+    int box_w = pad_l + iconW + gap + contentW + pad_r;
+    if (box_w < 220) box_w = 220;
+    if (box_w > max_box_w) box_w = max_box_w;
+    int box_x = (800 - box_w) / 2;
+    int line_gap = fsize + 16;
+    int box_h = 40 + 2 * fsize;
+    const int box_y = 352;
+    int cy1 = box_y + 12 + fsize / 2;
+    int cy2 = cy1 + line_gap;
+    int text_x = box_x + pad_l + iconW + gap;
+    int text_max = box_w - pad_l - iconW - gap - pad_r;
+
+    uint16_t box_col = (uint16_t)g_cfg.box_color;
+    int alpha_pct = g_cfg.box_alpha;
+    if (alpha_pct < 0) alpha_pct = 0;
+    if (alpha_pct > 100) alpha_pct = 100;
+    int fill_a = alpha_pct * 255 / 100;
+    int border_a = fill_a * 3 / 4;
+    uint16_t border_col = rgb_mix565(box_col, RGB565(255, 255, 255), 120);
+    c_round_rect(box_x, box_y, box_w, box_h, 16, border_col, border_a);
+    c_round_rect(box_x + 1, box_y + 1, box_w - 2, box_h - 2, 15, box_col, fill_a);
+
+    draw_custom_date_icon(box_x + pad_l + iconW / 2, cy1);
+    if (line1[0]) custom_ui_text_left(line1, text_x, cy1, fsize, bcol);
+
+    static char s_marquee_line[1024] = "";
+    static uint64_t s_marquee_start = 0;
+    int should_scroll = (n2 > 1 || w2 > text_max) && !(g_pwr_low || g_pwr_critical);
+    g_bottom_marquee_active = should_scroll;
+    draw_custom_alarm_icon(box_x + pad_l + iconW / 2, cy2);
+    if (should_scroll) {
+        if (strcmp(s_marquee_line, line2) != 0) {
+            snprintf(s_marquee_line, sizeof(s_marquee_line), "%s", line2);
+            s_marquee_start = mono_ms();
+        }
+        uint64_t elapsed = mono_ms() - s_marquee_start;
+        int totalW = w2 + text_max + 60;
+        int off = (int)((elapsed / 100ull) * 2ull) % totalW;
+        int x = text_x + text_max - off;
+        custom_ui_text_clip(line2, x, cy2, fsize, bcol, text_x, text_x + text_max);
+    } else {
+        s_marquee_line[0] = '\0';
+        if (w2 > text_max) {
+            char fit[1024];
+            custom_fit_parts(fsize, p2, n2, text_max, fit, sizeof(fit));
+            snprintf(line2, sizeof(line2), "%s", fit);
+        }
+        custom_ui_text_left(line2, text_x, cy2, fsize, bcol);
+    }
+}
+
+static void draw_glyph_scaled_solid(const glyph_t *g, int x, int y, uint16_t color, int alpha, int scale_pm)
+{
+    if (!g || g->w <= 0 || g->h <= 0) return;
+    if (scale_pm == 1000) {
+        draw_glyph_char(g, x, y, color, alpha);
+        return;
+    }
+    const uint8_t *mask = g_assets + ASSET_GLYPH_OFF + g->off;
+    int dw = (g->w * scale_pm + 500) / 1000;
+    int dh = (g->h * scale_pm + 500) / 1000;
+    if (dw <= 0 || dh <= 0) return;
+    for (int dy = 0; dy < dh; dy++) {
+        int sy = dy * g->h / dh;
+        for (int dx = 0; dx < dw; dx++) {
+            int sx = dx * g->w / dw;
+            uint8_t a = mask[sy * g->w + sx];
+            if (!a) continue;
+            blend_ls_px(x + dx, y + dy, color, (a * alpha) / 255);
+        }
+    }
+}
+
+static int custom_time_scale_pm(void)
+{
+    switch (g_cfg.time_size) {
+    case 1: return 820;
+    case 2: return 1000;
+    case 3: return 1080;
+    case 4: return 1160;
+    default: return 1000;
+    }
+}
+
+static void home_weather_start(void);
+
+static void render_custom_clock(void)
+{
+    /* 自定义时钟需要天气数据：无论是否打开过自定义桌面，首次显示时启动天气线程 */
+    home_weather_start();
+    const clock_theme_t *th = &g_themes[STYLE_CUSTOM];
+    time_t now = time(NULL);
+    time_t local = (time_t)((long long)now + (long long)g_cfg.utc_offset * 3600);
+    struct tm tmv;
+    gmtime_r(&local, &tmv);
+    int hour = tmv.tm_hour, minute = tmv.tm_min, second = tmv.tm_sec;
+    int year = tmv.tm_year + 1900, month = tmv.tm_mon + 1, mday = tmv.tm_mday, wday = tmv.tm_wday;
+    int charging = 0;
+    int pct = read_battery_pct(&charging);
+    int wifi = read_wifi_connected();
+
+    /* 时间：与自定义桌面共用 gb2312.ttf UI 字体 */
+    char hms[12];
+    if (g_cfg.show_seconds)
+        snprintf(hms, sizeof(hms), "%02d:%02d:%02d", hour, minute, second);
+    else
+        snprintf(hms, sizeof(hms), "%02d:%02d", hour, minute);
+    int fsize;
+    switch (g_cfg.time_size) {
+    case 1: fsize = 120; break;
+    case 2: fsize = 152; break;
+    case 3: fsize = 194; break;
+    case 4: fsize = 224; break;
+    default: fsize = 170; break;
+    }
+    int totalW = ui_text_width_nocache(hms, fsize);
+    if (totalW > 752 && totalW > 0) {
+        fsize = fsize * 752 / totalW;
+        if (fsize < 64) fsize = 64;
+        totalW = ui_text_width_nocache(hms, fsize);
+        while (totalW > 752 && fsize > 60) {
+            fsize--;
+            totalW = ui_text_width_nocache(hms, fsize);
+        }
+    }
+    int time_cy = 226;
+    int top_y = time_cy - (int)(fsize * 0.52f);
+    int weight = g_cfg.time_font;
+    if (weight < 0 || weight > 2) weight = 0;
+    uint16_t custom_col = g_cfg.time_color ? (uint16_t)g_cfg.time_color : 0;
+    uint16_t col_digit = custom_col ? custom_col : th->col_time;
+    uint16_t col_colon = custom_col ? custom_col : th->col_accent;
+    /* 冒号视觉中心对齐数字，并水平居中于其间隔 */
+    int colon_dy = ui_glyph_vcenter_delta('0', ':', fsize);
+    int colon_dx = ui_glyph_hcenter_delta(':', fsize);
+    int penX = 400 - totalW / 2;
+    const char *pp = hms;
+    while (*pp) {
+        if (*pp == ':') {
+            ui_draw_text_weight(penX + colon_dx, top_y + colon_dy, ":", fsize, col_colon, weight);
+            penX += ui_text_width_nocache(":", fsize);
+            pp++;
+        } else {
+            char seg[4];
+            int si = 0;
+            while (*pp && *pp != ':' && si < 3) seg[si++] = *pp++;
+            seg[si] = '\0';
+            ui_draw_text_weight(penX, top_y, seg, fsize, col_digit, weight);
+            penX += ui_text_width_nocache(seg, fsize);
+        }
+    }
+
+    if (g_cfg.top_bar)
+        draw_custom_top_bar(th, year, month, mday, wday, pct, charging, wifi);
+    if (g_cfg.bottom_bar)
+        draw_custom_bottom_bar(th, year, month, mday, (long)now);
+
+    g_render_minute = hour * 60 + minute;
+    g_render_second = second;
+    g_render_date = (month * 100 + mday) * 10 + wday;
+    g_render_pct = pct;
+    g_render_wifi = wifi;
+    g_render_charging = charging;
+    g_render_style = g_cfg.style;
 }
 
 static void render_clock_page(void)
@@ -3813,6 +4950,12 @@ static void render_clock_page(void)
     const clock_theme_t *th = &g_themes[g_cfg.style];
     int style = (int)g_cfg.style;
     draw_style_background(style);
+
+    if (style == STYLE_CUSTOM) {
+        /* 自定义时钟：独立渲染，其他风格保持原样 */
+        render_custom_clock();
+        return;
+    }
 
     if (style == STYLE_AQUARIUM) {
         /* 纯观赏电子鱼缸：不绘制时间、日期、WiFi、电量等任何 HUD */
@@ -5389,6 +6532,85 @@ static int config_update_fields(int has_enabled, int enabled,
     return 0;
 }
 
+static int config_update_display(const clock_cfg_t *nc)
+{
+    static const char *keys[22] = {
+        "TOP_BAR", "SHOW_WEATHER", "SHOW_CITY", "SHOW_DATE", "SHOW_WEEKDAY",
+        "SHOW_BATTERY", "SHOW_WIFI", "BOTTOM_BAR", "SHOW_LUNAR", "SHOW_SOLAR_TERM",
+        "SHOW_FESTIVAL", "SHOW_FESTIVAL_COUNTDOWN", "SHOW_NEXT_ALARM",
+        "TIME_FONT", "TIME_COLOR", "TIME_SIZE", "SHOW_SECONDS", "BOTTOM_FONT_SIZE", "CUSTOM_BG",
+        "BOX_COLOR", "BOX_ALPHA", NULL
+    };
+    char vals[21][24];
+    snprintf(vals[0], sizeof(vals[0]), "%d", nc->top_bar ? 1 : 0);
+    snprintf(vals[1], sizeof(vals[1]), "%d", nc->show_weather ? 1 : 0);
+    snprintf(vals[2], sizeof(vals[2]), "%d", nc->show_city ? 1 : 0);
+    snprintf(vals[3], sizeof(vals[3]), "%d", nc->show_date ? 1 : 0);
+    snprintf(vals[4], sizeof(vals[4]), "%d", nc->show_weekday ? 1 : 0);
+    snprintf(vals[5], sizeof(vals[5]), "%d", nc->show_battery ? 1 : 0);
+    snprintf(vals[6], sizeof(vals[6]), "%d", nc->show_wifi ? 1 : 0);
+    snprintf(vals[7], sizeof(vals[7]), "%d", nc->bottom_bar ? 1 : 0);
+    snprintf(vals[8], sizeof(vals[8]), "%d", nc->show_lunar ? 1 : 0);
+    snprintf(vals[9], sizeof(vals[9]), "%d", nc->show_solar_term ? 1 : 0);
+    snprintf(vals[10], sizeof(vals[10]), "%d", nc->show_festival ? 1 : 0);
+    snprintf(vals[11], sizeof(vals[11]), "%d", nc->show_festival_countdown ? 1 : 0);
+    snprintf(vals[12], sizeof(vals[12]), "%d", nc->show_next_alarm ? 1 : 0);
+    snprintf(vals[13], sizeof(vals[13]), "%d", nc->time_font);
+    snprintf(vals[14], sizeof(vals[14]), "%d", nc->time_color);
+    snprintf(vals[15], sizeof(vals[15]), "%d", nc->time_size);
+    snprintf(vals[16], sizeof(vals[16]), "%d", nc->show_seconds ? 1 : 0);
+    snprintf(vals[17], sizeof(vals[17]), "%d", nc->bottom_font_size);
+    snprintf(vals[18], sizeof(vals[18]), "%d", nc->custom_bg);
+    snprintf(vals[19], sizeof(vals[19]), "%d", nc->box_color);
+    snprintf(vals[20], sizeof(vals[20]), "%d", nc->box_alpha);
+
+    char buf[4096];
+    int n = 0;
+    int fd = open(g_cfg_path, O_RDONLY);
+    if (fd >= 0) {
+        n = (int)read(fd, buf, sizeof(buf) - 1);
+        close(fd);
+    }
+    if (n < 0) n = 0;
+    buf[n] = '\0';
+    char out[4800];
+    int o = 0;
+    int written[21] = {0};
+    char *save = NULL;
+    char *line = strtok_r(buf, "\n", &save);
+    while (line) {
+        int matched = 0;
+        for (int k = 0; k < 21; k++) {
+            if (cfg_line_key(line, keys[k])) {
+                o += snprintf(out + o, sizeof(out) - (size_t)o, "%s=%s\n", keys[k], vals[k]);
+                written[k] = 1;
+                matched = 1;
+                break;
+            }
+        }
+        if (!matched)
+            o += snprintf(out + o, sizeof(out) - (size_t)o, "%s\n", line);
+        if (o >= (int)sizeof(out) - 64) break;
+        line = strtok_r(NULL, "\n", &save);
+    }
+    for (int k = 0; k < 21; k++) {
+        if (!written[k] && o < (int)sizeof(out) - 64)
+            o += snprintf(out + o, sizeof(out) - (size_t)o, "%s=%s\n", keys[k], vals[k]);
+    }
+    char tmp[300];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", g_cfg_path);
+    int wfd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (wfd < 0) return -1;
+    int wn = (int)write(wfd, out, (size_t)o);
+    fsync(wfd);
+    close(wfd);
+    if (wn != o) { unlink(tmp); return -1; }
+    if (rename(tmp, g_cfg_path) != 0) { unlink(tmp); return -1; }
+    load_config();
+    if (g_state == ST_CLOCK) render_clock_into_fb();
+    return 0;
+}
+
 /* ---------------- 机器端设置界面（触摸操作） ---------------- */
 #define UI_FONT_PATH "/usr/local/resource/gb2312.ttf"
 
@@ -5528,6 +6750,142 @@ static void ui_draw_text_centered(int cx, int top_y, const char *s, int size, ui
 {
     int w = ui_text_width(s, size);
     ui_draw_text(cx - w / 2, top_y, s, size, color);
+}
+
+static int ui_text_width_nocache(const char *s, int size)
+{
+    if (!ui_font_load()) return 0;
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    int w = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = ui_utf8_next(&p);
+        if (!cp) break;
+        int gi = stbtt_FindGlyphIndex(&g_ui_font, (int)cp);
+        int adv = 0, lsb = 0;
+        stbtt_GetGlyphHMetrics(&g_ui_font, gi, &adv, &lsb);
+        w += (int)(adv * scale + 0.5f);
+    }
+    return w;
+}
+
+static void ui_draw_text_clip_rect(int x, int top_y, const char *s, int size, uint16_t color,
+                                   int clip_x0, int clip_x1)
+{
+    if (!ui_font_load()) return;
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    int asc = 0, desc = 0, lg = 0;
+    stbtt_GetFontVMetrics(&g_ui_font, &asc, &desc, &lg);
+    int baseline = top_y + (int)(asc * scale + 0.5f);
+    int pen = x;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = ui_utf8_next(&p);
+        if (!cp) break;
+        ui_glyph_t *g = ui_get_glyph((int)cp, size);
+        if (!g) continue;
+        if (g->bmp && g->w > 0 && g->h > 0) {
+            for (int gy = 0; gy < g->h; gy++) {
+                for (int gx = 0; gx < g->w; gx++) {
+                    int a = g->bmp[gy * g->w + gx];
+                    if (a <= 12) continue;
+                    int px = pen + g->xoff + gx;
+                    if (px < clip_x0 || px >= clip_x1) continue;
+                    blend_ls_px(px, baseline + g->yoff + gy, color, a);
+                }
+            }
+        }
+        pen += (int)(g->adv * scale + 0.5f);
+    }
+}
+
+static void ui_draw_text_weight(int x, int top_y, const char *s, int size, uint16_t color, int weight)
+{
+    if (!ui_font_load()) return;
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    int asc = 0, desc = 0, lg = 0;
+    stbtt_GetFontVMetrics(&g_ui_font, &asc, &desc, &lg);
+    int baseline = top_y + (int)(asc * scale + 0.5f);
+    int pen = x;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        uint32_t cp = ui_utf8_next(&p);
+        if (!cp) break;
+        ui_glyph_t *g = ui_get_glyph((int)cp, size);
+        if (!g) continue;
+        if (g->bmp && g->w > 0 && g->h > 0) {
+            if (weight == 2) {
+                /* 细体：按笔画内缩腐蚀边缘 */
+                int er = (size >= 120) ? 2 : 1;
+                for (int gy = 0; gy < g->h; gy++) {
+                    for (int gx = 0; gx < g->w; gx++) {
+                        int a = g->bmp[gy * g->w + gx];
+                        if (a <= 24) continue;
+                        if (gx < er || gx + er >= g->w || gy < er || gy + er >= g->h) continue;
+                        if (g->bmp[gy * g->w + (gx - er)] < 20 ||
+                            g->bmp[gy * g->w + (gx + er)] < 20 ||
+                            g->bmp[(gy - er) * g->w + gx] < 20 ||
+                            g->bmp[(gy + er) * g->w + gx] < 20) continue;
+                        blend_ls_px(pen + g->xoff + gx, baseline + g->yoff + gy, color, a);
+                    }
+                }
+            } else if (weight == 1) {
+                /* 粗体：多方向叠加加粗笔画 */
+                int r = size / 55;
+                if (r < 2) r = 2;
+                if (r > 6) r = 6;
+                static const int ox[3] = { 0, 0, 0 };
+                const int dx3[3] = { 0, r, 0 };
+                const int dy3[3] = { 0, 0, r };
+                (void)ox;
+                for (int k = 0; k < 3; k++) {
+                    int sx = dx3[k], sy = dy3[k];
+                    for (int gy = 0; gy < g->h; gy++) {
+                        for (int gx = 0; gx < g->w; gx++) {
+                            int a = g->bmp[gy * g->w + gx];
+                            if (a <= 12) continue;
+                            blend_ls_px(pen + g->xoff + gx + sx, baseline + g->yoff + gy + sy, color, a);
+                        }
+                    }
+                }
+            } else {
+                for (int gy = 0; gy < g->h; gy++) {
+                    for (int gx = 0; gx < g->w; gx++) {
+                        int a = g->bmp[gy * g->w + gx];
+                        if (a <= 12) continue;
+                        blend_ls_px(pen + g->xoff + gx, baseline + g->yoff + gy, color, a);
+                    }
+                }
+            }
+        }
+        pen += (int)(g->adv * scale + 0.5f);
+    }
+}
+
+static int ui_glyph_vcenter_delta(int ref_cp, int cp, int size)
+{
+    if (!ui_font_load()) return 0;
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    int asc = 0, desc = 0, lg = 0;
+    stbtt_GetFontVMetrics(&g_ui_font, &asc, &desc, &lg);
+    ui_glyph_t *gr = ui_get_glyph(ref_cp, size);
+    ui_glyph_t *g = ui_get_glyph(cp, size);
+    if (!gr || !g) return 0;
+    int base_px = (int)(asc * scale + 0.5f);
+    int ref_c = base_px + gr->yoff + gr->h / 2;
+    int cur_c = base_px + g->yoff + g->h / 2;
+    return ref_c - cur_c;
+}
+
+static int ui_glyph_hcenter_delta(int cp, int size)
+{
+    if (!ui_font_load()) return 0;
+    float scale = stbtt_ScaleForPixelHeight(&g_ui_font, (float)size);
+    ui_glyph_t *g = ui_get_glyph(cp, size);
+    if (!g) return 0;
+    int adv = (int)(g->adv * scale + 0.5f);
+    int vis_c = g->xoff + g->w / 2;
+    return adv / 2 - vis_c;
 }
 
 static void ui_fill_rect(int x, int y, int w, int h, uint16_t c)
@@ -5879,6 +7237,27 @@ static int wx_json_num(const char *json, const char *key, double *out)
     return 0;
 }
 
+static int wx_json_arr_num(const char *json, const char *key, double *out)
+{
+    char pat[80];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = json;
+    while ((p = strstr(p, pat)) != NULL) {
+        const char *q = p + strlen(pat);
+        while (*q == ' ' || *q == '\t' || *q == ':' || *q == '\r' || *q == '\n') q++;
+        if (*q != '[') { p += strlen(pat); continue; }
+        q++;
+        while (*q == ' ' || *q == '\t' || *q == '\r' || *q == '\n') q++;
+        if (*q == '"') q++;
+        char *end = NULL;
+        double v = strtod(q, &end);
+        if (!end || end == q) return -1;
+        *out = v;
+        return 0;
+    }
+    return -1;
+}
+
 static int wx_http_get(const char *host, const char *path, char *out, int out_sz)
 {
     char cmd[512];
@@ -5921,7 +7300,7 @@ static void weather_load_override(void)
     }
 }
 
-static int weather_fetch_once(char *city, int city_sz, char *cond, int cond_sz, char *temp, int temp_sz, char *hum, int hum_sz, int *code_out)
+static int weather_fetch_once(char *city, int city_sz, char *cond, int cond_sz, char *temp, int temp_sz, char *hum, int hum_sz, char *trange, int trange_sz, int *code_out)
 {
     double lat = 0, lon = 0;
     char cbuf[64] = "", rbuf[64] = "";
@@ -5940,11 +7319,11 @@ static int weather_fetch_once(char *city, int city_sz, char *cond, int cond_sz, 
         wx_json_str(loc, "regionName", rbuf, sizeof(rbuf));
         if (!cbuf[0]) snprintf(cbuf, sizeof(cbuf), "%s", rbuf[0] ? rbuf : "当前位置");
     }
-    char wpath[320];
+    char wpath[420];
     snprintf(wpath, sizeof(wpath),
-             "/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,weather_code&timezone=auto",
+             "/v1/forecast?latitude=%.4f&longitude=%.4f&current=temperature_2m,relative_humidity_2m,weather_code&daily=temperature_2m_max,temperature_2m_min&forecast_days=1&timezone=auto",
              lat, lon);
-    char wx[2048];
+    char wx[3072];
     if (wx_http_get("api.open-meteo.com", wpath, wx, sizeof(wx)) != 0) return -1;
     const char *cur = strstr(wx, "\"current\"");
     if (!cur) cur = wx;
@@ -5968,6 +7347,17 @@ static int weather_fetch_once(char *city, int city_sz, char *cond, int cond_sz, 
     snprintf(city, (size_t)city_sz, "%s", cbuf);
     snprintf(cond, (size_t)cond_sz, "%s", cn);
     snprintf(temp, (size_t)temp_sz, "%d℃", (int)lround(t));
+    if (trange && trange_sz > 0) {
+        double tmax = 0, tmin = 0;
+        if (wx_json_arr_num(wx, "temperature_2m_max", &tmax) == 0 &&
+            wx_json_arr_num(wx, "temperature_2m_min", &tmin) == 0) {
+            int lo = (int)lround(tmin), hi = (int)lround(tmax);
+            if (lo > hi) { int tt = lo; lo = hi; hi = tt; }
+            snprintf(trange, (size_t)trange_sz, "%d~%d℃", lo, hi);
+        } else {
+            snprintf(trange, (size_t)trange_sz, "%s", temp);
+        }
+    }
     if (h > 0) snprintf(hum, (size_t)hum_sz, "%d%%", (int)lround(h));
     else hum[0] = '\0';
     if (code_out) *code_out = ic;
@@ -5982,20 +7372,21 @@ static void *weather_thread(void *arg)
             sleep(30);
             continue;
         }
-        char city[48], cond[32], temp[24], hum[16];
+        char city[48], cond[32], temp[24], hum[16], trange[24];
         int code = -1;
-        int ok = (weather_fetch_once(city, sizeof(city), cond, sizeof(cond), temp, sizeof(temp), hum, sizeof(hum), &code) == 0);
+        int ok = (weather_fetch_once(city, sizeof(city), cond, sizeof(cond), temp, sizeof(temp), hum, sizeof(hum), trange, sizeof(trange), &code) == 0);
         if (ok) {
             pthread_mutex_lock(&g_weather_mutex);
             snprintf(g_weather_city, sizeof(g_weather_city), "%s", city);
             snprintf(g_weather_cond, sizeof(g_weather_cond), "%s", cond);
             snprintf(g_weather_temp, sizeof(g_weather_temp), "%s", temp);
+            snprintf(g_weather_temp_range, sizeof(g_weather_temp_range), "%s", trange);
             snprintf(g_weather_hum, sizeof(g_weather_hum), "%s", hum);
             g_weather_code = code;
             g_weather_valid = 1;
             pthread_mutex_unlock(&g_weather_mutex);
             g_weather_update_pending = 1;
-            log_msg("weather updated: %s %s %s hum=%s code=%d", city, cond, temp, hum, code);
+            log_msg("weather updated: %s %s %s range=%s hum=%s code=%d", city, cond, temp, trange, hum, code);
         } else {
             log_msg("weather fetch failed, retry in 120s");
         }
@@ -8389,7 +9780,7 @@ static const char *state_id_name(state_t st)
 
 static void web_api_status(int fd)
 {
-    char out[1024];
+    char out[2048];
     char name[128];
     json_escape_basic(g_themes[g_cfg.style].name, name, sizeof(name));
     int charging = 0;
@@ -8405,6 +9796,12 @@ static void web_api_status(int fd)
              "\"state\":\"%s\",\"clock_active\":%d,\"screen_off\":%d,"
              "\"low_power\":%d,\"sleeping\":%d,\"low_battery\":%d,\"critical_battery\":%d,"
              "\"sleep_mode\":%d,\"low_power_sec\":%d,"
+             "\"top_bar\":%d,\"show_weather\":%d,\"show_city\":%d,"
+             "\"show_date\":%d,\"show_weekday\":%d,\"show_battery\":%d,\"show_wifi\":%d,"
+             "\"bottom_bar\":%d,\"show_lunar\":%d,\"show_solar_term\":%d,"
+             "\"show_festival\":%d,\"show_festival_countdown\":%d,\"show_next_alarm\":%d,"
+             "\"time_font\":%d,\"time_color\":%d,\"time_size\":%d,\"show_seconds\":%d,\"bottom_font_size\":%d,\"custom_bg\":%d,"
+             "\"box_color\":%d,\"box_alpha\":%d,"
              "\"pct\":%d,\"charging\":%d,\"wifi\":%d}",
              g_themes[g_cfg.style].id, name,
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.clock_always, g_cfg.voice_end_sec,
@@ -8413,6 +9810,12 @@ static void web_api_status(int fd)
              state_id_name(g_state), g_state == ST_CLOCK ? 1 : 0, g_state == ST_SCREEN_OFF ? 1 : 0,
              g_sleep_active ? 1 : 0, g_sleep_active ? 1 : 0, low_bat, crit_bat,
              g_cfg.sleep_mode, g_cfg.low_power_sec,
+             g_cfg.top_bar, g_cfg.show_weather, g_cfg.show_city,
+             g_cfg.show_date, g_cfg.show_weekday, g_cfg.show_battery, g_cfg.show_wifi,
+             g_cfg.bottom_bar, g_cfg.show_lunar, g_cfg.show_solar_term,
+             g_cfg.show_festival, g_cfg.show_festival_countdown, g_cfg.show_next_alarm,
+             g_cfg.time_font, g_cfg.time_color, g_cfg.time_size, g_cfg.show_seconds ? 1 : 0, g_cfg.bottom_font_size, g_cfg.custom_bg,
+             g_cfg.box_color, g_cfg.box_alpha,
              pct, charging ? 1 : 0, wifi ? 1 : 0);
     web_send_json(fd, "200 OK", out);
 }
@@ -8503,9 +9906,36 @@ static void web_api_config(int fd, const char *body)
     int has_pclock = json_get_int_field(body, "power_save_clock_sec", &power_clock);
     int has_sleep = json_get_int_field(body, "sleep_mode", &sleep_mode);
     int has_lpsec = json_get_int_field(body, "low_power_sec", &low_power_sec);
+    int top_bar = 0, show_weather = 0, show_city = 0, show_date = 0, show_weekday = 0;
+    int show_battery = 0, show_wifi = 0, bottom_bar = 0, show_lunar = 0, show_solar_term = 0;
+    int show_festival = 0, show_festival_countdown = 0, show_next_alarm = 0;
+    int time_font = 0, time_color = 0, time_size = 0, show_seconds = 0, bottom_font_size = 0, custom_bg = 0, box_color = 0, box_alpha = 0;
+    int has_top = json_get_int_field(body, "top_bar", &top_bar);
+    int has_wx = json_get_int_field(body, "show_weather", &show_weather);
+    int has_city = json_get_int_field(body, "show_city", &show_city);
+    int has_date = json_get_int_field(body, "show_date", &show_date);
+    int has_wd = json_get_int_field(body, "show_weekday", &show_weekday);
+    int has_batt = json_get_int_field(body, "show_battery", &show_battery);
+    int has_wifi = json_get_int_field(body, "show_wifi", &show_wifi);
+    int has_bot = json_get_int_field(body, "bottom_bar", &bottom_bar);
+    int has_lunar = json_get_int_field(body, "show_lunar", &show_lunar);
+    int has_term = json_get_int_field(body, "show_solar_term", &show_solar_term);
+    int has_fest = json_get_int_field(body, "show_festival", &show_festival);
+    int has_cd = json_get_int_field(body, "show_festival_countdown", &show_festival_countdown);
+    int has_alarm = json_get_int_field(body, "show_next_alarm", &show_next_alarm);
+    int has_tfont = json_get_int_field(body, "time_font", &time_font);
+    int has_tcolor = json_get_int_field(body, "time_color", &time_color);
+    int has_tsize = json_get_int_field(body, "time_size", &time_size);
+    int has_sec = json_get_int_field(body, "show_seconds", &show_seconds);
+    int has_bfs = json_get_int_field(body, "bottom_font_size", &bottom_font_size);
+    int has_bg = json_get_int_field(body, "custom_bg", &custom_bg);
+    int has_bcol = json_get_int_field(body, "box_color", &box_color);
+    int has_balpha = json_get_int_field(body, "box_alpha", &box_alpha);
+    int has_any_extra = has_top || has_wx || has_city || has_date || has_wd || has_batt || has_wifi ||
+        has_bot || has_lunar || has_term || has_fest || has_cd || has_alarm || has_tfont || has_tcolor || has_tsize || has_sec || has_bfs || has_bg || has_bcol || has_balpha;
     if (!has_en && !has_idle && !has_clock && !has_always && !has_voice &&
         !has_psave && !has_ppct && !has_pbright && !has_pclock && !has_chat &&
-        !has_sleep && !has_lpsec) {
+        !has_sleep && !has_lpsec && !has_any_extra) {
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"no config fields\"}");
         return;
     }
@@ -8557,6 +9987,20 @@ static void web_api_config(int fd, const char *body)
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"low_power_sec out of range 0-3600\"}");
         return;
     }
+    if ((has_top && (top_bar < 0 || top_bar > 1)) || (has_wx && (show_weather < 0 || show_weather > 1)) ||
+        (has_city && (show_city < 0 || show_city > 1)) || (has_date && (show_date < 0 || show_date > 1)) ||
+        (has_wd && (show_weekday < 0 || show_weekday > 1)) || (has_batt && (show_battery < 0 || show_battery > 1)) ||
+        (has_wifi && (show_wifi < 0 || show_wifi > 1)) || (has_bot && (bottom_bar < 0 || bottom_bar > 1)) ||
+        (has_lunar && (show_lunar < 0 || show_lunar > 1)) || (has_term && (show_solar_term < 0 || show_solar_term > 1)) ||
+        (has_fest && (show_festival < 0 || show_festival > 1)) || (has_cd && (show_festival_countdown < 0 || show_festival_countdown > 1)) ||
+        (has_alarm && (show_next_alarm < 0 || show_next_alarm > 1)) ||
+        (has_tfont && (time_font < 0 || time_font > 2)) || (has_tcolor && (time_color < 0 || time_color > 65535)) ||
+        (has_tsize && (time_size < 0 || time_size > 4)) || (has_sec && (show_seconds < 0 || show_seconds > 1)) ||
+        (has_bfs && (bottom_font_size < 0 || bottom_font_size > 4)) || (has_bg && (custom_bg < 0 || custom_bg > 4)) ||
+        (has_bcol && (box_color < 0 || box_color > 65535)) || (has_balpha && (box_alpha < 0 || box_alpha > 100))) {
+        web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"display config out of range\"}");
+        return;
+    }
     int any_power = has_psave || has_ppct || has_pbright || has_pclock;
     if (config_update_fields(has_en, enabled, has_idle, idle, has_clock, clock,
                              has_voice, voice, 0, NULL,
@@ -8571,18 +10015,58 @@ static void web_api_config(int fd, const char *body)
         web_send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save config failed\"}");
         return;
     }
-    char resp[1024];
+    if (has_any_extra) {
+        clock_cfg_t nc = g_cfg;
+        if (has_top) nc.top_bar = top_bar ? 1 : 0;
+        if (has_wx) nc.show_weather = show_weather ? 1 : 0;
+        if (has_city) nc.show_city = show_city ? 1 : 0;
+        if (has_date) nc.show_date = show_date ? 1 : 0;
+        if (has_wd) nc.show_weekday = show_weekday ? 1 : 0;
+        if (has_batt) nc.show_battery = show_battery ? 1 : 0;
+        if (has_wifi) nc.show_wifi = show_wifi ? 1 : 0;
+        if (has_bot) nc.bottom_bar = bottom_bar ? 1 : 0;
+        if (has_lunar) nc.show_lunar = show_lunar ? 1 : 0;
+        if (has_term) nc.show_solar_term = show_solar_term ? 1 : 0;
+        if (has_fest) nc.show_festival = show_festival ? 1 : 0;
+        if (has_cd) nc.show_festival_countdown = show_festival_countdown ? 1 : 0;
+        if (has_alarm) nc.show_next_alarm = show_next_alarm ? 1 : 0;
+        if (has_tfont) nc.time_font = time_font;
+        if (has_tcolor) nc.time_color = time_color;
+        if (has_tsize) nc.time_size = time_size;
+        if (has_sec) nc.show_seconds = show_seconds ? 1 : 0;
+        if (has_bfs) nc.bottom_font_size = bottom_font_size;
+        if (has_bg) nc.custom_bg = custom_bg;
+        if (has_bcol) nc.box_color = box_color;
+        if (has_balpha) nc.box_alpha = box_alpha;
+        if (config_update_display(&nc) != 0) {
+            web_send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save display config failed\"}");
+            return;
+        }
+    }
+    char resp[2048];
     snprintf(resp, sizeof(resp),
              "{\"ok\":true,\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,"
              "\"clock_always\":%d,\"voice_end_sec\":%d,"
              "\"power_save\":%d,\"power_save_pct\":%d,"
              "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
-             "\"sleep_mode\":%d,\"low_power_sec\":%d}",
+             "\"sleep_mode\":%d,\"low_power_sec\":%d,"
+             "\"top_bar\":%d,\"show_weather\":%d,\"show_city\":%d,"
+             "\"show_date\":%d,\"show_weekday\":%d,\"show_battery\":%d,\"show_wifi\":%d,"
+             "\"bottom_bar\":%d,\"show_lunar\":%d,\"show_solar_term\":%d,"
+             "\"show_festival\":%d,\"show_festival_countdown\":%d,\"show_next_alarm\":%d,"
+             "\"time_font\":%d,\"time_color\":%d,\"time_size\":%d,\"show_seconds\":%d,\"bottom_font_size\":%d,\"custom_bg\":%d,"
+             "\"box_color\":%d,\"box_alpha\":%d}",
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec,
              g_cfg.clock_always, g_cfg.voice_end_sec,
              g_cfg.power_save, g_cfg.power_save_pct,
              g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
-             g_cfg.sleep_mode, g_cfg.low_power_sec);
+             g_cfg.sleep_mode, g_cfg.low_power_sec,
+             g_cfg.top_bar, g_cfg.show_weather, g_cfg.show_city,
+             g_cfg.show_date, g_cfg.show_weekday, g_cfg.show_battery, g_cfg.show_wifi,
+             g_cfg.bottom_bar, g_cfg.show_lunar, g_cfg.show_solar_term,
+             g_cfg.show_festival, g_cfg.show_festival_countdown, g_cfg.show_next_alarm,
+             g_cfg.time_font, g_cfg.time_color, g_cfg.time_size, g_cfg.show_seconds ? 1 : 0, g_cfg.bottom_font_size, g_cfg.custom_bg,
+             g_cfg.box_color, g_cfg.box_alpha);
     log_msg("web config saved: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d VOICE_END_SEC=%d",
             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec);
     web_send_json(fd, "200 OK", resp);
@@ -9543,6 +11027,17 @@ int main(int argc, char **argv)
                 }
                 if (!low_power_now && aquarium && now - g_aq_last_ms >= 200) {
                     g_aq_last_ms = now;
+                    render_clock_into_fb();
+                }
+                int custom_clk = ((int)g_cfg.style == STYLE_CUSTOM);
+                if (!low_power_now && custom_clk && now - g_alarm_check_ms >= 1500) {
+                    g_alarm_check_ms = now;
+                    if (next_alarm_refresh((long)time(NULL)))
+                        render_clock_into_fb();
+                }
+                if (!low_power_now && custom_clk && g_bottom_marquee_active &&
+                    now - g_marquee_last_tick_ms >= 100) {
+                    g_marquee_last_tick_ms = now;
                     render_clock_into_fb();
                 }
             }

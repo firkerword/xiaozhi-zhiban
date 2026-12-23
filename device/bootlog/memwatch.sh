@@ -51,7 +51,7 @@ kernel_detail() {
 }
 launcher_pids() { pidof launcher 2>/dev/null; }
 rss_summary() {
-    awk '/^Name:[ \t]/{n=$2} /^VmRSS:/{r[n]+=$2} END{printf "launcher=%dk sair=%dk xclock=%dk msg=%dk audio=%dk", r["launcher"], r["sair_main"], r["xclock"], r["msg_server"], r["audio_service"]}' /proc/[0-9]*/status 2>/dev/null
+    awk '/^Name:[ \t]/{n=$2} /^VmRSS:/{r[n]+=$2} END{printf "launcher=%dk sair=%dk xclock=%dk msg=%dk audio=%dk wifi=%dk webd=%dk adbd=%dk mqtt=%dk smart=%dk music=%dk olm=%dk", r["launcher"], r["sair_main"], r["xclock"], r["msg_server"], r["audio_service"], r["wifiNetd"], r["xwebd"], r["adbd"], r["mqtt_handle"], r["smart_player"], r["music_player"], r["olmedia_service"]}' /proc/[0-9]*/status 2>/dev/null
 }
 # Scan /proc with shell builtins only (no fork per process). Mark core wake/UI/audio
 # and manager-watched modules OOM_SCORE_ADJ_MIN (-1000) so kernel OOM can never kill
@@ -67,7 +67,7 @@ tune_oom() {
                 target=-1000 ;;
             mqtt_custom_ser|xwebd)
                 target=-500 ;;
-            init|memwatch.sh|xclock|eventlogd)
+            init|memwatch.sh|boot_diag.sh|power_evt.sh|xclock|eventlogd)
                 target=-300 ;;
             adbd)
                 target=300 ;;
@@ -139,7 +139,7 @@ while true; do
         alert="LOW_MEM"
     fi
     if [ -n "$alert" ]; then
-        if [ $((now - last_alert)) -ge 60 ]; then
+        if [ $((now - last_alert)) -ge 30 ]; then
             last_alert=$now
             detail=$(rss_summary)
             kdetail=$(kernel_detail)

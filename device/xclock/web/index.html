@@ -127,7 +127,7 @@
         <span class="switch-field"><span id="cfgSleepModeTxt">启用休眠模式</span><input id="cfgSleepMode" class="switch" type="checkbox" checked></span>
       </label>
       <label class="field">休眠等待（秒）
-        <input id="cfgSleepSec" type="number" min="5" max="3600" step="1" placeholder="60">
+        <input id="cfgSleepSec" type="number" min="0" max="3600" step="1" placeholder="0">
       </label>
       <label class="field">低电量省电
         <span class="switch-field"><span>低电量时省电显示</span><input id="cfgPowerSave" class="switch" type="checkbox" checked></span>
@@ -161,6 +161,118 @@
     <div class="settings-actions">
       <button class="btn primary" id="btnSaveCfg">保存时间设置</button>
       <span class="meta">保存后立即生效并写入设备配置</span>
+    </div>
+  </section>
+
+  <section class="settings" id="displayCfgSection">
+    <h2>自定义时钟设置</h2>
+    <p class="meta" style="margin:-4px 0 10px">以下设置仅对「自定义时钟」风格生效，其他时钟风格保持原样。</p>
+    <div class="settings-grid">
+      <label class="field">时钟背景
+        <select id="cfgCustomBg">
+          <option value="0">深蓝渐变</option>
+          <option value="1">极光青绿</option>
+          <option value="2">霓虹夜色</option>
+          <option value="3">暖霞暮色</option>
+          <option value="4">翡翠森绿</option>
+        </select>
+      </label>
+      <label class="field">顶部状态栏
+        <span class="switch-field"><span id="cfgTopBarTxt">显示</span><input id="cfgTopBar" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowWeather">天气
+        <span class="switch-field"><span>显示天气</span><input id="cfgShowWeather" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowCity">城市名
+        <span class="switch-field"><span>显示城市</span><input id="cfgShowCity" class="switch" type="checkbox"></span>
+      </label>
+      <label class="field" id="wrapShowDate">阳历日期
+        <span class="switch-field"><span>显示日期</span><input id="cfgShowDate" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowWeekday">星期
+        <span class="switch-field"><span>显示星期</span><input id="cfgShowWeekday" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowBattery">电池
+        <span class="switch-field"><span>显示电量</span><input id="cfgShowBattery" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowWifi">WiFi
+        <span class="switch-field"><span>显示 WiFi</span><input id="cfgShowWifi" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field">底部信息栏
+        <span class="switch-field"><span id="cfgBottomBarTxt">显示</span><input id="cfgBottomBar" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowLunar">农历
+        <span class="switch-field"><span>显示农历</span><input id="cfgShowLunar" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowTerm">节气
+        <span class="switch-field"><span>显示节气</span><input id="cfgShowSolarTerm" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowFestival">节日
+        <span class="switch-field"><span>显示节日</span><input id="cfgShowFestival" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowCountdown">节日倒计时
+        <span class="switch-field"><span>显示倒计时</span><input id="cfgShowFestivalCountdown" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field" id="wrapShowNextAlarm">下次闹钟
+        <span class="switch-field"><span>显示下次闹钟</span><input id="cfgShowNextAlarm" class="switch" type="checkbox" checked></span>
+      </label>
+      <label class="field">时间显秒
+        <span class="switch-field"><span>显示秒数</span><input id="cfgShowSeconds" class="switch" type="checkbox"></span>
+      </label>
+      <label class="field">时间字体
+        <select id="cfgTimeFont">
+          <option value="0">标准数字</option>
+          <option value="1">粗体数字</option>
+          <option value="2">细体数字</option>
+        </select>
+      </label>
+      <label class="field">时间大小
+        <select id="cfgTimeSize">
+          <option value="0">默认</option>
+          <option value="1">小</option>
+          <option value="2">标准</option>
+          <option value="3">大</option>
+          <option value="4">超大</option>
+        </select>
+      </label>
+      <label class="field">底部字号
+        <select id="cfgBottomFontSize">
+          <option value="0">默认</option>
+          <option value="1">小</option>
+          <option value="2">标准</option>
+          <option value="3">大</option>
+          <option value="4">超大</option>
+        </select>
+      </label>
+      <label class="field" id="wrapBoxColor">
+        <span>文本框颜色</span>
+        <input id="cfgBoxColor" type="color" value="#081839" style="padding:3px 6px">
+      </label>
+      <label class="field">
+        <span>文本框透明度 <b id="cfgBoxAlphaTxt">60%</b></span>
+        <input id="cfgBoxAlpha" type="range" min="0" max="100" step="1" value="60" style="width:100%;accent-color:#5ad6ff">
+      </label>
+      <label class="field" id="wrapTimeColor" style="grid-column:1/-1">
+        <span>时间颜色 <b id="cfgTimeColorTxt">跟随主题</b></span>
+        <input id="cfgTimeColorFollow" type="checkbox" checked style="display:none">
+        <div class="time-color-row" style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;width:100%;margin:4px 0">
+          <button type="button" class="time-color-swatch" data-color="#ffffff" title="白色" style="width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:#ffffff;cursor:pointer;padding:0;flex:0 0 auto"></button>
+          <button type="button" class="time-color-swatch" data-color="#fff1cc" title="暖白" style="width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:#fff1cc;cursor:pointer;padding:0;flex:0 0 auto"></button>
+          <button type="button" class="time-color-swatch" data-color="#bfe8ff" title="冰蓝" style="width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:#bfe8ff;cursor:pointer;padding:0;flex:0 0 auto"></button>
+          <button type="button" class="time-color-swatch" data-color="#5ad6ff" title="青蓝" style="width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:#5ad6ff;cursor:pointer;padding:0;flex:0 0 auto"></button>
+          <button type="button" class="time-color-swatch" data-color="#9cffd6" title="薄荷绿" style="width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:#9cffd6;cursor:pointer;padding:0;flex:0 0 auto"></button>
+          <button type="button" class="time-color-swatch" data-color="#ffd166" title="暖黄" style="width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:#ffd166;cursor:pointer;padding:0;flex:0 0 auto"></button>
+          <button type="button" class="time-color-swatch" data-color="#ff9f80" title="橙粉" style="width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:#ff9f80;cursor:pointer;padding:0;flex:0 0 auto"></button>
+          <button type="button" class="time-color-swatch" data-color="#d6b8ff" title="淡紫" style="width:26px;height:26px;border-radius:50%;border:2px solid rgba(255,255,255,.35);background:#d6b8ff;cursor:pointer;padding:0;flex:0 0 auto"></button>
+          <button type="button" class="time-color-swatch" data-follow="1" title="使用自定义主题默认颜色" style="height:26px;padding:0 10px;border-radius:13px;border:1px solid rgba(255,255,255,.35);background:rgba(255,255,255,.08);color:#e8f4ff;font-size:12px;cursor:pointer;flex:0 0 auto">默认</button>
+          <input id="cfgTimeColor" type="color" value="#ffffff" title="自定义颜色" style="width:44px;height:28px;padding:1px 2px;border-radius:8px;flex:0 0 auto;cursor:pointer">
+        </div>
+      </label>
+    </div>
+    <div class="settings-actions">
+      <button class="btn primary" id="btnSaveDisplay">保存自定义时钟设置</button>
+      <button class="btn" id="btnCancelDisplay" disabled>取消修改</button>
+      <span class="meta" id="displayMeta">仅“自定义时钟”风格生效；保存后立即刷新</span>
     </div>
   </section>
 
@@ -208,6 +320,7 @@
 <script>
 let state = { styles: [], current: '' };
 let busy = false;
+let displayDirty = false;
 
 function $(id){ return document.getElementById(id); }
 
@@ -292,6 +405,8 @@ function render(){
   if($('cfgPowerBright')) $('cfgPowerBright').value = powerBrightPct;
   if($('powerBrightPct')) $('powerBrightPct').textContent = powerBrightPct + '%';
   if($('cfgPowerClock')) $('cfgPowerClock').value = state.power_save_clock_sec ?? 10;
+  applyDisplayState();
+  syncDisplayUi();
   updatePowerUi();
   const grid = $('grid');
   grid.innerHTML = '';
@@ -355,7 +470,7 @@ async function saveConfig(){
     enabled: $('cfgEnabled').checked ? 1 : 0,
     clock_always: $('cfgClockAlways').checked ? 1 : 0,
     sleep_mode: $('cfgSleepMode').checked ? 1 : 0,
-    low_power_sec: Math.max(5, Math.min(3600, Number($('cfgSleepSec').value) || 60)),
+    low_power_sec: Math.max(0, Math.min(3600, Number($('cfgSleepSec').value) || 0)),
     power_save: $('cfgPowerSave').checked ? 1 : 0,
     power_save_pct: Number($('cfgPowerPct').value),
     power_save_bright: Math.max(10, Math.min(900, Math.round(Number($('cfgPowerBright').value) * 9))),
@@ -382,9 +497,155 @@ async function saveConfig(){
   }
 }
 
+function rgb565ToHex(v){
+  v = Number(v || 0);
+  var r = (v >> 11) & 31, g = (v >> 5) & 63, b = v & 31;
+  r = Math.round(r * 255 / 31); g = Math.round(g * 255 / 63); b = Math.round(b * 255 / 31);
+  return '#' + [r,g,b].map(function(x){ return ('0' + x.toString(16)).slice(-2); }).join('');
+}
+function hexToRgb565(hex){
+  var m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if(!m) return 0xffffff;
+  var n = parseInt(m[1], 16);
+  var r = Math.round(((n >> 16) & 255) * 31 / 255);
+  var g = Math.round(((n >> 8) & 255) * 63 / 255);
+  var b = Math.round((n & 255) * 31 / 255);
+  return (r << 11) | (g << 5) | b;
+}
+function applyDisplayState(){
+  if($('cfgTopBar')) $('cfgTopBar').checked = Number(state.top_bar ?? 1) !== 0;
+  if($('cfgShowWeather')) $('cfgShowWeather').checked = Number(state.show_weather ?? 1) !== 0;
+  if($('cfgShowCity')) $('cfgShowCity').checked = Number(state.show_city ?? 0) !== 0;
+  if($('cfgShowDate')) $('cfgShowDate').checked = Number(state.show_date ?? 1) !== 0;
+  if($('cfgShowWeekday')) $('cfgShowWeekday').checked = Number(state.show_weekday ?? 1) !== 0;
+  if($('cfgShowBattery')) $('cfgShowBattery').checked = Number(state.show_battery ?? 1) !== 0;
+  if($('cfgShowWifi')) $('cfgShowWifi').checked = Number(state.show_wifi ?? 1) !== 0;
+  if($('cfgBottomBar')) $('cfgBottomBar').checked = Number(state.bottom_bar ?? 1) !== 0;
+  if($('cfgShowLunar')) $('cfgShowLunar').checked = Number(state.show_lunar ?? 1) !== 0;
+  if($('cfgShowSolarTerm')) $('cfgShowSolarTerm').checked = Number(state.show_solar_term ?? 1) !== 0;
+  if($('cfgShowFestival')) $('cfgShowFestival').checked = Number(state.show_festival ?? 1) !== 0;
+  if($('cfgShowFestivalCountdown')) $('cfgShowFestivalCountdown').checked = Number(state.show_festival_countdown ?? 1) !== 0;
+  if($('cfgShowNextAlarm')) $('cfgShowNextAlarm').checked = Number(state.show_next_alarm ?? 1) !== 0;
+  if($('cfgTimeFont')) $('cfgTimeFont').value = String(state.time_font ?? 0);
+  if($('cfgTimeSize')) $('cfgTimeSize').value = String(state.time_size ?? 0);
+  if($('cfgBottomFontSize')) $('cfgBottomFontSize').value = String(state.bottom_font_size ?? 0);
+  if($('cfgCustomBg')) $('cfgCustomBg').value = String(state.custom_bg ?? 0);
+  if($('cfgBoxColor')) $('cfgBoxColor').value = rgb565ToHex(state.box_color == null ? 2247 : state.box_color);
+  if($('cfgBoxAlpha')) $('cfgBoxAlpha').value = String(state.box_alpha ?? 60);
+  if($('cfgTimeColorFollow')) $('cfgTimeColorFollow').checked = Number(state.time_color ?? 0) === 0;
+  if($('cfgTimeColor')) $('cfgTimeColor').value = rgb565ToHex(state.time_color || 0xffffff);
+  if($('cfgShowSeconds')) $('cfgShowSeconds').checked = Number(state.show_seconds ?? 0) !== 0;
+}
+function setDisplayDirty(dirty){
+  displayDirty = !!dirty;
+  if($('btnCancelDisplay')) $('btnCancelDisplay').disabled = !displayDirty;
+  if($('displayMeta')) $('displayMeta').textContent = displayDirty ? '有未保存的修改' : '仅“自定义时钟”风格生效；保存后立即刷新';
+}
+function syncDisplayUi(){
+  var setDis = function(id, on){ var el = $(id); if(el) el.classList.toggle('disabled', !on); };
+  var top = $('cfgTopBar') ? $('cfgTopBar').checked : true;
+  var wx = $('cfgShowWeather') ? $('cfgShowWeather').checked : true;
+  ['wrapShowWeather','wrapShowDate','wrapShowWeekday','wrapShowBattery','wrapShowWifi'].forEach(function(id){ setDis(id, top); });
+  setDis('wrapShowCity', top && wx);
+  var bot = $('cfgBottomBar') ? $('cfgBottomBar').checked : true;
+  var fest = $('cfgShowFestival') ? $('cfgShowFestival').checked : true;
+  ['wrapShowLunar','wrapShowTerm','wrapShowFestival','wrapShowNextAlarm'].forEach(function(id){ setDis(id, bot); });
+  setDis('wrapShowCountdown', bot && fest);
+  var follow = $('cfgTimeColorFollow') ? $('cfgTimeColorFollow').checked : true;
+  if($('cfgTimeColorTxt')) $('cfgTimeColorTxt').textContent = follow ? '跟随主题' : '自定义';
+  var curCol = ($('cfgTimeColor') ? String($('cfgTimeColor').value || '') : '').toLowerCase();
+  var sws = document.querySelectorAll('.time-color-swatch');
+  for(var si = 0; si < sws.length; si++){
+    var sb = sws[si];
+    var act = sb.dataset.follow ? follow : (!follow && String(sb.dataset.color || '').toLowerCase() === curCol);
+    sb.style.outline = act ? '2px solid #5ad6ff' : 'none';
+    sb.style.outlineOffset = act ? '2px' : '0';
+  }
+  if($('cfgTopBarTxt')) $('cfgTopBarTxt').textContent = top ? '显示' : '关闭';
+  if($('cfgBottomBarTxt')) $('cfgBottomBarTxt').textContent = bot ? '显示' : '关闭';
+  if($('cfgBoxAlphaTxt') && $('cfgBoxAlpha')) $('cfgBoxAlphaTxt').textContent = $('cfgBoxAlpha').value + '%';
+}
+async function saveDisplayConfig(){
+  var btn = $('btnSaveDisplay');
+  if(!btn || btn.disabled) return;
+  var payload = {
+    top_bar: $('cfgTopBar').checked ? 1 : 0,
+    show_weather: $('cfgShowWeather').checked ? 1 : 0,
+    show_city: $('cfgShowCity').checked ? 1 : 0,
+    show_date: $('cfgShowDate').checked ? 1 : 0,
+    show_weekday: $('cfgShowWeekday').checked ? 1 : 0,
+    show_battery: $('cfgShowBattery').checked ? 1 : 0,
+    show_wifi: $('cfgShowWifi').checked ? 1 : 0,
+    bottom_bar: $('cfgBottomBar').checked ? 1 : 0,
+    show_lunar: $('cfgShowLunar').checked ? 1 : 0,
+    show_solar_term: $('cfgShowSolarTerm').checked ? 1 : 0,
+    show_festival: $('cfgShowFestival').checked ? 1 : 0,
+    show_festival_countdown: $('cfgShowFestivalCountdown').checked ? 1 : 0,
+    show_next_alarm: $('cfgShowNextAlarm').checked ? 1 : 0,
+    time_font: Number($('cfgTimeFont').value) || 0,
+    time_color: $('cfgTimeColorFollow').checked ? 0 : hexToRgb565($('cfgTimeColor').value),
+    time_size: Number($('cfgTimeSize').value) || 0,
+    show_seconds: $('cfgShowSeconds').checked ? 1 : 0,
+    bottom_font_size: Number($('cfgBottomFontSize').value) || 0,
+    custom_bg: Number($('cfgCustomBg').value) || 0,
+    box_color: hexToRgb565($('cfgBoxColor').value),
+    box_alpha: Math.max(0, Math.min(100, Number($('cfgBoxAlpha').value) || 0))
+  };
+  btn.disabled = true;
+  try{
+    var r = await fetch('/api/config', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    var data = await r.json();
+    if(!data.ok) throw new Error(data.error || '保存失败');
+    Object.assign(state, data);
+    setDisplayDirty(false);
+    render();
+    toast('自定义时钟设置已保存并生效');
+  }catch(e){ toast('保存失败: ' + e.message, true); }
+  finally{ btn.disabled = false; }
+}
 $('btnShow').addEventListener('click', showNow);
 $('btnRefresh').addEventListener('click', function(){ fetchStyles(); loadPowerStatus(); });
 $('btnSaveCfg').addEventListener('click', saveConfig);
+if($('btnSaveDisplay')) $('btnSaveDisplay').addEventListener('click', saveDisplayConfig);
+if($('btnCancelDisplay')) $('btnCancelDisplay').addEventListener('click', function(){
+  if(!displayDirty) return;
+  setDisplayDirty(false);
+  applyDisplayState();
+  syncDisplayUi();
+  toast('已取消未保存的修改');
+});
+var DISPLAY_IDS = ['cfgTopBar','cfgShowWeather','cfgShowCity','cfgShowDate','cfgShowWeekday','cfgShowBattery','cfgShowWifi',
+  'cfgBottomBar','cfgShowLunar','cfgShowSolarTerm','cfgShowFestival','cfgShowFestivalCountdown','cfgShowNextAlarm',
+  'cfgTimeFont','cfgTimeSize','cfgBottomFontSize','cfgTimeColorFollow','cfgTimeColor','cfgShowSeconds','cfgCustomBg','cfgBoxColor','cfgBoxAlpha'];
+DISPLAY_IDS.forEach(function(id){
+  var el = $(id);
+  if(!el) return;
+  var mark = function(){ setDisplayDirty(true); syncDisplayUi(); };
+  el.addEventListener('input', mark);
+  el.addEventListener('change', mark);
+});
+['cfgTopBar','cfgShowWeather','cfgBottomBar','cfgShowFestival','cfgTimeColorFollow'].forEach(function(id){
+  var el = $(id);
+  if(el) el.addEventListener('change', syncDisplayUi);
+});
+var swColorBtns = document.querySelectorAll('.time-color-swatch');
+for(var ci = 0; ci < swColorBtns.length; ci++){
+  swColorBtns[ci].addEventListener('click', function(){
+    if(this.dataset.follow){
+      if($('cfgTimeColorFollow')) $('cfgTimeColorFollow').checked = true;
+    } else {
+      if($('cfgTimeColorFollow')) $('cfgTimeColorFollow').checked = false;
+      if($('cfgTimeColor') && this.dataset.color) $('cfgTimeColor').value = this.dataset.color;
+    }
+    setDisplayDirty(true);
+    syncDisplayUi();
+  });
+}
+if($('cfgTimeColor')) $('cfgTimeColor').addEventListener('input', function(){
+  if($('cfgTimeColorFollow')) $('cfgTimeColorFollow').checked = false;
+  setDisplayDirty(true);
+  syncDisplayUi();
+});
 ['cfgClockAlways','cfgPowerSave','cfgSleepMode','cfgPowerPct','cfgPowerClock','cfgSleepSec','cfgClock'].forEach(function(id){
   const el = $(id);
   if(!el) return;
