@@ -221,7 +221,7 @@ static const clock_theme_t g_themes[STYLE_COUNT] = {
         0, 1, 2,
         RGB565(230, 245, 255), RGB565(150, 225, 255), RGB565(205, 225, 240),
         RGB565(235, 245, 255), RGB565(235, 245, 255), RGB565(235, 245, 255),
-        RGB565(150, 240, 200), RGB565(4, 10, 12),
+        RGB565(150, 225, 255), RGB565(4, 10, 12),
         0, 0, 0, 0, 0, 0
     },
     [STYLE_AQUARIUM] = {
@@ -5959,6 +5959,194 @@ static void draw_pixel_center_string(const char *s, int cx, int cy, int cell, in
 }
 
 static void draw_seg7_digit(int x, int y, int w, int h, int t, int digit,
+                            uint16_t on, uint16_t off);
+
+static inline void put_aa_px(int px, int py, uint16_t col, int alpha)
+{
+    if (alpha <= 0) return;
+    if ((unsigned)px >= (unsigned)LS_W || (unsigned)py >= (unsigned)LS_H) return;
+    if (alpha >= 255) put_ls_px(px, py, col);
+    else blend_ls_px(px, py, col, alpha);
+}
+
+/* 抗锯齿圆角矩形：直线部分整块填充，仅四个圆角做 4x4 超采样 */
+static void fill_round_rect_aa(int x, int y, int w, int h, int r, uint16_t col, int alpha)
+{
+    if (w <= 0 || h <= 0 || alpha <= 0) return;
+    if (r < 0) r = 0;
+    if (r * 2 > w) r = w / 2;
+    if (r * 2 > h) r = h / 2;
+    for (int py = y; py < y + h; py++) {
+        int x0 = x, x1 = x + w;
+        if (py < y + r || py >= y + h - r) { x0 = x + r; x1 = x + w - r; }
+        for (int px = x0; px < x1; px++) put_aa_px(px, py, col, alpha);
+    }
+    if (r <= 0) return;
+    int r8 = r * 8;
+    long rr = (long)r8 * r8;
+    for (int c = 0; c < 4; c++) {
+        int px0 = (c & 1) ? x + w - r : x;
+        int py0 = (c & 2) ? y + h - r : y;
+        int cx = (c & 1) ? x + w - r : x + r;
+        int cy = (c & 2) ? y + h - r : y + r;
+        for (int py = py0; py < py0 + r; py++) {
+            for (int px = px0; px < px0 + r; px++) {
+                int inside = 0;
+                for (int sy = 0; sy < 4; sy++) {
+                    int dy = (py * 8 + 2 * sy + 1) - cy * 8;
+                    for (int sx = 0; sx < 4; sx++) {
+                        int dx = (px * 8 + 2 * sx + 1) - cx * 8;
+                        if ((long)dx * dx + (long)dy * dy <= rr) inside++;
+                    }
+                }
+                if (inside > 0) put_aa_px(px, py, col, alpha * inside / 16);
+            }
+        }
+    }
+}
+
+static void fill_circle_aa(int cx, int cy, int r, uint16_t col, int alpha)
+{
+    if (r <= 0 || alpha <= 0) return;
+    int r8 = r * 8;
+    long rr = (long)r8 * r8;
+    for (int py = cy - r; py <= cy + r; py++) {
+        for (int px = cx - r; px <= cx + r; px++) {
+            int inside = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                int dy = (py * 8 + 2 * sy + 1) - cy * 8;
+                for (int sx = 0; sx < 4; sx++) {
+                    int dx = (px * 8 + 2 * sx + 1) - cx * 8;
+                    if ((long)dx * dx + (long)dy * dy <= rr) inside++;
+                }
+            }
+            if (inside > 0) put_aa_px(px, py, col, alpha * inside / 16);
+        }
+    }
+}
+
+static void draw_capsule_aa(int x0, int y0, int x1, int y1, int r, uint16_t col, int alpha)
+{
+    if (r <= 0 || alpha <= 0) return;
+    int minx = (x0 < x1 ? x0 : x1) - r - 1;
+    int maxx = (x0 > x1 ? x0 : x1) + r + 1;
+    int miny = (y0 < y1 ? y0 : y1) - r - 1;
+    int maxy = (y0 > y1 ? y0 : y1) + r + 1;
+    double vx = x1 - x0, vy = y1 - y0;
+    double len2 = vx * vx + vy * vy;
+    double rr = (double)r * r;
+    for (int py = miny; py <= maxy; py++) {
+        for (int px = minx; px <= maxx; px++) {
+            int inside = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                double fy = py + (sy + 0.5) / 4.0;
+                for (int sx = 0; sx < 4; sx++) {
+                    double fx = px + (sx + 0.5) / 4.0;
+                    double t = 0.0;
+                    if (len2 > 0.0001) {
+                        t = ((fx - x0) * vx + (fy - y0) * vy) / len2;
+                        if (t < 0.0) t = 0.0;
+                        else if (t > 1.0) t = 1.0;
+                    }
+                    double dx = fx - (x0 + t * vx);
+                    double dy = fy - (y0 + t * vy);
+                    if (dx * dx + dy * dy <= rr) inside++;
+                }
+            }
+            if (inside > 0) put_aa_px(px, py, col, alpha * inside / 16);
+        }
+    }
+}
+
+static void draw_wifi_arc_led(int cx, int cy, int r, int thick, uint16_t col, int alpha)
+{
+    int rmax = r + thick / 2 + 1;
+    int r8 = r * 8;
+    int half4 = thick * 4;
+    long rlo = (long)(r8 - half4) * (r8 - half4);
+    long rhi = (long)(r8 + half4) * (r8 + half4);
+    int cy8 = cy * 8;
+    for (int py = cy - rmax; py < cy; py++) {
+        for (int px = cx - rmax; px <= cx + rmax; px++) {
+            int inside = 0;
+            for (int sy = 0; sy < 4; sy++) {
+                int f8y = py * 8 + 2 * sy + 1;
+                int dy = cy8 - f8y;
+                if (dy <= 0) continue;
+                for (int sx = 0; sx < 4; sx++) {
+                    int f8x = px * 8 + 2 * sx + 1;
+                    int dx = f8x - cx * 8;
+                    int adx = dx < 0 ? -dx : dx;
+                    if (adx * 100 > dy * 94) continue;
+                    long d2 = (long)dx * dx + (long)dy * dy;
+                    if (d2 >= rlo && d2 <= rhi) inside++;
+                }
+            }
+            if (inside > 0) put_aa_px(px, py, col, alpha * inside / 16);
+        }
+    }
+}
+
+/* LED 电子表风格图标：圆润弧线 WiFi / 圆角分段电池，与七段数码管同一视觉语言 */
+static void draw_status_wifi_led(const clock_theme_t *th, int cx, int base_y, int wifi)
+{
+    uint16_t col = wifi ? th->col_icon : RGB565(64, 88, 104);
+    int alpha = wifi ? 255 : 190;
+    draw_wifi_arc_led(cx, base_y, 32, 7, col, alpha);
+    draw_wifi_arc_led(cx, base_y, 22, 7, col, alpha);
+    draw_wifi_arc_led(cx, base_y, 12, 7, col, alpha);
+    fill_circle_aa(cx, base_y, 5, col, alpha);
+    if (!wifi) {
+        draw_capsule_aa(cx - 28, base_y - 46, cx + 28, base_y + 4, 3, th->col_accent, 220);
+    }
+}
+
+static void draw_status_battery_led(const clock_theme_t *th, int x, int y, int pct, int charging)
+{
+    int w = 68, h = 32, wall = 5, r = 7;
+    uint16_t outline = th->col_icon;
+    uint16_t bg = RGB565(0, 0, 0);
+    fill_round_rect_aa(x, y, w, h, r, outline, 255);
+    fill_round_rect_aa(x + wall, y + wall, w - 2 * wall, h - 2 * wall, r - wall, bg, 255);
+    fill_round_rect_aa(x + w - 1, y + (h - 14) / 2, 6, 14, 2, outline, 255);
+
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    int lit = (pct * 5 + 99) / 100;
+    if (lit < 1 && pct > 0) lit = 1;
+    if (lit > 5) lit = 5;
+    int ix = x + wall, iy = y + wall, iw = w - 2 * wall, ih = h - 2 * wall;
+    int bw = 8, bgap = 4;
+    int total = 5 * bw + 4 * bgap;
+    int bx = ix + (iw - total) / 2;
+    uint16_t litc = charging ? th->col_charge : th->col_icon;
+    uint16_t offc = RGB565(10, 26, 34);
+    for (int i = 0; i < 5; i++) {
+        fill_round_rect_aa(bx + i * (bw + bgap), iy, bw, ih, 2,
+                           i < lit ? litc : offc, 255);
+    }
+}
+
+static void draw_seg7_pct_led(int right_x, int cy, int pct, uint16_t on, uint16_t off)
+{
+    char s[8];
+    snprintf(s, sizeof(s), "%d", pct);
+    int len = (int)strlen(s);
+    if (len <= 0) return;
+    const int w = 18, h = 30, t = 5, gap = 6, pw = 18;
+    int total = len * w + (len - 1) * gap + gap + pw;
+    int x = right_x - total;
+    int y = cy - h / 2;
+    for (int i = 0; i < len; i++) {
+        draw_seg7_digit(x, y, w, h, t, s[i] - '0', on, off);
+        x += w + gap;
+    }
+    fill_circle_aa(x + 4, y + 8, 3, on, 255);
+    fill_circle_aa(x + 14, y + h - 8, 3, on, 255);
+    draw_capsule_aa(x + pw - 3, y + 4, x + 3, y + h - 4, 2, on, 255);
+}
+
+static void draw_seg7_digit(int x, int y, int w, int h, int t, int digit,
                             uint16_t on, uint16_t off)
 {
     static const uint8_t segmap[10] = {
@@ -5971,13 +6159,13 @@ static void draw_seg7_digit(int x, int y, int w, int h, int t, int digit,
     int hx = x + t;
     int hw = w - 2 * t;
     int r = t / 2;
-    fill_round_rect(hx, y, hw, t, r, (m & 0x01) ? on : off);                 /* a top */
-    fill_round_rect(x + w - t, y + t / 2, t, vlen, r, (m & 0x02) ? on : off); /* b top-right */
-    fill_round_rect(x + w - t, y + half + t / 2, t, vlen, r, (m & 0x04) ? on : off); /* c bottom-right */
-    fill_round_rect(hx, y + h - t, hw, t, r, (m & 0x08) ? on : off);         /* d bottom */
-    fill_round_rect(x, y + half + t / 2, t, vlen, r, (m & 0x10) ? on : off); /* e bottom-left */
-    fill_round_rect(x, y + t / 2, t, vlen, r, (m & 0x20) ? on : off);        /* f top-left */
-    fill_round_rect(hx, y + half - t / 2, hw, t, r, (m & 0x40) ? on : off);  /* g middle */
+    fill_round_rect_aa(hx, y, hw, t, r, (m & 0x01) ? on : off, 255);
+    fill_round_rect_aa(x + w - t, y + t / 2, t, vlen, r, (m & 0x02) ? on : off, 255);
+    fill_round_rect_aa(x + w - t, y + half + t / 2, t, vlen, r, (m & 0x04) ? on : off, 255);
+    fill_round_rect_aa(hx, y + h - t, hw, t, r, (m & 0x08) ? on : off, 255);
+    fill_round_rect_aa(x, y + half + t / 2, t, vlen, r, (m & 0x10) ? on : off, 255);
+    fill_round_rect_aa(x, y + t / 2, t, vlen, r, (m & 0x20) ? on : off, 255);
+    fill_round_rect_aa(hx, y + half - t / 2, hw, t, r, (m & 0x40) ? on : off, 255);
 }
 
 static void draw_led_seg7_clock(int hour, int minute, int second, const clock_theme_t *th)
@@ -5996,8 +6184,8 @@ static void draw_led_seg7_clock(int hour, int minute, int second, const clock_th
     int cxm = x + colonW / 2;
     int r = t / 2 + 1;
     int c_on = ((second & 1) == 0);
-    fill_circle(cxm, y + h * 34 / 100, r, c_on ? th->col_accent : off);
-    fill_circle(cxm, y + h * 66 / 100, r, c_on ? th->col_accent : off);
+    fill_circle_aa(cxm, y + h * 34 / 100, r, c_on ? th->col_accent : off, 255);
+    fill_circle_aa(cxm, y + h * 66 / 100, r, c_on ? th->col_accent : off, 255);
     x += colonW + gap;
     draw_seg7_digit(x, y, w, h, t, digits[2], on, off);
     x += w + gap;
@@ -6016,50 +6204,38 @@ static void draw_led_pills(const clock_theme_t *th, int year, int month, int mda
                            const char *wd, int pct)
 {
     (void)pct;
-    char ys[8], ms[4], ds[4], wds[32];
-    snprintf(ys, sizeof(ys), "%04d", year);
-    snprintf(ms, sizeof(ms), "%02d", month);
-    snprintf(ds, sizeof(ds), "%02d", mday);
+    char ds[16], wds[32];
+    snprintf(ds, sizeof(ds), "%04d-%02d-%02d", year, month, mday);
     snprintf(wds, sizeof(wds), "星期%s", wd);
-    const char *texts[4] = { ys, ms, ds, wds };
-    const uint16_t borders[4] = {
-        RGB565(80, 222, 255), RGB565(90, 148, 255),
-        RGB565(120, 212, 255), RGB565(100, 235, 150)
-    };
-    const uint16_t texts_c[4] = {
-        RGB565(190, 245, 255), RGB565(190, 215, 255),
-        RGB565(200, 235, 255), RGB565(200, 255, 216)
-    };
-    const int gap = 1, pad = 12, h = 46, y = 394, pgap = 12;
-    const int cell = 4, dot = 3;
-    int widths[4], total = 0, wd_w = 0;
-    for (int i = 0; i < 4; i++) {
-        if (i < 3) {
-            int len = (int)strlen(texts[i]);
-            int cols = len * 5 + (len - 1);
-            int cw = cols * cell - (cell - dot);
-            widths[i] = cw + pad * 2;
-            if (widths[i] < 62) widths[i] = 62;
-        } else {
-            wd_w = measure_text_utf8(7, texts[i], gap, NULL, NULL);
-            widths[i] = wd_w + pad * 2;
-            if (widths[i] < 100) widths[i] = 100;
-        }
-        total += widths[i];
+
+    const int w = 22, h = 40, t = 6, gap = 8, hw = 14;
+    const int wd_gap = 28;
+    int date_w = 0;
+    int n = (int)strlen(ds);
+    for (int i = 0; i < n; i++) {
+        date_w += (ds[i] == '-') ? hw : w;
+        if (i + 1 < n) date_w += gap;
     }
-    total += pgap * 3;
-    int x = 400 - total / 2;
-    for (int i = 0; i < 4; i++) {
-        draw_pixel_led_box(x, y, widths[i], h, borders[i], RGB565(5, 10, 20));
-        int cy = y + h / 2;
-        if (i < 3) {
-            draw_pixel_center_string(texts[i], x + widths[i] / 2, cy, cell, dot, texts_c[i]);
+    int wd_w = measure_text_utf8(7, wds, 1, NULL, NULL);
+    int total = date_w + wd_gap + wd_w;
+    int x = (LS_W - total) / 2;
+    int cy = 418;
+    int dy = cy - h / 2;
+    uint16_t on = th->col_date;
+    uint16_t off = RGB565(8, 20, 26);
+    uint16_t wd_col = RGB565(210, 238, 252);
+
+    int pen = x;
+    for (int i = 0; i < n; i++) {
+        if (ds[i] == '-') {
+            fill_round_rect(pen, dy + h / 2 - t / 2, hw, t, t / 2, on);
+            pen += hw + gap;
         } else {
-            draw_text_utf8_centered(7, texts[i],
-                                    x + (widths[i] - wd_w) / 2, cy, gap, texts_c[i], 255);
+            draw_seg7_digit(pen, dy, w, h, t, ds[i] - '0', on, off);
+            pen += w + gap;
         }
-        x += widths[i] + pgap;
     }
+    draw_text_utf8_centered(7, wds, x + date_w + wd_gap, cy, 1, wd_col, 255);
 }
 
 static void draw_hline_ink(int x0, int x1, int y, int thick, uint16_t col, int alpha)
@@ -6582,7 +6758,7 @@ static void draw_dash_cards(const clock_theme_t *th)
 static int style_shows_seconds(int style)
 {
     if (style == STYLE_CUSTOM) return g_cfg.show_seconds ? 1 : 0;
-    return style == STYLE_NEON || style == STYLE_FLIP || style == STYLE_PIXEL;
+    return style == STYLE_NEON || style == STYLE_FLIP || style == STYLE_PIXEL || style == STYLE_LED;
 }
 
 /* ---------------- 显示增强：农历/节气/节日/闹钟/状态栏 ---------------- */
@@ -7892,10 +8068,10 @@ static void render_clock_page(void)
         draw_status_wifi(th, 54, 53 - (wifi ? WIFI_ON_H : WIFI_OFF_H) / 2, wifi);
         draw_status_battery(th, 728, 53 - BATT_H / 2, pct, charging);
         break;
-    case STYLE_LED:      /* 像素风状态栏：WiFi 左上，电量百分比 + 像素电池右上 */
-        draw_status_wifi_pixel_sz(th, 64, 38, wifi, 5);
-        draw_pct_pixel_right_sz(700, 58, pct, th->col_pct, 4, 3);
-        draw_status_battery_pixel_sz(th, 712, 40, pct, charging, 4);
+    case STYLE_LED:      /* 电子表风格状态栏：圆润 LED WiFi + 七段百分比 + 分段电池 */
+        draw_status_wifi_led(th, 64, 72, wifi);
+        draw_seg7_pct_led(696, 58, pct, th->col_pct, RGB565(8, 20, 26));
+        draw_status_battery_led(th, 712, 42, pct, charging);
         break;
     case STYLE_AURORA: /* 顶部两角分置 */
         draw_status_wifi(th, 66, 40, wifi);
@@ -13875,7 +14051,7 @@ int main(int argc, char **argv)
                     render_clock_into_fb();
                 }
             }
-            if (now - g_last_render_check_ms >= 500) {
+            if (now - g_last_render_check_ms >= (((int)g_cfg.style == STYLE_LED) ? 200 : 500)) {
                 g_last_render_check_ms = now;
                 time_t t = time(NULL);
                 time_t local = (time_t)((long long)t + (long long)g_cfg.utc_offset * 3600);
