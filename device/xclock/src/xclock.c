@@ -14217,7 +14217,6 @@ int main(int argc, char **argv)
                     if (nv > 40) nv = 40;
                     if (nv != cur && home_volume_write(nv) != 0) {
                         home_set_msg("音量调节失败");
-                        render_home_ui();
                         log_msg("home volume key=%d failed (cur=%d want=%d)", key_code, cur, nv);
                     } else {
                         g_home_volume_cache = nv;
@@ -14225,7 +14224,6 @@ int main(int argc, char **argv)
                         char vm[48];
                         snprintf(vm, sizeof(vm), "音量 %d%%", pv);
                         home_set_msg(vm);
-                        render_home_ui();
                         log_msg("home volume key=%d -> %d (%d%%)", key_code, nv, pv);
                     }
                 } else if (key_input && key_code == GOODIX_KEY_WAKE) {
