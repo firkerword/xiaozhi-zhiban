@@ -6088,16 +6088,19 @@ static void draw_wifi_arc_led(int cx, int cy, int r, int thick, uint16_t col, in
 }
 
 /* LED 电子表风格图标：圆润弧线 WiFi / 圆角分段电池，与七段数码管同一视觉语言 */
-static void draw_status_wifi_led(const clock_theme_t *th, int cx, int base_y, int wifi)
+static void draw_status_wifi_led(const clock_theme_t *th, int cx, int cy, int wifi)
 {
     uint16_t col = wifi ? th->col_icon : RGB565(64, 88, 104);
     int alpha = wifi ? 255 : 190;
-    draw_wifi_arc_led(cx, base_y, 32, 7, col, alpha);
-    draw_wifi_arc_led(cx, base_y, 22, 7, col, alpha);
-    draw_wifi_arc_led(cx, base_y, 12, 7, col, alpha);
-    fill_circle_aa(cx, base_y, 5, col, alpha);
+    static const int lens[4] = { 46, 36, 26, 16 };
+    const int thk = 7, gap = 5;
+    int y = cy - (4 * thk + 3 * gap) / 2;
+    for (int i = 0; i < 4; i++) {
+        int w = lens[i];
+        fill_round_rect_aa(cx - w / 2, y + i * (thk + gap), w, thk, thk / 2, col, alpha);
+    }
     if (!wifi) {
-        draw_capsule_aa(cx - 28, base_y - 46, cx + 28, base_y + 4, 3, th->col_accent, 220);
+        draw_capsule_aa(cx - 26, cy - 30, cx + 26, cy + 30, 3, th->col_accent, 220);
     }
 }
 
@@ -8069,7 +8072,7 @@ static void render_clock_page(void)
         draw_status_battery(th, 728, 53 - BATT_H / 2, pct, charging);
         break;
     case STYLE_LED:      /* 电子表风格状态栏：圆润 LED WiFi + 七段百分比 + 分段电池 */
-        draw_status_wifi_led(th, 64, 72, wifi);
+        draw_status_wifi_led(th, 64, 58, wifi);
         draw_seg7_pct_led(696, 58, pct, th->col_pct, RGB565(8, 20, 26));
         draw_status_battery_led(th, 712, 42, pct, charging);
         break;
