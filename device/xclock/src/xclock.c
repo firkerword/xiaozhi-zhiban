@@ -7445,7 +7445,7 @@ static void render_clock_page(void)
     case STYLE_GRADIENT:
         /* 居中渐变大字 + 顶部两角状态 */
         time_align = 0; time_anchor = 400; time_cy = 234;
-        date_align = 0; date_anchor = 400; date_cy = 356; date_gap = 2;
+        date_align = 0; date_anchor = 400; date_cy = 414; date_gap = 2;
         break;
     case STYLE_NEON:
         /* 霓虹渐变：日期行下移，避免屏幕下方过空 */
@@ -7460,7 +7460,7 @@ static void render_clock_page(void)
     case STYLE_EINK:
         /* 墨水屏表盘：居中黑墨大字 + 下方带墨线日期 */
         time_align = 0; time_anchor = 400; time_cy = 224;
-        date_align = 0; date_anchor = 400; date_cy = 366; date_gap = 2;
+        date_align = 0; date_anchor = 400; date_cy = 414; date_gap = 2;
         break;
     case STYLE_FLIP:
         /* 翻页钟：上方状态 + 中部卡片 + 底部彩色胶囊 */
