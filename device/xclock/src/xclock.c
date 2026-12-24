@@ -14054,7 +14054,7 @@ int main(int argc, char **argv)
                     render_clock_into_fb();
                 }
             }
-            if (now - g_last_render_check_ms >= (((int)g_cfg.style == STYLE_LED) ? 200 : 500)) {
+            if (now - g_last_render_check_ms >= (((int)g_cfg.style == STYLE_LED) ? 60 : 500)) {
                 g_last_render_check_ms = now;
                 time_t t = time(NULL);
                 time_t local = (time_t)((long long)t + (long long)g_cfg.utc_offset * 3600);
@@ -14109,7 +14109,7 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
-            wait_for_events((g_pwr_low || g_pwr_critical) ? 500 : (((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_FLIP && flip_anim_active(now)) ? 35 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 100 : 100))));
+            wait_for_events((g_pwr_low || g_pwr_critical) ? 500 : (((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_FLIP && flip_anim_active(now)) ? 35 : (((int)g_cfg.style == STYLE_LED) ? 50 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 100 : 100)))));
         } else if (g_state == ST_HOME) {
             if (g_web_show_request) {
                 g_web_show_request = 0;
