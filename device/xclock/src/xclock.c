@@ -7480,7 +7480,7 @@ static void render_clock_page(void)
     case STYLE_FOREST:
     default:
         time_align = 0; time_anchor = TIME_CX; time_cy = TIME_CENTER_Y;
-        date_align = 0; date_anchor = TIME_CX; date_cy = DATE_CENTER_Y; date_gap = DATE_GAP;
+        date_align = 0; date_anchor = TIME_CX; date_cy = 414; date_gap = DATE_GAP;
         break;
     }
 
