@@ -344,6 +344,7 @@ static int g_launcher_fb_page = 0;
 static uint64_t g_cat_phase_ms = 0;   /* 像素点阵底部小猫动画相位 0..9999ms */
 static uint64_t g_cat_last_ms = 0;
 static uint64_t g_aq_last_ms = 0;     /* 电子鱼缸动画帧计时 */
+static uint64_t g_neon_last_ms = 0;    /* 霓虹极光动态背景帧计时 */
 
 static uint64_t g_prev_sair_poll_ms = 0;
 static uint64_t g_last_off_bl_check_ms = 0;
@@ -2077,6 +2078,122 @@ static void aq_present(void)
         }
     }
 }
+
+/* 霓虹渐变动态背景：极光式流动光带 + 垂帘 + 微闪星光，先画到 400x240 缓冲再放大，省 CPU */
+static void draw_bg_neon_anim(void)
+{
+    uint16_t *buf = g_aq_buf;
+    double tsec = (double)mono_ms() * 0.001;
+    /* 深紫黑渐变底色 */
+    for (int y = 0; y < AQ_H; y++) {
+        double t = (double)y / (double)(AQ_H - 1);
+        uint16_t c;
+        if (t < 0.55) c = rgb_mix565(RGB565(15, 5, 34), RGB565(22, 7, 46), (int)(t / 0.55 * 255));
+        else c = rgb_mix565(RGB565(22, 7, 46), RGB565(4, 2, 12), (int)((t - 0.55) / 0.45 * 255));
+        uint16_t *row = buf + y * AQ_W;
+        for (int x = 0; x < AQ_W; x++) row[x] = c;
+    }
+    /* 极光垂帘：顶部弧线向下散开的柔和光柱 */
+    for (int x = 0; x < AQ_W; x++) {
+        double arc = 32.0 + 22.0 * sin(x * 0.018 + tsec * 0.25)
+                   + 10.0 * sin(x * 0.042 - tsec * 0.38 + 1.4);
+        double len = 62.0 + 26.0 * sin(x * 0.030 + tsec * 0.31 + 0.8);
+        double shimmer = 0.55 + 0.45 * sin(x * 0.11 + tsec * 0.7);
+        double fade_x = 1.0;
+        if (x < 45) fade_x = x / 45.0;
+        else if (x > 355) fade_x = (AQ_W - x) / 45.0;
+        uint16_t c1 = rgb_mix565(RGB565(60, 200, 255), RGB565(180, 70, 255),
+                                 (int)((sin(x * 0.014 + tsec * 0.22) + 1.0) * 0.5 * 255));
+        int top = iround(arc);
+        int ll = iround(len);
+        for (int dy = 0; dy < ll; dy++) {
+            int y = top + dy;
+            if (y < 0 || y >= AQ_H) continue;
+            double ft = 1.0 - (double)dy / (double)ll;
+            int a = (int)(40.0 * ft * ft * shimmer * fade_x);
+            if (a <= 1) continue;
+            int d = buf[y * AQ_W + x];
+            int dr = ((d >> 11) & 31) * 255 / 31, dg = ((d >> 5) & 63) * 255 / 63, db = (d & 31) * 255 / 31;
+            int cr = ((c1 >> 11) & 31) * 255 / 31, cg = ((c1 >> 5) & 63) * 255 / 63, cb = (c1 & 31) * 255 / 31;
+            int ia = 255 - a;
+            buf[y * AQ_W + x] = RGB565((dr * ia + cr * a) / 255,
+                                       (dg * ia + cg * a) / 255,
+                                       (db * ia + cb * a) / 255);
+        }
+    }
+    /* 三条流动极光带：洋红 / 青蓝 / 粉紫 */
+    struct { double base, amp, freq, phase, thick, speed; uint16_t col; int maxA; } ribs[3] = {
+        { 112.0, 28.0, 0.017, 0.4, 38.0, 0.40, RGB565(190, 60, 255), 68 },
+        { 146.0, 24.0, 0.014, 2.1, 34.0, 0.33, RGB565(40, 190, 255), 56 },
+        { 84.0, 18.0, 0.022, 4.0, 26.0, 0.47, RGB565(255, 86, 212), 44 },
+    };
+    for (int ri = 0; ri < 3; ri++) {
+        double base = ribs[ri].base, amp = ribs[ri].amp, freq = ribs[ri].freq;
+        double phase = ribs[ri].phase, speed = ribs[ri].speed;
+        int th = iround(ribs[ri].thick);
+        uint16_t col = ribs[ri].col;
+        int maxA = ribs[ri].maxA;
+        int cr = ((col >> 11) & 31) * 255 / 31, cg = ((col >> 5) & 63) * 255 / 63, cb = (col & 31) * 255 / 31;
+        for (int x = 0; x < AQ_W; x++) {
+            double w1 = sin(x * freq + tsec * speed + phase);
+            double w2 = sin(x * freq * 2.3 - tsec * speed * 0.72 + phase * 1.7);
+            int yc = iround(base + w1 * amp + w2 * amp * 0.42);
+            int fade = 255;
+            if (x < 55) fade = x * 255 / 55;
+            else if (x > AQ_W - 55) fade = (AQ_W - x) * 255 / 55;
+            if (fade < 0) fade = 0;
+            for (int dy = -th; dy <= th; dy++) {
+                int y = yc + dy;
+                if (y < 0 || y >= AQ_H) continue;
+                int d = dy < 0 ? -dy : dy;
+                int tt = th - d;
+                int inten = tt * tt * maxA / (th * th);
+                inten = inten * fade / 255;
+                if (inten <= 1) continue;
+                int pix = buf[y * AQ_W + x];
+                int dr = ((pix >> 11) & 31) * 255 / 31, dg = ((pix >> 5) & 63) * 255 / 63, db = (pix & 31) * 255 / 31;
+                int ia = 255 - inten;
+                buf[y * AQ_W + x] = RGB565((dr * ia + cr * inten) / 255,
+                                           (dg * ia + cg * inten) / 255,
+                                           (db * ia + cb * inten) / 255);
+            }
+        }
+    }
+    /* 底部青紫柔光 */
+    for (int y = 185; y < AQ_H; y++) {
+        int t = (y - 185) * 255 / (AQ_H - 1 - 185);
+        int a = t * 34 / 255;
+        uint16_t *row = buf + y * AQ_W;
+        for (int x = 0; x < AQ_W; x++) {
+            int edge = abs(x - 200);
+            int aa = a * (200 - edge) / 200;
+            if (aa <= 0) continue;
+            int d = row[x];
+            int dr = ((d >> 11) & 31) * 255 / 31, dg = ((d >> 5) & 63) * 255 / 63, db = (d & 31) * 255 / 31;
+            int cr = 44, cg = 140, cb = 210;
+            int ia = 255 - aa;
+            row[x] = RGB565((dr * ia + cr * aa) / 255, (dg * ia + cg * aa) / 255, (db * ia + cb * aa) / 255);
+        }
+    }
+    /* 微闪星光 */
+    uint32_t seed = 0x9e3779b9u;
+    for (int i = 0; i < 64; i++) {
+        seed = seed * 1664525u + 1013904223u;
+        int x = (int)((seed >> 16) % AQ_W);
+        seed = seed * 1664525u + 1013904223u;
+        int y = (int)((seed >> 16) % 150);
+        int base_b = 50 + (int)((seed >> 8) % 90);
+        int tw = (int)(80.0 * (0.5 + 0.5 * sin(tsec * 1.8 + i * 1.7)));
+        int a = base_b + tw;
+        if (a > 210) a = 210;
+        int d = buf[y * AQ_W + x];
+        int dr = ((d >> 11) & 31) * 255 / 31, dg = ((d >> 5) & 63) * 255 / 63, db = (d & 31) * 255 / 31;
+        int ia = 255 - a;
+        buf[y * AQ_W + x] = RGB565((dr * ia + 235 * a) / 255, (dg * ia + 242 * a) / 255, (db * ia + 255 * a) / 255);
+    }
+    aq_present();
+}
+
 
 static void aq_ellipse(int x, int y, int w, int h, uint16_t col, int alpha)
 {
@@ -4964,7 +5081,7 @@ static void draw_style_background(int style)
     switch (style) {
     case STYLE_AURORA:   draw_bg_aurora(); break;
     case STYLE_GRADIENT: draw_bg_gradient(); break;
-    case STYLE_NEON:     draw_bg_neon(); break;
+    case STYLE_NEON:     draw_bg_neon_anim(); break;
     case STYLE_PIXEL:    draw_bg_pixel(); break;
     case STYLE_EINK:     draw_bg_eink(); break;
     case STYLE_FLIP:     draw_bg_flip(); break;
@@ -7326,10 +7443,14 @@ static void render_clock_page(void)
         date_align = 0; date_anchor = 400; date_cy = 152; date_gap = 2;
         break;
     case STYLE_GRADIENT:
-    case STYLE_NEON:
-        /* 参考图1上：居中渐变大字 + 顶部两角状态 */
+        /* 居中渐变大字 + 顶部两角状态 */
         time_align = 0; time_anchor = 400; time_cy = 234;
         date_align = 0; date_anchor = 400; date_cy = 356; date_gap = 2;
+        break;
+    case STYLE_NEON:
+        /* 霓虹渐变：日期行下移，避免屏幕下方过空 */
+        time_align = 0; time_anchor = 400; time_cy = 234;
+        date_align = 0; date_anchor = 400; date_cy = 414; date_gap = 2;
         break;
     case STYLE_PIXEL:
         /* 参考图：居中六位 6×10 方块点阵 HH:MM:SS，小号暗色点阵日期 */
@@ -13555,6 +13676,10 @@ int main(int argc, char **argv)
                 }
                 if (!low_power_now && aquarium && now - g_aq_last_ms >= 280) {
                     g_aq_last_ms = now;
+                    render_clock_into_fb();
+                }
+                if (!low_power_now && (int)g_cfg.style == STYLE_NEON && now - g_neon_last_ms >= 360) {
+                    g_neon_last_ms = now;
                     render_clock_into_fb();
                 }
                 if (!low_power_now && (int)g_cfg.style == STYLE_FLIP &&

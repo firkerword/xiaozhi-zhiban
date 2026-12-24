@@ -1,7 +1,7 @@
 {
   "id": "xclock",
   "name": "待机时钟",
-  "version": "2026.12.24.75",
+  "version": "2026.12.24.76",
   "type": "xclock",
   "description": "在线更新待机时钟：下载 xclock 内核、设置网页与各风格预览图，自动重启时钟进程，不覆盖 xclock.conf 配置。",
   "files": [
