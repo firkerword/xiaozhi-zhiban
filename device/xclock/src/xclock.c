@@ -1511,6 +1511,40 @@ static inline void blend_mask(const uint8_t *mask, int aw, int ah,
     }
 }
 
+static inline void blend_mask_scaled(const uint8_t *mask, int aw, int ah,
+                                     int dx, int dy, int dw, int dh,
+                                     uint16_t color, int scale)
+{
+    if (!g_page || !mask || aw <= 0 || ah <= 0 || dw <= 0 || dh <= 0) return;
+    int cr = ((color >> 11) & 0x1F) * 255 / 31;
+    int cg = ((color >> 5) & 0x3F) * 255 / 63;
+    int cb = (color & 0x1F) * 255 / 31;
+    for (int y = 0; y < dh; y++) {
+        int py = dy + y;
+        if (py < 0 || py >= LS_H) continue;
+        int sy = y * ah / dh;
+        const uint8_t *mrow = mask + (size_t)sy * aw;
+        int col = FB_W - 1 - py;
+        for (int x = 0; x < dw; x++) {
+            int px = dx + x;
+            if (px < 0 || px >= LS_W) continue;
+            int a = mrow[x * aw / dw];
+            if (!a) continue;
+            if (scale != 255) a = a * scale / 255;
+            if (!a) continue;
+            uint16_t *dst = &g_page[px * FB_W + col];
+            uint16_t d = *dst;
+            int dr = ((d >> 11) & 0x1F) * 255 / 31;
+            int dg = ((d >> 5) & 0x3F) * 255 / 63;
+            int db = (d & 0x1F) * 255 / 31;
+            int ia = 255 - a;
+            *dst = RGB565((dr * ia + cr * a) / 255,
+                          (dg * ia + cg * a) / 255,
+                          (db * ia + cb * a) / 255);
+        }
+    }
+}
+
 static const glyph_t *find_glyph(int font, int cp)
 {
     for (int i = 0; i < G_GLYPH_COUNT; i++)
@@ -5143,6 +5177,48 @@ static void draw_status_battery(const clock_theme_t *th, int cx, int top, int pc
     }
 }
 
+static void draw_status_wifi_scaled(const clock_theme_t *th, int cx, int top, int wifi, int sp)
+{
+    const uint8_t *mask;
+    int aw, ah;
+    if (wifi) { mask = g_assets + ASSET_WIFI_ON_OFF; aw = WIFI_ON_W; ah = WIFI_ON_H; }
+    else { mask = g_assets + ASSET_WIFI_OFF_OFF; aw = WIFI_OFF_W; ah = WIFI_OFF_H; }
+    int dw = (aw * sp + 50) / 100;
+    int dh = (ah * sp + 50) / 100;
+    blend_mask_scaled(mask, aw, ah, cx - dw / 2, top, dw, dh, th->col_icon, wifi ? 242 : 216);
+}
+
+static void draw_status_battery_scaled(const clock_theme_t *th, int cx, int top, int pct, int charging, int sp)
+{
+    int dw = (BATT_W * sp + 50) / 100;
+    int dh = (BATT_H * sp + 50) / 100;
+    int nub = (10 * sp + 50) / 100;
+    int battX = cx - (dw - nub) / 2;
+    blend_mask_scaled(g_assets + ASSET_BATT_OUT_OFF, BATT_W, BATT_H, battX, top, dw, dh, th->col_icon, 242);
+    int fminx = batt_fill_minx();
+    int fmaxx = batt_fill_maxx();
+    if (fmaxx >= fminx) {
+        int fillW = fmaxx - fminx + 1;
+        int clipW = (fillW * pct + 50) / 100;
+        int maxCol = fminx + clipW;
+        const uint8_t *fm = g_assets + ASSET_BATT_FILL_OFF;
+        uint8_t clipped[BATT_W * BATT_H];
+        memset(clipped, 0, sizeof(clipped));
+        for (int y = 0; y < BATT_H; y++)
+            for (int x = fminx; x < maxCol && x < BATT_W; x++)
+                clipped[y * BATT_W + x] = fm[y * BATT_W + x];
+        blend_mask_scaled(clipped, BATT_W, BATT_H, battX, top, dw, dh,
+                          charging ? th->col_charge : th->col_fill, 242);
+    }
+    if (charging) {
+        int bw = (BOLT_W * sp + 50) / 100;
+        int bh = (BOLT_H * sp + 50) / 100;
+        int bx = battX + (dw - (8 * sp + 50) / 100 - bw) / 2;
+        int by = top + (dh - bh) / 2;
+        blend_mask_scaled(g_assets + ASSET_BOLT_OFF, BOLT_W, BOLT_H, bx, by, bw, bh, th->col_bolt, 230);
+    }
+}
+
 static void draw_status_pct(const clock_theme_t *th, int cx, int cy, int pct)
 {
     char pctStr[16];
@@ -7713,9 +7789,9 @@ static void render_clock_page(void)
         draw_status_pct_right(th, 666, 64, pct);
         draw_status_battery(th, 733, 42, pct, charging);
         break;
-    case STYLE_SMART:    /* 顶部胶囊栏两侧：WiFi 图标 + 电池图标（百分比在胶囊内） */
-        draw_status_wifi(th, 54, 42, wifi);
-        draw_status_battery(th, 728, 42, pct, charging);
+    case STYLE_SMART:    /* 顶部胶囊栏两侧：WiFi 图标 + 电池图标与胶囊同一水平线 */
+        draw_status_wifi(th, 54, 53 - (wifi ? WIFI_ON_H : WIFI_OFF_H) / 2, wifi);
+        draw_status_battery(th, 728, 53 - BATT_H / 2, pct, charging);
         break;
     case STYLE_LED:      /* 顶部两角小图标（百分比在底部胶囊内） */
         draw_status_wifi(th, 64, 34, wifi);
@@ -7727,10 +7803,10 @@ static void render_clock_page(void)
         draw_status_pct(th, 724, 108, pct);
         break;
     case STYLE_FOREST:
-    default:           /* 右侧竖列（原布局） */
-        draw_status_wifi(th, 710, 130, wifi);
-        draw_status_battery(th, 710, 194, pct, charging);
-        draw_status_pct(th, 710, 272, pct);
+    default:           /* 顶部两角小号状态：WiFi 左上，电量+百分比右上 */
+        draw_status_wifi_scaled(th, 54, 17, wifi, 62);
+        draw_status_battery_scaled(th, 742, 19, pct, charging, 62);
+        draw_status_pct_right(th, 700, 33, pct);
         break;
     }
 
