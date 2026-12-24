@@ -376,6 +376,7 @@ static uint64_t g_home_msg_until_ms = 0;
 static uint64_t g_home_fail_log_ms = 0;
 static uint64_t g_home_last_tick_ms = 0;
 static char g_home_msg[96] = "";
+static int g_home_volume_cache = -1;
 static int g_home_render_min = -1;
 static int g_home_render_date = -1;
 static int g_home_render_pct = -1;
@@ -12148,6 +12149,46 @@ static int chat_http_request(const char *base_url, const char *method, const cha
     return 0;
 }
 
+/* 自定义桌面物理音量键：通过本机 xwebd -> 助手配置通道调整系统音量 (0-40) */
+static int home_volume_read(void)
+{
+    static char resp[4096];
+    int rc = chat_http_request("http://127.0.0.1:8080", "GET",
+                               "/api/assistant/config", NULL, resp, sizeof(resp));
+    if (rc != 0) return -1;
+    char *p = strstr(resp, "\"volume\"");
+    if (!p) return -1;
+    p = strchr(p, ':');
+    if (!p) return -1;
+    int v = atoi(p + 1);
+    if (v < 0 || v > 40) return -1;
+    return v;
+}
+
+static int home_volume_write(int vol)
+{
+    if (vol < 0) vol = 0;
+    if (vol > 40) vol = 40;
+    char body[48];
+    snprintf(body, sizeof(body), "{\"volume\":%d}", vol);
+    char resp[1024];
+    int rc = chat_http_request("http://127.0.0.1:8080", "PUT",
+                               "/api/assistant/config", body, resp, sizeof(resp));
+    return rc == 0 ? 0 : rc;
+}
+
+static int home_adjust_volume(int dir, int *out_vol)
+{
+    int cur = home_volume_read();
+    if (cur < 0) return -1;
+    int nv = cur + (dir >= 0 ? 1 : -1);
+    if (nv < 0) nv = 0;
+    if (nv > 40) nv = 40;
+    if (out_vol) *out_vol = nv;
+    if (nv == cur) return 0;
+    return home_volume_write(nv) == 0 ? 0 : -1;
+}
+
 static int chat_fetch_messages(void)
 {
     if (!g_cfg.chat_url[0]) {
@@ -14167,7 +14208,27 @@ int main(int argc, char **argv)
             if (input_event || key_input || g_sim_wake) {
                 g_home_last_activity_ms = now;
                 g_sim_wake = 0;
-                if (key_input && key_code == GOODIX_KEY_WAKE) {
+                if (key_input && (key_code == 114 || key_code == 115)) {
+                    if (g_home_volume_cache < 0)
+                        g_home_volume_cache = home_volume_read();
+                    int cur = g_home_volume_cache >= 0 ? g_home_volume_cache : 20;
+                    int nv = cur + ((key_code == 115) ? 2 : -2);
+                    if (nv < 0) nv = 0;
+                    if (nv > 40) nv = 40;
+                    if (nv != cur && home_volume_write(nv) != 0) {
+                        home_set_msg("音量调节失败");
+                        render_home_ui();
+                        log_msg("home volume key=%d failed (cur=%d want=%d)", key_code, cur, nv);
+                    } else {
+                        g_home_volume_cache = nv;
+                        int pv = (nv * 100 + 20) / 40;
+                        char vm[48];
+                        snprintf(vm, sizeof(vm), "音量 %d%%", pv);
+                        home_set_msg(vm);
+                        render_home_ui();
+                        log_msg("home volume key=%d -> %d (%d%%)", key_code, nv, pv);
+                    }
+                } else if (key_input && key_code == GOODIX_KEY_WAKE) {
                     log_msg("home wake key=%d -> trigger assistant wake (keep HOME until sair active)", key_code);
                     touch_wakeup_trigger();
                 } else if (key_input) {
