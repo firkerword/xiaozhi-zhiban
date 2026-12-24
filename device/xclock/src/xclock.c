@@ -5859,6 +5859,217 @@ static void draw_flip_seconds_card(int x, int y, int w, int h, int second, const
     }
 }
 
+#define FLIP_MAIN_MS 420.0
+#define FLIP_SEC_MS 220.0
+static int g_flip_state_init = 0;
+static int g_flip_from_digits[4] = { -1, -1, -1, -1 };
+static int g_flip_to_digits[4] = { -1, -1, -1, -1 };
+static int g_flip_from_sec = -1, g_flip_to_sec = -1;
+static int g_flip_main_anim = 0, g_flip_sec_anim = 0;
+static uint64_t g_flip_main_t0 = 0, g_flip_sec_t0 = 0;
+static uint64_t g_flip_last_frame_ms = 0;
+
+static void flip_anim_sync(int hour, int minute, int second)
+{
+    int cur[4] = { hour / 10, hour % 10, minute / 10, minute % 10 };
+    uint64_t now = mono_ms();
+    if (!g_flip_state_init) {
+        for (int i = 0; i < 4; i++) {
+            g_flip_from_digits[i] = cur[i];
+            g_flip_to_digits[i] = cur[i];
+        }
+        g_flip_from_sec = second;
+        g_flip_to_sec = second;
+        g_flip_state_init = 1;
+        return;
+    }
+    int diff = 0;
+    for (int i = 0; i < 4; i++) {
+        if (cur[i] != g_flip_to_digits[i]) diff = 1;
+    }
+    if (diff) {
+        for (int i = 0; i < 4; i++) {
+            g_flip_from_digits[i] = g_flip_to_digits[i];
+            g_flip_to_digits[i] = cur[i];
+        }
+        g_flip_main_t0 = now;
+        g_flip_main_anim = 1;
+    }
+    if (second != g_flip_to_sec) {
+        g_flip_from_sec = g_flip_to_sec;
+        g_flip_to_sec = second;
+        g_flip_sec_t0 = now;
+        g_flip_sec_anim = 1;
+    }
+}
+
+static int flip_anim_active(uint64_t now)
+{
+    if (!g_flip_state_init) return 0;
+    if (g_flip_main_anim && now < g_flip_main_t0 + (uint64_t)(FLIP_MAIN_MS + 120.0)) return 1;
+    if (g_flip_sec_anim && now < g_flip_sec_t0 + (uint64_t)(FLIP_SEC_MS + 120.0)) return 1;
+    return 0;
+}
+
+static void draw_flip_glyph_pixels(const glyph_t *g, int gx, int gy, uint16_t color,
+                                   double scale_y, int anchor_y, int clip_top, int clip_bot)
+{
+    if (!g || g->w <= 0 || g->h <= 0) return;
+    const uint8_t *mask = g_assets + ASSET_GLYPH_OFF + g->off;
+    for (int yy = 0; yy < g->h; yy++) {
+        int sy = gy + yy;
+        int dy = (scale_y == 1.0) ? sy : iround(anchor_y + (sy - anchor_y) * scale_y);
+        if (dy < clip_top || dy >= clip_bot) continue;
+        if (dy < 0 || dy >= LS_H) continue;
+        const uint8_t *mrow = mask + (size_t)yy * g->w;
+        for (int xx = 0; xx < g->w; xx++) {
+            int px = gx + xx;
+            if (px < 0 || px >= LS_W) continue;
+            int a = mrow[xx];
+            if (!a) continue;
+            blend_ls_px(px, dy, color, a);
+        }
+    }
+}
+
+static void draw_flip_text_masked(int font, const char *text, int left_x, int center_y,
+                                  int gap, uint16_t color,
+                                  double scale_y, int anchor_y, int clip_top, int clip_bot)
+{
+    int yMin, yMax;
+    measure_text_utf8(font, text, gap, &yMin, &yMax);
+    int top = center_y - (yMin + yMax) / 2;
+    int x = left_x;
+    for (int i = 0; text[i]; ) {
+        int step = 1;
+        int cp = utf8_cp(text + i, &step);
+        i += step;
+        const glyph_t *g = find_glyph(font, cp);
+        if (!g) continue;
+        draw_flip_glyph_pixels(g, x + g->xoff, top + g->yoff, color, scale_y, anchor_y, clip_top, clip_bot);
+        x += g->adv + gap;
+    }
+}
+
+/* 翻页动画主卡片：上半片先向下折，露出新数字上半；随后下半片展开成新数字 */
+static void draw_flip_card_anim(int x, int y, int w, int h, int old_digit, int new_digit,
+                                double prog, const clock_theme_t *th)
+{
+    if (old_digit == new_digit || prog >= 1.0) {
+        draw_flip_card(x, y, w, h, new_digit, th);
+        return;
+    }
+    if (prog < 0.0) prog = 0.0;
+    int r = 14;
+    uint16_t topC = RGB565(216, 245, 252);
+    uint16_t botC = RGB565(166, 218, 242);
+    for (int py = y; py < y + h; py++) {
+        int t = (py - y) * 255 / (h - 1);
+        uint16_t rowC = rgb_mix565(topC, botC, t);
+        for (int px = x; px < x + w; px++) {
+            if (!in_round_rect(px, py, x, y, w, h, r)) continue;
+            if (!in_round_rect(px, py, x + 2, y + 2, w - 4, h - 4, r - 2))
+                put_ls_px(px, py, RGB565(118, 188, 220));
+            else
+                put_ls_px(px, py, rowC);
+        }
+    }
+    const glyph_t *gOld = find_glyph(0, '0' + old_digit);
+    const glyph_t *gNew = find_glyph(0, '0' + new_digit);
+    int ymid = y + h / 2;
+    uint16_t col = th->col_time;
+    if (gOld && gNew && gOld->w > 0 && gNew->w > 0 && gOld->h > 0 && gNew->h > 0) {
+        int gxOld = x + (w - gOld->w) / 2, gyOld = y + (h - gOld->h) / 2;
+        int gxNew = x + (w - gNew->w) / 2, gyNew = y + (h - gNew->h) / 2;
+        if (prog < 0.5) {
+            double s = 1.0 - 2.0 * prog;
+            int dark = (int)(120.0 * sin(prog * 3.14159265358979323846));
+            uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
+            /* 新数字上半部已露出 */
+            draw_flip_glyph_pixels(gNew, gxNew, gyNew, col, 1.0, 0, y, ymid);
+            /* 下半仍是旧数字 */
+            draw_flip_glyph_pixels(gOld, gxOld, gyOld, col, 1.0, 0, ymid, y + h);
+            /* 旧的上班片向下折，逐渐压扁到中缝 */
+            draw_flip_glyph_pixels(gOld, gxOld, gyOld, flapCol, s, ymid, y, ymid);
+        } else {
+            double q = (prog - 0.5) * 2.0;
+            int dark = (int)(95.0 * (1.0 - q));
+            uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
+            /* 上半已是新数字 */
+            draw_flip_glyph_pixels(gNew, gxNew, gyNew, col, 1.0, 0, y, ymid);
+            /* 下半底仍是旧数字 */
+            draw_flip_glyph_pixels(gOld, gxOld, gyOld, col, 1.0, 0, ymid, y + h);
+            /* 新的下半片从中间缝向下展开 */
+            draw_flip_glyph_pixels(gNew, gxNew, gyNew, flapCol, q, ymid, ymid, y + h);
+        }
+    }
+    /* 翻页下半片轻微暗面 */
+    for (int py = ymid + 2; py < y + h - 3; py++)
+        for (int px = x + 3; px < x + w - 3; px++)
+            if (in_round_rect(px, py, x, y, w, h, r))
+                blend_ls_px(px, py, RGB565(20, 42, 66), 16);
+    /* 中缝 */
+    for (int px = x + 1; px < x + w - 1; px++) {
+        blend_ls_px(px, ymid, RGB565(16, 30, 52), 235);
+        blend_ls_px(px, ymid + 1, RGB565(16, 30, 52), 225);
+    }
+    /* 两侧铰链缺口 */
+    fill_round_rect(x - 2, ymid - 7, 7, 15, 3, RGB565(8, 14, 28));
+    fill_round_rect(x + w - 5, ymid - 7, 7, 15, 3, RGB565(8, 14, 28));
+}
+
+static void draw_flip_seconds_card_anim(int x, int y, int w, int h, int old_second, int new_second,
+                                        double prog, const clock_theme_t *th)
+{
+    if (old_second == new_second || prog >= 1.0) {
+        draw_flip_seconds_card(x, y, w, h, new_second, th);
+        return;
+    }
+    if (prog < 0.0) prog = 0.0;
+    int r = 10;
+    uint16_t topC = RGB565(216, 245, 252);
+    uint16_t botC = RGB565(166, 218, 242);
+    for (int py = y; py < y + h; py++) {
+        int t = (py - y) * 255 / (h - 1);
+        uint16_t rowC = rgb_mix565(topC, botC, t);
+        for (int px = x; px < x + w; px++) {
+            if (!in_round_rect(px, py, x, y, w, h, r)) continue;
+            if (!in_round_rect(px, py, x + 2, y + 2, w - 4, h - 4, r - 2))
+                put_ls_px(px, py, RGB565(118, 188, 220));
+            else
+                put_ls_px(px, py, rowC);
+        }
+    }
+    char so[4], sn[4];
+    snprintf(so, sizeof(so), "%02d", old_second);
+    snprintf(sn, sizeof(sn), "%02d", new_second);
+    int f = th->date_font, gap = 1;
+    int two = measure_text_utf8(f, so, gap, NULL, NULL);
+    int twn = measure_text_utf8(f, sn, gap, NULL, NULL);
+    int lxo = x + (w - two) / 2, lxn = x + (w - twn) / 2;
+    int cy = y + h / 2, ymid = cy;
+    uint16_t col = th->col_time;
+    if (prog < 0.5) {
+        double s = 1.0 - 2.0 * prog;
+        int dark = (int)(120.0 * sin(prog * 3.14159265358979323846));
+        uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
+        draw_flip_text_masked(f, sn, lxn, cy, gap, col, 1.0, 0, y, ymid);
+        draw_flip_text_masked(f, so, lxo, cy, gap, col, 1.0, 0, ymid, y + h);
+        draw_flip_text_masked(f, so, lxo, cy, gap, flapCol, s, ymid, y, ymid);
+    } else {
+        double q = (prog - 0.5) * 2.0;
+        int dark = (int)(95.0 * (1.0 - q));
+        uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
+        draw_flip_text_masked(f, sn, lxn, cy, gap, col, 1.0, 0, y, ymid);
+        draw_flip_text_masked(f, so, lxo, cy, gap, col, 1.0, 0, ymid, y + h);
+        draw_flip_text_masked(f, sn, lxn, cy, gap, flapCol, q, ymid, ymid, y + h);
+    }
+    for (int px = x + 1; px < x + w - 1; px++) {
+        blend_ls_px(px, ymid, RGB565(16, 30, 52), 230);
+        blend_ls_px(px, ymid + 1, RGB565(16, 30, 52), 215);
+    }
+}
+
 static void draw_flip_clock(int hour, int minute, int second, const clock_theme_t *th)
 {
     const int card_w = 118, card_h = 188, card_y = 114, pair_gap = 14;
@@ -5870,13 +6081,44 @@ static void draw_flip_clock(int hour, int minute, int second, const clock_theme_
         left + 3 * card_w + 2 * pair_gap + 52
     };
     const int digits[4] = { hour / 10, hour % 10, minute / 10, minute % 10 };
-    for (int i = 0; i < 4; i++)
-        draw_flip_card(xs[i], card_y, card_w, card_h, digits[i], th);
+    flip_anim_sync(hour, minute, second);
+    uint64_t now = mono_ms();
+    double mp = 1.0;
+    if (g_flip_main_anim) {
+        mp = (now >= g_flip_main_t0) ? (double)(now - g_flip_main_t0) / FLIP_MAIN_MS : 1.0;
+        if (mp >= 1.0) {
+            mp = 1.0;
+            g_flip_main_anim = 0;
+            for (int i = 0; i < 4; i++) g_flip_from_digits[i] = g_flip_to_digits[i];
+        }
+    }
+    double sp = 1.0;
+    if (g_flip_sec_anim) {
+        sp = (now >= g_flip_sec_t0) ? (double)(now - g_flip_sec_t0) / FLIP_SEC_MS : 1.0;
+        if (sp >= 1.0) {
+            sp = 1.0;
+            g_flip_sec_anim = 0;
+            g_flip_from_sec = g_flip_to_sec;
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        if (g_flip_main_anim && g_flip_from_digits[i] != g_flip_to_digits[i]) {
+            draw_flip_card_anim(xs[i], card_y, card_w, card_h,
+                                g_flip_from_digits[i], g_flip_to_digits[i], mp, th);
+        } else {
+            draw_flip_card(xs[i], card_y, card_w, card_h, digits[i], th);
+        }
+    }
     int cx = 400;
     fill_circle(cx, card_y + 58, 7, RGB565(150, 226, 250));
     fill_circle(cx, card_y + 130, 7, RGB565(150, 226, 250));
     /* 小号秒卡片：放在主卡片右侧, 不挤占主时间位置 */
-    draw_flip_seconds_card(692, card_y + 50, 72, 88, second, th);
+    if (g_flip_sec_anim && g_flip_from_sec != g_flip_to_sec) {
+        draw_flip_seconds_card_anim(692, card_y + 50, 72, 88,
+                                    g_flip_from_sec, g_flip_to_sec, sp, th);
+    } else {
+        draw_flip_seconds_card(692, card_y + 50, 72, 88, second, th);
+    }
 }
 
 static void draw_flip_pills(const clock_theme_t *th, int year, int month, int mday,
@@ -13207,6 +13449,11 @@ int main(int argc, char **argv)
                 }
                 if (!low_power_now && aquarium && now - g_aq_last_ms >= 280) {
                     g_aq_last_ms = now;
+                    render_clock_into_fb();
+                }
+                if (!low_power_now && (int)g_cfg.style == STYLE_FLIP &&
+                    flip_anim_active(now) && now - g_flip_last_frame_ms >= 70) {
+                    g_flip_last_frame_ms = now;
                     render_clock_into_fb();
                 }
                 int custom_clk = ((int)g_cfg.style == STYLE_CUSTOM);
