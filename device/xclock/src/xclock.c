@@ -5951,6 +5951,50 @@ static void draw_flip_text_masked(int font, const char *text, int left_x, int ce
     }
 }
 
+static int flip_card_bg_px(int x, int y, int w, int h, int r, uint16_t topC, uint16_t botC,
+                            int px, int py, uint16_t *out)
+{
+    if (px < x || px >= x + w || py < y || py >= y + h) return 0;
+    if (!in_round_rect(px, py, x, y, w, h, r)) return 0;
+    if (!in_round_rect(px, py, x + 2, y + 2, w - 4, h - 4, r - 2)) {
+        *out = RGB565(118, 188, 220);
+    } else {
+        int t = (py - y) * 255 / (h - 1);
+        *out = rgb_mix565(topC, botC, t);
+    }
+    return 1;
+}
+
+static void flip_draw_card_bg_half(int x, int y, int w, int h, int r,
+                                   int clip_y0, int clip_y1)
+{
+    uint16_t topC = RGB565(216, 245, 252), botC = RGB565(166, 218, 242);
+    for (int py = clip_y0; py < clip_y1; py++) {
+        for (int px = x; px < x + w; px++) {
+            uint16_t c;
+            if (flip_card_bg_px(x, y, w, h, r, topC, botC, px, py, &c))
+                put_ls_px(px, py, c);
+        }
+    }
+}
+
+static void flip_draw_card_bg_flap(int x, int y, int w, int h, int r,
+                                   int src_y0, int src_y1, double scale, int anchor_y,
+                                   int clip_y0, int clip_y1, int dark)
+{
+    uint16_t topC = RGB565(216, 245, 252), botC = RGB565(166, 218, 242);
+    for (int py = src_y0; py < src_y1; py++) {
+        int dy = iround(anchor_y + (py - anchor_y) * scale);
+        if (dy < clip_y0 || dy >= clip_y1) continue;
+        for (int px = x; px < x + w; px++) {
+            uint16_t c;
+            if (!flip_card_bg_px(x, y, w, h, r, topC, botC, px, py, &c)) continue;
+            if (dark > 0) c = rgb_mix565(c, RGB565(8, 16, 30), dark);
+            put_ls_px(px, dy, c);
+        }
+    }
+}
+
 /* 翻页动画主卡片：上半片先向下折，露出新数字上半；随后下半片展开成新数字 */
 static void draw_flip_card_anim(int x, int y, int w, int h, int old_digit, int new_digit,
                                 double prog, const clock_theme_t *th)
@@ -5961,47 +6005,42 @@ static void draw_flip_card_anim(int x, int y, int w, int h, int old_digit, int n
     }
     if (prog < 0.0) prog = 0.0;
     int r = 14;
-    uint16_t topC = RGB565(216, 245, 252);
-    uint16_t botC = RGB565(166, 218, 242);
-    for (int py = y; py < y + h; py++) {
-        int t = (py - y) * 255 / (h - 1);
-        uint16_t rowC = rgb_mix565(topC, botC, t);
-        for (int px = x; px < x + w; px++) {
-            if (!in_round_rect(px, py, x, y, w, h, r)) continue;
-            if (!in_round_rect(px, py, x + 2, y + 2, w - 4, h - 4, r - 2))
-                put_ls_px(px, py, RGB565(118, 188, 220));
-            else
-                put_ls_px(px, py, rowC);
-        }
-    }
     const glyph_t *gOld = find_glyph(0, '0' + old_digit);
     const glyph_t *gNew = find_glyph(0, '0' + new_digit);
     int ymid = y + h / 2;
     uint16_t col = th->col_time;
-    if (gOld && gNew && gOld->w > 0 && gNew->w > 0 && gOld->h > 0 && gNew->h > 0) {
-        int gxOld = x + (w - gOld->w) / 2, gyOld = y + (h - gOld->h) / 2;
-        int gxNew = x + (w - gNew->w) / 2, gyNew = y + (h - gNew->h) / 2;
-        if (prog < 0.5) {
-            double s = 1.0 - 2.0 * prog;
-            int dark = (int)(120.0 * sin(prog * 3.14159265358979323846));
-            uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
-            /* 新数字上半部已露出 */
-            draw_flip_glyph_pixels(gNew, gxNew, gyNew, col, 1.0, 0, y, ymid);
-            /* 下半仍是旧数字 */
-            draw_flip_glyph_pixels(gOld, gxOld, gyOld, col, 1.0, 0, ymid, y + h);
-            /* 旧的上班片向下折，逐渐压扁到中缝 */
-            draw_flip_glyph_pixels(gOld, gxOld, gyOld, flapCol, s, ymid, y, ymid);
-        } else {
-            double q = (prog - 0.5) * 2.0;
-            int dark = (int)(95.0 * (1.0 - q));
-            uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
-            /* 上半已是新数字 */
-            draw_flip_glyph_pixels(gNew, gxNew, gyNew, col, 1.0, 0, y, ymid);
-            /* 下半底仍是旧数字 */
-            draw_flip_glyph_pixels(gOld, gxOld, gyOld, col, 1.0, 0, ymid, y + h);
-            /* 新的下半片从中间缝向下展开 */
-            draw_flip_glyph_pixels(gNew, gxNew, gyNew, flapCol, q, ymid, ymid, y + h);
-        }
+    int gxOld = 0, gyOld = 0, gxNew = 0, gyNew = 0;
+    int hasOld = (gOld && gOld->w > 0 && gOld->h > 0);
+    int hasNew = (gNew && gNew->w > 0 && gNew->h > 0);
+    if (hasOld) { gxOld = x + (w - gOld->w) / 2; gyOld = y + (h - gOld->h) / 2; }
+    if (hasNew) { gxNew = x + (w - gNew->w) / 2; gyNew = y + (h - gNew->h) / 2; }
+
+    if (prog < 0.5) {
+        double s = 1.0 - 2.0 * prog;
+        int dark = (int)(120.0 * sin(prog * 3.14159265358979323846));
+        uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
+        /* 上半：新卡片底 + 新数字上半（旧上半翻走后露出） */
+        flip_draw_card_bg_half(x, y, w, h, r, y, ymid);
+        if (hasNew) draw_flip_glyph_pixels(gNew, gxNew, gyNew, col, 1.0, 0, y, ymid);
+        /* 下半：旧卡片底 + 旧数字下半 */
+        flip_draw_card_bg_half(x, y, w, h, r, ymid, y + h);
+        if (hasOld) draw_flip_glyph_pixels(gOld, gxOld, gyOld, col, 1.0, 0, ymid, y + h);
+        /* 旧的上半张卡片与数字一起向下折叠变暗 */
+        flip_draw_card_bg_flap(x, y, w, h, r, y, ymid, s, ymid, y, ymid, dark);
+        if (hasOld) draw_flip_glyph_pixels(gOld, gxOld, gyOld, flapCol, s, ymid, y, ymid);
+    } else {
+        double q = (prog - 0.5) * 2.0;
+        int dark = (int)(95.0 * (1.0 - q));
+        uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
+        /* 上半：新卡片底 + 新数字上半 */
+        flip_draw_card_bg_half(x, y, w, h, r, y, ymid);
+        if (hasNew) draw_flip_glyph_pixels(gNew, gxNew, gyNew, col, 1.0, 0, y, ymid);
+        /* 下半：旧卡片底 + 旧数字下半 */
+        flip_draw_card_bg_half(x, y, w, h, r, ymid, y + h);
+        if (hasOld) draw_flip_glyph_pixels(gOld, gxOld, gyOld, col, 1.0, 0, ymid, y + h);
+        /* 新的下半张卡片与数字一起从中缝向下展开 */
+        flip_draw_card_bg_flap(x, y, w, h, r, ymid, y + h, q, ymid, ymid, y + h, dark);
+        if (hasNew) draw_flip_glyph_pixels(gNew, gxNew, gyNew, flapCol, q, ymid, ymid, y + h);
     }
     /* 翻页下半片轻微暗面 */
     for (int py = ymid + 2; py < y + h - 3; py++)
@@ -6027,19 +6066,6 @@ static void draw_flip_seconds_card_anim(int x, int y, int w, int h, int old_seco
     }
     if (prog < 0.0) prog = 0.0;
     int r = 10;
-    uint16_t topC = RGB565(216, 245, 252);
-    uint16_t botC = RGB565(166, 218, 242);
-    for (int py = y; py < y + h; py++) {
-        int t = (py - y) * 255 / (h - 1);
-        uint16_t rowC = rgb_mix565(topC, botC, t);
-        for (int px = x; px < x + w; px++) {
-            if (!in_round_rect(px, py, x, y, w, h, r)) continue;
-            if (!in_round_rect(px, py, x + 2, y + 2, w - 4, h - 4, r - 2))
-                put_ls_px(px, py, RGB565(118, 188, 220));
-            else
-                put_ls_px(px, py, rowC);
-        }
-    }
     char so[4], sn[4];
     snprintf(so, sizeof(so), "%02d", old_second);
     snprintf(sn, sizeof(sn), "%02d", new_second);
@@ -6049,19 +6075,26 @@ static void draw_flip_seconds_card_anim(int x, int y, int w, int h, int old_seco
     int lxo = x + (w - two) / 2, lxn = x + (w - twn) / 2;
     int cy = y + h / 2, ymid = cy;
     uint16_t col = th->col_time;
+
     if (prog < 0.5) {
         double s = 1.0 - 2.0 * prog;
         int dark = (int)(120.0 * sin(prog * 3.14159265358979323846));
         uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
+        flip_draw_card_bg_half(x, y, w, h, r, y, ymid);
         draw_flip_text_masked(f, sn, lxn, cy, gap, col, 1.0, 0, y, ymid);
+        flip_draw_card_bg_half(x, y, w, h, r, ymid, y + h);
         draw_flip_text_masked(f, so, lxo, cy, gap, col, 1.0, 0, ymid, y + h);
+        flip_draw_card_bg_flap(x, y, w, h, r, y, ymid, s, ymid, y, ymid, dark);
         draw_flip_text_masked(f, so, lxo, cy, gap, flapCol, s, ymid, y, ymid);
     } else {
         double q = (prog - 0.5) * 2.0;
         int dark = (int)(95.0 * (1.0 - q));
         uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
+        flip_draw_card_bg_half(x, y, w, h, r, y, ymid);
         draw_flip_text_masked(f, sn, lxn, cy, gap, col, 1.0, 0, y, ymid);
+        flip_draw_card_bg_half(x, y, w, h, r, ymid, y + h);
         draw_flip_text_masked(f, so, lxo, cy, gap, col, 1.0, 0, ymid, y + h);
+        flip_draw_card_bg_flap(x, y, w, h, r, ymid, y + h, q, ymid, ymid, y + h, dark);
         draw_flip_text_masked(f, sn, lxn, cy, gap, flapCol, q, ymid, ymid, y + h);
     }
     for (int px = x + 1; px < x + w - 1; px++) {
