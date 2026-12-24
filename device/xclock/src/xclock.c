@@ -6199,84 +6199,68 @@ static uint64_t voice_wait_eyes_cached(const xwake_refs_t *refs, eye_cache_t *ca
     uint64_t t0 = mono_ms();
     static uint16_t cur[XWAKE_SIG_N];
     int cache_page = cache->page;
+    if (cache_page < 0) cache_page = 0;
     int other = cache_page ^ 1;
     int target = -1;
-    int live_streak = 0, cache_eye_streak = 0;
+    int streak[2] = { 0, 0 };
     int restores = 0, pan_changes = 0;
-    int last_diff = 0, last_lum = 0, last_nb = 0;
     int bad_frames = 0, max_bad_lum = 0;
+    int last_diff = 0, last_lum = 0, last_nb = 0;
     int last_pan = fb_read_pan_page();
-    while (mono_ms() - t0 < 1600) {
-        if (!g_fb || cache_page < 0) break;
+    while (mono_ms() - t0 < 900) {
+        if (!g_fb) break;
         int pan = fb_read_pan_page();
         if (pan >= 0 && pan != last_pan) {
             pan_changes++;
             last_pan = pan;
         }
-        if (pan >= 0 && pan != cache_page) {
-            fb_write_pan_page(cache_page);
-            pan_changes++;
-        }
-        int nb = 0, lum = 0, cyan = 0;
-        /* 1) 保护缓存页：launcher 若覆盖成桌面/黑页立即还原；若覆盖成暗色眼睛帧则准备接管 */
-        if (xwake_sample_page_full(cache_page, cur, &nb, &lum, &cyan) == 0) {
-            int d = xwake_diff(cur, cache->sig, 10);
-            if (d > 4) {
-                if (xwake_eye_like(lum, nb, cyan)) {
-                    cache_eye_streak++;
-                    if (cache_eye_streak >= 2) { target = cache_page; break; }
-                } else {
-                    cache_eye_streak = 0;
-                    memcpy((uint8_t *)g_fb + (size_t)cache_page * PAGE_BYTES,
-                           cache->map, PAGE_BYTES);
-                    restores++;
-                }
-            } else {
-                cache_eye_streak = 0;
+        /* 两页都持续守护：发现中间帧/原版界面就立刻覆盖回缓存眼睛，
+         * 不再强行抢 pan 页，避免 launcher 翻页瞬间露出原版界面。 */
+        for (int p = 0; p < 2 && target < 0; p++) {
+            int nb = 0, lum = 0, cyan = 0;
+            if (xwake_sample_page_full(p, cur, &nb, &lum, &cyan) != 0) {
+                streak[p] = 0;
+                continue;
             }
-        }
-        /* 2) 另一页是否已经画出 launcher 实时对话眼睛 */
-        nb = 0; lum = 0; cyan = 0;
-        if (xwake_sample_page_full(other, cur, &nb, &lum, &cyan) == 0) {
-            int d = refs->have ? xwake_diff(cur, refs->ref, 10) : XWAKE_SIG_N;
-            int changed = (!refs->have) || (d >= XWAKE_SIG_N / 40);
-            /* 另一页启动时被铺成同一张缓存眼睛，必须等 launcher 真正画出
-             * 与缓存不同的实时眼睛帧才接管，避免把初始缓存镜像误判为实时画面。 */
-            int differs_cache = (xwake_diff(cur, cache->sig, 10) > 4);
-            last_diff = d; last_lum = lum; last_nb = nb;
+            int dc = xwake_diff(cur, cache->sig, 10);
+            int dr = refs->have ? xwake_diff(cur, refs->ref, 10) : XWAKE_SIG_N;
+            int changed = (!refs->have) || (dr >= XWAKE_SIG_N / 40);
             int eye_like = xwake_eye_like(lum, nb, cyan);
-            if (differs_cache && !eye_like) {
+            if (p == other) { last_diff = dr; last_lum = lum; last_nb = nb; }
+            if (dc <= 4) {
+                streak[p] = 0; /* 与缓存眼睛一致，画面安全 */
+                continue;
+            }
+            if (changed && eye_like) {
+                streak[p]++;
+                if (streak[p] >= 2) { target = p; break; }
+            } else {
                 bad_frames++;
                 if (lum > max_bad_lum) max_bad_lum = lum;
-            }
-            if (changed && differs_cache && eye_like) {
-                live_streak++;
-                if (live_streak >= 2) { target = other; break; }
-            } else {
-                live_streak = 0;
+                memcpy((uint8_t *)g_fb + (size_t)p * PAGE_BYTES, cache->map, PAGE_BYTES);
+                restores++;
+                streak[p] = 0;
             }
         }
-        usleep(3000);
+        if (target >= 0) break;
+        usleep(1000);
     }
     if (target >= 0) {
         fb_write_pan_page(target);
         xwake_write_marker(target);
     } else {
+        if (fb_read_pan_page() != cache_page) fb_write_pan_page(cache_page);
         xwake_write_marker(-1);
     }
     if (target_out) *target_out = target;
     if (forced_out) *forced_out = pan_changes;
     uint64_t waited = mono_ms() - t0;
-    log_msg("voice eye wait(cached): %llums target=%d restores=%d pan_changes=%d bad=%d maxbadlum=%d other(diff=%d lum=%d nb=%d)",
+    log_msg("voice eye wait(cached): %llums target=%d restores=%d pan_changes=%d bad=%d maxbadlum=%d last(diff=%d lum=%d nb=%d)",
             (unsigned long long)waited, target, restores, pan_changes, bad_frames, max_bad_lum,
             last_diff, last_lum, last_nb);
     return waited;
 }
 
-/* 语音唤醒过渡：先灭背光，再恢复 launcher 让它画眼睛；
- * 按物理页独立检测（不再按可见/隐藏页角色判断，也不和 launcher 抢 pan），
- * 连续两帧暗色且明显变化即认为对话眼睛就绪，切到该页再亮屏。
- * 期间任何原版桌面/过渡帧都在黑屏下不可见，彻底避免闪原版桌面。 */
 static uint64_t voice_wait_eyes(const xwake_refs_t *refs, int *target_out, int *forced_out)
 {
     uint64_t t0 = mono_ms();
@@ -10823,6 +10807,7 @@ int main(int argc, char **argv)
 
     /* 若启动时已有旧锁存(不应该), 做一次清理提示 */
     uint64_t ui_font_idle_since = 0;
+    uint64_t voice_hold_refresh_ms = 0;
     while (!g_stop) {
         uint64_t now = mono_ms();
         int input_event = 0;
@@ -10855,6 +10840,20 @@ int main(int argc, char **argv)
             ui_font_idle_since = 0;
         }
         schedule_tick(now);
+        {
+            int hold_owner = (g_launcher_pid > 0 &&
+                              (g_state == ST_CLOCK || g_state == ST_HOME || g_state == ST_SETTINGS ||
+                               g_state == ST_MESSAGE || g_state == ST_CHAT));
+            if (hold_owner) {
+                if (voice_hold_refresh_ms == 0 || now - voice_hold_refresh_ms >= 2000) {
+                    voice_hold_refresh_ms = now;
+                    xwake_voice_hold(1);
+                }
+            } else if (voice_hold_refresh_ms != 0) {
+                voice_hold_refresh_ms = 0;
+                xwake_voice_hold(0);
+            }
+        }
         config_watch_tick(now);
         if (g_state == ST_SCREEN_OFF) {
             power_poll_tick(now);

@@ -458,6 +458,7 @@ static int voice_ui_read_marker_page(void)
 
 static uint64_t wait_launcher_voice_frame(uint16_t refs[WAKE_SIG_N], int have_ref)
 {
+    if (xclock_voice_hold_active()) return 0;
     uint64_t start = now_ms();
     static uint16_t cur[WAKE_SIG_N];
     int streak[2] = {0, 0};
@@ -471,6 +472,10 @@ static uint64_t wait_launcher_voice_frame(uint16_t refs[WAKE_SIG_N], int have_re
     }
     uint64_t last_bl_ms = 0;
     while (now_ms() - start < 1600) {
+        if (xclock_voice_hold_active()) {
+            if (m != MAP_FAILED) munmap(m, (size_t)FB_PAGE_BYTES * 2);
+            return now_ms() - start;
+        }
         if (!g_dc.wake_awake_path) {
             uint64_t now_bl = now_ms();
             if (now_bl - last_bl_ms >= 25) {
@@ -702,6 +707,13 @@ void display_ctrl_note_activity(void)
 int display_ctrl_wake_voice_begin(const char *reason)
 {
     const char *why = reason ? reason : "voice-wake";
+    if (xclock_voice_hold_active()) {
+        g_dc.last_activity_ms = now_ms();
+        g_dc.manual_off = 0;
+        g_dc.wake_pending = 0;
+        PLOG_I("DISP", "语音唤醒显示由 xclock 接管 (%s)", why);
+        return 0;
+    }
     int bl_off = (read_bl_power() == 1);
     int was_off = g_dc.screen_off || bl_off;
     g_dc.last_activity_ms = now_ms();
