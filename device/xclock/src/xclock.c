@@ -5958,6 +5958,60 @@ static void draw_pixel_center_string(const char *s, int cx, int cy, int cell, in
     draw_pixel_square_string(s, vx - off, vy - off, cell, dot, col);
 }
 
+static void draw_seg7_digit(int x, int y, int w, int h, int t, int digit,
+                            uint16_t on, uint16_t off)
+{
+    static const uint8_t segmap[10] = {
+        0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F
+    };
+    if (digit < 0 || digit > 9) return;
+    uint8_t m = segmap[digit];
+    int half = h / 2;
+    int vlen = half - t;
+    int hx = x + t;
+    int hw = w - 2 * t;
+    int r = t / 2;
+    fill_round_rect(hx, y, hw, t, r, (m & 0x01) ? on : off);                 /* a top */
+    fill_round_rect(x + w - t, y + t / 2, t, vlen, r, (m & 0x02) ? on : off); /* b top-right */
+    fill_round_rect(x + w - t, y + half + t / 2, t, vlen, r, (m & 0x04) ? on : off); /* c bottom-right */
+    fill_round_rect(hx, y + h - t, hw, t, r, (m & 0x08) ? on : off);         /* d bottom */
+    fill_round_rect(x, y + half + t / 2, t, vlen, r, (m & 0x10) ? on : off); /* e bottom-left */
+    fill_round_rect(x, y + t / 2, t, vlen, r, (m & 0x20) ? on : off);        /* f top-left */
+    fill_round_rect(hx, y + half - t / 2, hw, t, r, (m & 0x40) ? on : off);  /* g middle */
+}
+
+static void draw_led_seg7_clock(int hour, int minute, int second, const clock_theme_t *th)
+{
+    int digits[4] = { hour / 10, hour % 10, minute / 10, minute % 10 };
+    const int w = 118, h = 224, t = 22, gap = 22, colonW = 40;
+    int total = 4 * w + 4 * gap + colonW;
+    int x = (LS_W - total) / 2;
+    int y = 132;
+    uint16_t on = th->col_time;
+    uint16_t off = RGB565(8, 20, 26);
+    draw_seg7_digit(x, y, w, h, t, digits[0], on, off);
+    x += w + gap;
+    draw_seg7_digit(x, y, w, h, t, digits[1], on, off);
+    x += w + gap;
+    int cxm = x + colonW / 2;
+    int r = t / 2 + 1;
+    int c_on = ((second & 1) == 0);
+    fill_circle(cxm, y + h * 34 / 100, r, c_on ? th->col_accent : off);
+    fill_circle(cxm, y + h * 66 / 100, r, c_on ? th->col_accent : off);
+    x += colonW + gap;
+    draw_seg7_digit(x, y, w, h, t, digits[2], on, off);
+    x += w + gap;
+    draw_seg7_digit(x, y, w, h, t, digits[3], on, off);
+
+    /* small seconds at right, like a classic digital watch */
+    int sw = 34, sh = 70, st = 8, sgap = 9;
+    int sx = 720, sy = 214;
+    uint16_t son = th->col_accent;
+    uint16_t soff = RGB565(8, 20, 26);
+    draw_seg7_digit(sx, sy, sw, sh, st, second / 10, son, soff);
+    draw_seg7_digit(sx + sw + sgap, sy, sw, sh, st, second % 10, son, soff);
+}
+
 static void draw_led_pills(const clock_theme_t *th, int year, int month, int mday,
                            const char *wd, int pct)
 {
@@ -7628,11 +7682,7 @@ static void render_clock_page(void)
     snprintf(hm, sizeof(hm), "%02d:%02d", hour, minute);
 
     if (style == STYLE_LED) {
-        const int pcell = 22;
-        const int band_gap = 10;
-        int pw = (5 * 5 + 4) * pcell; /* "HH:MM" = 29 列 */
-        int top = time_cy - (7 * pcell + band_gap) / 2;
-        draw_pixel_string_dual(hm, time_anchor - pw / 2, top, pcell, band_gap, th->col_time, 1);
+        draw_led_seg7_clock(hour, minute, second, th);
     } else if (style == STYLE_PIXEL) {
         char hms[12];
         snprintf(hms, sizeof(hms), "%02d:%02d:%02d", hour, minute, second);
