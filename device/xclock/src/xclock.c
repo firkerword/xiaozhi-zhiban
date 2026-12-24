@@ -5987,7 +5987,7 @@ static void draw_led_pills(const clock_theme_t *th, int year, int month, int mda
             widths[i] = cw + pad * 2;
             if (widths[i] < 62) widths[i] = 62;
         } else {
-            wd_w = measure_text_utf8(th->date_font, texts[i], gap, NULL, NULL);
+            wd_w = measure_text_utf8(7, texts[i], gap, NULL, NULL);
             widths[i] = wd_w + pad * 2;
             if (widths[i] < 100) widths[i] = 100;
         }
@@ -6001,7 +6001,7 @@ static void draw_led_pills(const clock_theme_t *th, int year, int month, int mda
         if (i < 3) {
             draw_pixel_center_string(texts[i], x + widths[i] / 2, cy, cell, dot, texts_c[i]);
         } else {
-            draw_text_utf8_centered(th->date_font, texts[i],
+            draw_text_utf8_centered(7, texts[i],
                                     x + (widths[i] - wd_w) / 2, cy, gap, texts_c[i], 255);
         }
         x += widths[i] + pgap;
