@@ -5859,8 +5859,8 @@ static void draw_flip_seconds_card(int x, int y, int w, int h, int second, const
     }
 }
 
-#define FLIP_MAIN_MS 420.0
-#define FLIP_SEC_MS 220.0
+#define FLIP_MAIN_MS 600.0
+#define FLIP_SEC_MS 360.0
 static int g_flip_state_init = 0;
 static int g_flip_from_digits[4] = { -1, -1, -1, -1 };
 static int g_flip_to_digits[4] = { -1, -1, -1, -1 };
@@ -6017,7 +6017,7 @@ static void draw_flip_card_anim(int x, int y, int w, int h, int old_digit, int n
 
     if (prog < 0.5) {
         double s = 1.0 - 2.0 * prog;
-        int dark = (int)(120.0 * sin(prog * 3.14159265358979323846));
+        int dark = (int)(165.0 * sin(prog * 3.14159265358979323846));
         uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
         /* 上半：新卡片底 + 新数字上半（旧上半翻走后露出） */
         flip_draw_card_bg_half(x, y, w, h, r, y, ymid);
@@ -6028,9 +6028,17 @@ static void draw_flip_card_anim(int x, int y, int w, int h, int old_digit, int n
         /* 旧的上半张卡片与数字一起向下折叠变暗 */
         flip_draw_card_bg_flap(x, y, w, h, r, y, ymid, s, ymid, y, ymid, dark);
         if (hasOld) draw_flip_glyph_pixels(gOld, gxOld, gyOld, flapCol, s, ymid, y, ymid);
+        /* 折叠片移动边缘高光 + 投影，让翻页动作更明显 */
+        int edge_y = iround(ymid + (y - ymid) * s);
+        if (edge_y > y && edge_y < ymid) {
+            for (int px = x + 4; px < x + w - 4; px++) {
+                blend_ls_px(px, edge_y, RGB565(236, 252, 255), 210);
+                blend_ls_px(px, edge_y + 1, RGB565(8, 18, 32), 120);
+            }
+        }
     } else {
         double q = (prog - 0.5) * 2.0;
-        int dark = (int)(95.0 * (1.0 - q));
+        int dark = (int)(150.0 * (1.0 - q));
         uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
         /* 上半：新卡片底 + 新数字上半 */
         flip_draw_card_bg_half(x, y, w, h, r, y, ymid);
@@ -6041,6 +6049,14 @@ static void draw_flip_card_anim(int x, int y, int w, int h, int old_digit, int n
         /* 新的下半张卡片与数字一起从中缝向下展开 */
         flip_draw_card_bg_flap(x, y, w, h, r, ymid, y + h, q, ymid, ymid, y + h, dark);
         if (hasNew) draw_flip_glyph_pixels(gNew, gxNew, gyNew, flapCol, q, ymid, ymid, y + h);
+        /* 展开片下缘高光 + 投影 */
+        int edge_y = iround(ymid + (y + h - ymid) * q);
+        if (edge_y > ymid && edge_y < y + h - 2) {
+            for (int px = x + 4; px < x + w - 4; px++) {
+                blend_ls_px(px, edge_y, RGB565(236, 252, 255), 210);
+                blend_ls_px(px, edge_y + 1, RGB565(8, 18, 32), 120);
+            }
+        }
     }
     /* 翻页下半片轻微暗面 */
     for (int py = ymid + 2; py < y + h - 3; py++)
@@ -6078,7 +6094,7 @@ static void draw_flip_seconds_card_anim(int x, int y, int w, int h, int old_seco
 
     if (prog < 0.5) {
         double s = 1.0 - 2.0 * prog;
-        int dark = (int)(120.0 * sin(prog * 3.14159265358979323846));
+        int dark = (int)(160.0 * sin(prog * 3.14159265358979323846));
         uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
         flip_draw_card_bg_half(x, y, w, h, r, y, ymid);
         draw_flip_text_masked(f, sn, lxn, cy, gap, col, 1.0, 0, y, ymid);
@@ -6086,9 +6102,16 @@ static void draw_flip_seconds_card_anim(int x, int y, int w, int h, int old_seco
         draw_flip_text_masked(f, so, lxo, cy, gap, col, 1.0, 0, ymid, y + h);
         flip_draw_card_bg_flap(x, y, w, h, r, y, ymid, s, ymid, y, ymid, dark);
         draw_flip_text_masked(f, so, lxo, cy, gap, flapCol, s, ymid, y, ymid);
+        int edge_y = iround(ymid + (y - ymid) * s);
+        if (edge_y > y && edge_y < ymid) {
+            for (int px = x + 3; px < x + w - 3; px++) {
+                blend_ls_px(px, edge_y, RGB565(236, 252, 255), 210);
+                blend_ls_px(px, edge_y + 1, RGB565(8, 18, 32), 120);
+            }
+        }
     } else {
         double q = (prog - 0.5) * 2.0;
-        int dark = (int)(95.0 * (1.0 - q));
+        int dark = (int)(145.0 * (1.0 - q));
         uint16_t flapCol = rgb_mix565(col, RGB565(8, 16, 30), dark);
         flip_draw_card_bg_half(x, y, w, h, r, y, ymid);
         draw_flip_text_masked(f, sn, lxn, cy, gap, col, 1.0, 0, y, ymid);
@@ -6096,6 +6119,13 @@ static void draw_flip_seconds_card_anim(int x, int y, int w, int h, int old_seco
         draw_flip_text_masked(f, so, lxo, cy, gap, col, 1.0, 0, ymid, y + h);
         flip_draw_card_bg_flap(x, y, w, h, r, ymid, y + h, q, ymid, ymid, y + h, dark);
         draw_flip_text_masked(f, sn, lxn, cy, gap, flapCol, q, ymid, ymid, y + h);
+        int edge_y = iround(ymid + (y + h - ymid) * q);
+        if (edge_y > ymid && edge_y < y + h - 1) {
+            for (int px = x + 3; px < x + w - 3; px++) {
+                blend_ls_px(px, edge_y, RGB565(236, 252, 255), 210);
+                blend_ls_px(px, edge_y + 1, RGB565(8, 18, 32), 120);
+            }
+        }
     }
     for (int px = x + 1; px < x + w - 1; px++) {
         blend_ls_px(px, ymid, RGB565(16, 30, 52), 230);
@@ -13485,7 +13515,7 @@ int main(int argc, char **argv)
                     render_clock_into_fb();
                 }
                 if (!low_power_now && (int)g_cfg.style == STYLE_FLIP &&
-                    flip_anim_active(now) && now - g_flip_last_frame_ms >= 70) {
+                    flip_anim_active(now) && now - g_flip_last_frame_ms >= 95) {
                     g_flip_last_frame_ms = now;
                     render_clock_into_fb();
                 }
@@ -13556,7 +13586,7 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
-            wait_for_events((g_pwr_low || g_pwr_critical) ? 500 : (((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 100 : 100)));
+            wait_for_events((g_pwr_low || g_pwr_critical) ? 500 : (((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_FLIP && flip_anim_active(now)) ? 45 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 100 : 100))));
         } else if (g_state == ST_HOME) {
             if (g_web_show_request) {
                 g_web_show_request = 0;
