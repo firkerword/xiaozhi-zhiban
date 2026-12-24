@@ -4047,10 +4047,10 @@ static void cf_aq_zoa_cluster(double cx, double cy, double rx, double ry, int n,
 static void aq_draw_background_plants(double tsec)
 {
     /* 水草颜色整体压深 */
-    uint16_t sea_d = RGB565(5, 36, 26);
-    uint16_t sea_f = RGB565(16, 84, 42);
-    uint16_t sea_b = RGB565(32, 124, 54);
-    uint16_t sea_h = RGB565(96, 176, 84);
+    uint16_t sea_d = RGB565(4, 28, 22);
+    uint16_t sea_f = RGB565(10, 62, 34);
+    uint16_t sea_b = RGB565(20, 92, 42);
+    uint16_t sea_h = RGB565(62, 126, 64);
     uint16_t sea_fb = cf_mixc(sea_f, sea_d, 0.45);
     uint16_t sea_bb = cf_mixc(sea_b, sea_f, 0.48);
     /* 左边后景水草只增加高度，保持原有样式与弯曲方式 */
@@ -4064,10 +4064,10 @@ static void aq_draw_background_plants(double tsec)
 /* 中层稀疏水草：比后景矮、比前景高，用来让部分小鱼在草间穿梭 */
 static void aq_draw_midground_plants(double tsec)
 {
-    uint16_t sea_d = RGB565(5, 40, 28);
-    uint16_t sea_f = RGB565(18, 90, 46);
-    uint16_t sea_b = RGB565(36, 132, 56);
-    uint16_t sea_h = RGB565(102, 184, 88);
+    uint16_t sea_d = RGB565(4, 30, 24);
+    uint16_t sea_f = RGB565(12, 66, 36);
+    uint16_t sea_b = RGB565(24, 98, 44);
+    uint16_t sea_h = RGB565(68, 136, 68);
     /* 中间不再放中层水草，只在左右各留一根让小鱼偶尔从后面穿过 */
     cf_cart_seaweed_group_anim(140, 230, 1, 88, 108, 4, 941, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 7.5, 1.30);
     cf_cart_seaweed_group_anim(304, 230, 1, 88, 108, 4, 943, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 7.5, 1.30);
@@ -4286,10 +4286,10 @@ static void aq_optimize_plants_corals(double tsec)
 /* 前景：短水草 + 沙地极小水草 + 会张合的贝壳；为鱼群留出中间空间 */
 static void aq_draw_foreground_plants(double tsec)
 {
-    uint16_t sea_d = RGB565(5, 38, 28);
-    uint16_t sea_f = RGB565(18, 88, 46);
-    uint16_t sea_b = RGB565(38, 136, 58);
-    uint16_t sea_h = RGB565(108, 194, 94);
+    uint16_t sea_d = RGB565(4, 28, 22);
+    uint16_t sea_f = RGB565(11, 64, 36);
+    uint16_t sea_b = RGB565(24, 100, 44);
+    uint16_t sea_h = RGB565(68, 138, 70);
     /* 前景只留三处很短的水草，和礁石区保持距离 */
     cf_cart_seaweed_group_anim(104, 231, 2, 66, 86, 8, 931, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 6.5, 1.45);
     cf_cart_seaweed_group_anim(340, 231, 2, 78, 102, 8, 933, sea_d, sea_f, sea_b, sea_h, 0.74, tsec, 7.0, 1.4);
