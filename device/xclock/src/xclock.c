@@ -2328,30 +2328,56 @@ static void aq_sea_fan(int bx, int by, int h, int spread, const uint16_t *cols, 
 typedef struct {
     int cx, cy, w, h, kind;
     uint16_t col, top, rim, glow;
-    double off, range;
+    double off, range, yamp;
 } aq_jelly_t;
 
 static const aq_jelly_t g_aq_jelly[] = {
-    { 258, 104, 26, 14, 0, RGB565(112, 168, 240), RGB565(206, 234, 255), RGB565(160, 214, 255), RGB565(50, 100, 220), 0.2, 26.0 },
-    { 112, 124, 18, 10, 1, RGB565(224, 112, 154), RGB565(255, 206, 224), RGB565(255, 168, 196), RGB565(230, 70, 140), 1.1, 22.0 },
-    { 188, 142, 22, 12, 2, RGB565(64, 198, 186), RGB565(190, 255, 244), RGB565(110, 236, 214), RGB565(24, 170, 160), 2.1, 20.0 },
-    { 342, 84, 15, 9, 3, RGB565(126, 86, 214), RGB565(196, 172, 255), RGB565(160, 226, 255), RGB565(86, 56, 210), 0.6, 24.0 },
+    /* 蓝色大水母和右上紫色水母会游到接近水面再慢慢下来 */
+    { 258, 104, 26, 14, 0, RGB565(112, 168, 240), RGB565(206, 234, 255), RGB565(160, 214, 255), RGB565(50, 100, 220), 0.2, 26.0, 36.0 },
+    { 112, 124, 18, 10, 1, RGB565(224, 112, 154), RGB565(255, 206, 224), RGB565(255, 168, 196), RGB565(230, 70, 140), 1.1, 22.0, 18.0 },
+    { 188, 142, 22, 12, 2, RGB565(64, 198, 186), RGB565(190, 255, 244), RGB565(110, 236, 214), RGB565(24, 170, 160), 2.1, 20.0, 14.0 },
+    { 342, 84, 15, 9, 3, RGB565(126, 86, 214), RGB565(196, 172, 255), RGB565(160, 226, 255), RGB565(86, 56, 210), 0.6, 24.0, 28.0 },
 };
 
 static void aq_draw_jellyfish(const aq_jelly_t *j, uint64_t phase)
 {
-    double tsec = (double)phase * 0.00025;
-    double x = j->cx + (sin(tsec + j->off) - sin(j->off)) * j->range;
-    double y = j->cy + (sin(tsec * 1.4 + j->off * 2.1) - sin(j->off * 2.1)) * 3.0;
-    double pulse = sin((double)phase * 0.0014 + j->off) - sin(j->off);
-    double w = j->w + (pulse > 0.3 ? 1 : (pulse < -0.5 ? -1 : 0));
-    double h = j->h + (pulse < -0.2 ? 1 : 0);
+    double tsec = (double)phase * 0.001;
+    double pulse_w = 1.9 + 0.18 * j->kind;
+    double ph = tsec * pulse_w + j->off * 1.7;
+    double c = 0.5 + 0.5 * sin(ph + 0.15);          /* 0=舒张，1=收缩 */
+
+    /* 随水流在较大范围内缓慢漂移，不再只原地小幅晃动 */
+    double x = j->cx + j->range * 2.4 * (0.60 * (sin(tsec * 0.13 + j->off) - sin(j->off))
+                                       + 0.40 * (sin(tsec * 0.27 + j->off * 1.7) - sin(j->off * 1.7)));
+    if (x < 24.0) x = 24.0;
+    if (x > 376.0) x = 376.0;
+    /* 垂直推进：伞盖收缩时快速上浮，舒张时缓慢下沉/滑行 */
+    double uu = fmod(ph, 6.283185307179586);
+    if (uu < 0.0) uu += 6.283185307179586;
+    uu /= 6.283185307179586;
+    double rise;
+    if (uu < 0.42) {
+        double q = uu / 0.42;
+        rise = q * q * (3.0 - 2.0 * q);
+    } else {
+        double q = (uu - 0.42) / 0.58;
+        q = q * q * (3.0 - 2.0 * q);
+        rise = 1.0 - q;
+    }
+    double lift = 10.0 + 1.2 * j->kind;
+    double y = j->cy + j->yamp * (sin(tsec * 0.17 + j->off * 2.3) - sin(j->off * 2.3))
+              - lift * rise + sin(tsec * 0.7 + j->off * 2.1) * 1.4;
+    if (y < 20.0) y = 20.0;
+    if (y > 188.0) y = 188.0;
+    /* 随水流和推进轻微侧倾；伞盖收缩变窄变高，舒张变宽变扁 */
+    double lean = 1.6 * sin(tsec * 0.35 + j->off * 1.3) + 0.9 * sin(ph * 0.5);
+    double w = j->w * (1.10 - 0.30 * c);
+    double h = j->h * (0.94 + 0.24 * c);
     if (w < 8) w = 8;
     if (h < 6) h = 6;
     double top_y = y - h / 2.0;
 
-    /* 柔和荧光光晕（单层，降低 blending 开销） */
-    /* Pixel-art halo: sparse hard pixels, no soft alpha glow */
+    /* 柔和荧光光晕 */
     {
         int xc = iround(x);
         int yc = iround(top_y + h * 0.35);
@@ -2362,35 +2388,40 @@ static void aq_draw_jellyfish(const aq_jelly_t *j, uint64_t phase)
         aq_rect(xc + iround(w / 4), iround(top_y) - 2, 1, 1, j->glow);
     }
 
-    /* 伞盖：椭圆弧线 + 4 段像素明暗 */
+    /* 伞盖：收缩时边缘内收、伞体变高，行间带轻微倾斜 */
     int rows = iround(h);
     for (int jj = 0; jj < rows; jj++) {
         double tt = (jj + 0.5) / h;
         double half = (w / 2.0) * sqrt(fmax(0.0, 1.0 - (1.0 - tt) * (1.0 - tt)));
-        int x0 = iround(x - half), x1 = iround(x + half);
+        half *= (1.0 - 0.22 * c * tt * tt * tt);   /* 底部伞缘收缩内扣 */
+        double row_x = x + lean * (0.5 - tt);
+        int x0 = iround(row_x - half), x1 = iround(row_x + half);
         int band = (int)(tt * 4.0);
         if (band > 3) band = 3;
-        uint16_t c;
-        if (band == 0) c = j->top;
-        else if (band == 1) c = rgb_mix565(j->top, j->col, 140);
-        else if (band == 2) c = j->col;
-        else c = rgb_mix565(j->col, j->rim, 166);
+        uint16_t col;
+        if (band == 0) col = j->top;
+        else if (band == 1) col = rgb_mix565(j->top, j->col, 140);
+        else if (band == 2) col = j->col;
+        else col = rgb_mix565(j->col, j->rim, 166);
         int py = iround(top_y + jj);
         for (int px = x0; px < x1; px++) {
-            double hx = fabs(((px + 0.5) - x) / fmax(1.0, half));
+            double hx = fabs(((px + 0.5) - row_x) / fmax(1.0, half));
             double ex = hx - 0.62;
             if (ex < 0) ex = 0;
-            uint16_t cc = rgb_mix565(c, j->rim, (int)(ex * 0.8 * 255));
+            uint16_t cc = rgb_mix565(col, j->rim, (int)(ex * 0.8 * 255));
             aq_rect(px, py, 1, 1, cc);
         }
     }
-    aq_ellipse(iround(x - w * 0.22), iround(top_y + h * 0.12), iround(w * 0.28), iround(h * 0.22), j->top, 120);
+    aq_ellipse(iround(x + lean * 0.28 - w * 0.22), iround(top_y + h * 0.12),
+               iround(w * 0.28), iround(h * 0.22), j->top, 120);
 
-    /* 伞底波浪裙边 */
+    /* 伞底波浪裙边（随收缩轻微起伏） */
     int rim_y = iround(top_y + h - 1);
-    for (int k = 0; k < iround(w); k += 3) {
-        int seg = (w - k >= 2) ? 2 : 1;
-        aq_rect_a(iround(x - w / 2 + k), rim_y + 1, seg, 1, j->rim, 190);
+    double rim_cx = x - lean * 0.5;
+    for (int kk = 0; kk < iround(w); kk += 3) {
+        int seg = (w - kk >= 2) ? 2 : 1;
+        int wob = (int)(sin(tsec * 2.2 + ph + kk * 0.35) * 0.8);
+        aq_rect_a(iround(rim_cx - w / 2 + kk), rim_y + 1 + wob, seg, 1, j->rim, 190);
     }
 
     /* 内部花纹 */
@@ -2401,16 +2432,16 @@ static void aq_draw_jellyfish(const aq_jelly_t *j, uint64_t phase)
             aq_ellipse(iround(x + offs[i][0]), ccy + offs[i][1], 4, 3, j->top, 205);
             aq_ellipse(iround(x + offs[i][0]) + 1, ccy + offs[i][1], 2, 2, j->rim, 190);
         }
-        for (int k = 0; k < 8; k++) {
-            double ang = k * AQ_PI / 4.0;
+        for (int kk = 0; kk < 8; kk++) {
+            double ang = kk * AQ_PI / 4.0;
             int px = iround(x + cos(ang) * w * 0.32);
             int py = iround(y - h * 0.18 + sin(ang) * h * 0.18);
             aq_rect_a(px, py, 1, 1, j->top, 160);
         }
     } else if (j->kind == 1) {
         aq_ellipse(iround(x - 2), iround(y - 3), 4, 3, j->top, 225);
-        for (int k = 0; k < 6; k++) {
-            double ang = k * AQ_PI / 3.0;
+        for (int kk = 0; kk < 6; kk++) {
+            double ang = kk * AQ_PI / 3.0;
             int px = iround(x + cos(ang) * w * 0.26);
             int py = iround(y - h * 0.2 + sin(ang) * h * 0.2);
             aq_rect_a(px, py, 1, 1, j->rim, 200);
@@ -2425,51 +2456,58 @@ static void aq_draw_jellyfish(const aq_jelly_t *j, uint64_t phase)
                 aq_rect_a(px, iround(top_y + jj), 1, 1, j->top, 190);
             }
         }
-        for (int k = 0; k < iround(w); k += 4)
-            aq_rect_a(iround(x - w / 2 + k), rim_y, 1, 1, RGB565(220, 255, 246), 235);
+        for (int kk = 0; kk < iround(w); kk += 4)
+            aq_rect_a(iround(rim_cx - w / 2 + kk), rim_y, 1, 1, RGB565(220, 255, 246), 235);
     } else {
         static const double spots[5][2] = { { -0.32, 0.2 }, { 0, 0.05 }, { 0.3, 0.28 }, { -0.15, 0.55 }, { 0.16, 0.62 } };
-        for (int k = 0; k < 5; k++) {
-            double px = x + spots[k][0] * w, py = top_y + spots[k][1] * h;
-            aq_ellipse(iround(px - 1), iround(py - 1), 3, 3, (k % 2 == 0) ? RGB565(160, 240, 255) : RGB565(255, 190, 240), 150);
+        for (int kk = 0; kk < 5; kk++) {
+            double px = x + spots[kk][0] * w, py = top_y + spots[kk][1] * h;
+            aq_ellipse(iround(px - 1), iround(py - 1), 3, 3,
+                       (kk % 2 == 0) ? RGB565(160, 240, 255) : RGB565(255, 190, 240), 150);
             aq_rect_a(iround(px), iround(py), 1, 1, RGB565(230, 250, 255), 235);
         }
     }
 
-    /* 4 条褶皱口腕 */
-    int arm_n = iround(h * 1.25);
+    /* 口腕：收缩上浮时被水流收拢拉直，舒张滑行时散开飘动 */
+    int arm_n = iround(h * 1.38 * (0.88 + 0.16 * (1.0 - c)));
+    double stream = 0.66 + 0.55 * (1.0 - c);
     for (int s = 0; s < 4; s++) {
-        double x0 = x + (s - 1.5) * (w * 0.14);
+        double x0 = x - lean * 0.35 + (s - 1.5) * (w * 0.14);
         int y_start = iround(y + h * 0.45);
-        for (int k = 0; k < arm_n; k++) {
-            int yy = y_start + k;
+        for (int kk = 0; kk < arm_n; kk++) {
+            int yy = y_start + kk;
             if (yy >= 238) break;
-            double tt = (double)k / arm_n;
-            double xx = x0 + sin((double)phase * 0.0015 + k * 0.38 + s * 1.3) * (1.2 + tt * 2.2);
+            double tt = (double)kk / arm_n;
+            double wave = sin(tsec * 1.45 + j->off * 1.6 + tt * 4.6 + s * 1.3 - ph * 0.7)
+                        * (1.1 + tt * 2.8) * stream;
+            double xx = x0 - lean * tt * 0.65 + wave;
             int a = (int)(170 - 70 * tt);
-            aq_rect_a(iround(xx), yy, 2, 1, k < 5 ? j->top : j->col, a);
+            aq_rect_a(iround(xx), yy, 2, 1, kk < 5 ? j->top : j->col, a);
         }
     }
 
-    /* 细长游动触手 */
+    /* 细长触手：随脉冲滞后摆动，收缩时靠拢、舒张时飘散 */
     int nt = (j->kind == 0 || j->kind == 1) ? 6 : 5;
     for (int s = 0; s < nt; s++) {
-        double x0 = x + (s - (nt - 1) / 2.0) * (w * 0.16);
-        int tlen = (int)(h * (1.7 + 0.25 * (s % 3)));
+        double x0 = x - lean * 0.35 + (s - (nt - 1) / 2.0) * (w * 0.16);
+        int tlen = (int)(h * (2.15 + 0.35 * (s % 3)) * (0.86 + 0.20 * (1.0 - c)));
         int y_start = iround(y + h * 0.42);
-        for (int k = 0; k < tlen; k++) {
-            int yy = y_start + k;
+        for (int kk = 0; kk < tlen; kk++) {
+            int yy = y_start + kk;
             if (yy >= 236) break;
-            double tt = (double)k / tlen;
-            double xx = x0 + sin((double)phase * 0.0016 + k * 0.24 + s * 1.6) * (0.8 + tt * 3.0);
+            double tt = (double)kk / tlen;
+            double wave = sin(tsec * 1.7 + j->off * 1.9 + tt * 6.2 + s * 1.6 - ph * 0.8)
+                        * (0.9 + tt * 3.2) * stream
+                        + sin(tsec * 2.9 + s * 0.9 + tt * 9.0) * 0.45 * tt;
+            double xx = x0 - lean * tt * 0.95 + wave;
             int a = 160 - (int)(90 * tt);
-            if (k % 5 == 4) continue;
-            if (k % 6 == 2 && j->kind == 3) {
+            if (kk % 5 == 4) continue;
+            if (kk % 6 == 2 && j->kind == 3) {
                 aq_rect(iround(xx), yy, 1, 1, RGB565(190, 246, 255));
-            } else if (k % 4 == 1 && j->kind == 1) {
+            } else if (kk % 4 == 1 && j->kind == 1) {
                 aq_rect_a(iround(xx), yy, 1, 1, j->rim, a > 205 ? 230 : a + 25);
             } else {
-                aq_rect_a(iround(xx), yy, 1, 1, k < 7 ? j->top : j->col, a);
+                aq_rect_a(iround(xx), yy, 1, 1, kk < 7 ? j->top : j->col, a);
             }
         }
     }
@@ -2499,18 +2537,137 @@ static const aq_fish_t g_aq_fish[] = {
     { 288, 132, -1, 3, 12,  9.0, 3.6, 2.7, RGB565(120, 210, 255), RGB565(48, 138, 220), RGB565(196, 242, 255), RGB565(210, 236, 255), RGB565(130, 244, 255) },
     { 174,  82,  1, 6,  8, 11.0, 4.5, 0.7, RGB565(110, 220, 196), RGB565(48, 154, 138), RGB565(200, 250, 236), RGB565(255, 170, 214), RGB565(255, 190, 230) },
     { 214, 166, -1, 2,  7,  9.0, 4.0, 1.4, RGB565(255, 206, 90), RGB565(198, 150, 40), RGB565(255, 236, 160), RGB565(255, 150, 90), 0 },
+    /* 新增 3 条会围着珊瑚互动的小丑鱼（kind 7） */
+    {  58, 157,  1, 7,  6, 12.0, 4.8, 0.25, RGB565(246, 118, 44), RGB565(202, 74, 28), RGB565(255, 184, 120), RGB565(255, 190, 96), RGB565(250, 248, 242) },
+    {  86, 176, -1, 7,  6, 10.5, 4.3, 0.75, RGB565(242, 100, 32), RGB565(196, 64, 22), RGB565(255, 172, 108), RGB565(255, 180, 88), RGB565(250, 246, 238) },
+    { 350, 170, -1, 7,  6, 11.0, 4.5, 0.55, RGB565(250, 124, 48), RGB565(206, 78, 30), RGB565(255, 192, 130), RGB565(255, 200, 110), RGB565(252, 250, 244) },
 };
+
+/* 小丑鱼互动的珊瑚位点：左侧花珊瑚/橙珊瑚/闪千手，右侧火柴头/花珊瑚与小粉珊瑚 */
+static const double aq_coral_spots[5][2] = {
+    { 53, 147 }, { 72, 166 }, { 50, 128 }, { 360, 148 }, { 354, 187 }
+};
+static const int aq_clown_routes[3][4] = {
+    { 0, 2, 1, 2 },
+    { 1, 0, 2, 0 },
+    { 3, 4, 3, 4 }
+};
+
+/* 按鱼的种类区分游动轨迹：小丑鱼慢而恋家，蓝吊巡游，小型礁鱼短促窜停，
+ * 小蓝鱼群集体绕圈，神仙鱼缓慢滑行，紫色鱼灵巧绕圈，青色鱼低处慢巡 */
+static void aq_fish_xy(const aq_fish_t *f, double tsec, double *ox, double *oy)
+{
+    double x = f->x0, y = f->y0;
+    switch (f->kind) {
+    case 0: {   /* 小丑鱼：在礁石/海葵附近慢慢来回，不远离家 */
+        double t = tsec * 0.45 + f->off * 1.3;
+        x = f->x0 + sin(t * 0.90 + f->off) * 24.0 + sin(t * 0.37 + f->y0 * 0.02) * 9.0;
+        y = f->y0 + sin(t * 1.25 + f->off * 1.7) * 8.0 + sin(t * 0.50) * 4.0;
+        break;
+    }
+    case 1: {   /* 蓝吊：中水层平稳巡游，上下缓慢起伏 */
+        double t = tsec * 0.55 + f->off * 1.1;
+        x = f->x0 + sin(t * 0.55) * 68.0 + sin(t * 0.21 + 0.6) * 10.0;
+        y = f->y0 + sin(t * 0.85 + 0.8) * 13.0 + sin(t * 0.31 + 1.2) * 5.0;
+        break;
+    }
+    case 2: {   /* 小型礁鱼：短促窜动后停顿（时间扭曲产生快慢节奏） */
+        double t = tsec * 0.48 + f->off * 1.5;
+        double tw = t + 0.42 * sin(t * 1.7 + f->off);
+        x = f->x0 + sin(tw * 0.75 + f->off) * 36.0 + sin(tw * 1.30 + 0.7) * 8.0;
+        y = f->y0 + sin(tw * 1.05 + f->off * 0.8) * 13.0 + sin(tw * 0.40) * 4.0;
+        break;
+    }
+    case 3: {   /* 小蓝鱼群：共享一条缓慢的 8 字大队形，个体只保留小偏移 */
+        double st = tsec * 0.32;
+        double pcx = 286.0 + cos(st + 0.4) * 38.0 + cos(st * 2.0) * 10.0;
+        double pcy = 122.0 + sin(st * 1.2 + 0.6) * 16.0 + sin(st * 0.5) * 5.0;
+        x = pcx + (f->x0 - 286.0) * 0.35 + sin(tsec * 1.1 + f->off) * 3.5;
+        y = pcy + (f->y0 - 122.0) * 0.35 + cos(tsec * 1.3 + f->off) * 2.5;
+        break;
+    }
+    case 4: {   /* 白神仙鱼：长鳍缓慢滑行 */
+        double t = tsec * 0.32 + f->off;
+        x = f->x0 + sin(t * 0.55 + f->off) * 42.0 + sin(t * 0.21) * 11.0;
+        y = f->y0 + sin(t * 0.80 + 0.7) * 10.0 + sin(t * 0.33 + 1.4) * 4.0;
+        break;
+    }
+    case 5: {   /* 紫色鱼：性情活泼，绕小圈探索 */
+        double t = tsec * 0.58 + f->off * 1.2;
+        double tw = t + 0.30 * sin(t * 1.5 + f->off);
+        x = f->x0 + sin(tw * 0.80) * 44.0 + cos(tw * 0.45) * 12.0;
+        y = f->y0 + sin(tw * 1.10 + f->off) * 16.0 + sin(tw * 0.50 + 1.0) * 4.0;
+        break;
+    }
+    case 7: {   /* 互动小丑鱼：在珊瑚之间慢慢游动，并在珊瑚旁停留、轻蹭 */
+        int route = (f->x0 < 70) ? 0 : ((f->x0 < 120) ? 1 : 2);
+        double leg_time = 11.0 + 0.5 * route;
+        double cyc = (tsec + f->off * 3.0) / leg_time;
+        int leg = (int)floor(cyc);
+        double u = cyc - leg;
+        if (u < 0.0) u += 1.0;
+        int idx = ((leg % 4) + 4) % 4;
+        int ia = aq_clown_routes[route][idx];
+        int ib = aq_clown_routes[route][(idx + 1) & 3];
+        double sx = aq_coral_spots[ia][0], sy = aq_coral_spots[ia][1];
+        double ex = aq_coral_spots[ib][0], ey = aq_coral_spots[ib][1];
+        /* 前 18% 在珊瑚旁停留，随后 64% 慢慢游到下一丛，再停留 18% */
+        double v = (u - 0.18) / 0.64;
+        if (v < 0.0) v = 0.0;
+        if (v > 1.0) v = 1.0;
+        double ease = v * v * (3.0 - 2.0 * v);
+        /* 靠近珊瑚时轻轻前后蹭动 + 上下浮动 */
+        double hover = (v <= 0.0 || v >= 1.0) ? 1.0 : 0.55;
+        double nuzzle = sin(tsec * 2.2 + f->off * 3.1 + idx * 1.3);
+        x = sx + (ex - sx) * ease + sin(tsec * 1.25 + f->off * 2.0) * 1.5 * hover
+          + nuzzle * 1.1;
+        y = sy + (ey - sy) * ease + sin(tsec * 1.8 + f->off) * 2.2 * hover
+          + sin(tsec * 2.6 + idx) * 0.9;
+        break;
+    }
+    default: {  /* 青色鱼：靠近中下层缓慢巡航 */
+        double t = tsec * 0.40 + f->off;
+        x = f->x0 + sin(t * 0.60 + f->off) * 42.0 + sin(t * 0.25) * 8.0;
+        y = f->y0 + sin(t * 0.90 + 1.3) * 8.0 + sin(t * 0.35 + 0.5) * 3.0;
+        break;
+    }
+    }
+    if (y < 30.0) y = 30.0;
+    if (y > 194.0) y = 194.0;
+    if (x < 20.0) x = 20.0;
+    if (x > 380.0) x = 380.0;
+    *ox = x; *oy = y;
+}
 
 static void aq_draw_fish(const aq_fish_t *f, uint64_t phase)
 {
     double tsec = (double)phase * 0.001;
-    double span = 460.0;
-    double pos = fmod(f->x0 + 30.0 + f->dir * f->speed * tsec, span);
-    if (pos < 0) pos += span;
-    double x = pos - 30.0;
-    double y = f->y0 + (sin(tsec * 0.8 + f->off) - sin(f->off)) * 1.5;
+    double x, y, x2, y2;
+    aq_fish_xy(f, tsec, &x, &y);
+    aq_fish_xy(f, tsec + 0.15, &x2, &y2);
+    double vx = (x2 - x) / 0.15;
+    int dir;
+    if (f->kind == 3) {
+        /* 鱼群统一朝向大队形前进方向 */
+        double st = tsec * 0.32;
+        double svx = -sin(st + 0.4) * 38.0 * 0.32 - sin(st * 2.0) * 10.0 * 0.64;
+        dir = (fabs(svx) > 0.8) ? (svx > 0.0 ? 1 : -1) : f->dir;
+    } else if (f->kind == 7) {
+        /* 互动小丑鱼朝向当前要去的珊瑚方向，停留时不乱翻面 */
+        int route = (f->x0 < 70) ? 0 : ((f->x0 < 120) ? 1 : 2);
+        double leg_time = 11.0 + 0.5 * route;
+        double cyc = (tsec + f->off * 3.0) / leg_time;
+        int leg = (int)floor(cyc);
+        int idx = ((leg % 4) + 4) % 4;
+        int ia = aq_clown_routes[route][idx];
+        int ib = aq_clown_routes[route][(idx + 1) & 3];
+        double dx = aq_coral_spots[ib][0] - aq_coral_spots[ia][0];
+        dir = (dx >= 0.0) ? 1 : -1;
+    } else {
+        dir = (fabs(vx) > 1.2) ? (vx > 0.0 ? 1 : -1) : f->dir;
+    }
     double L = f->L, H = f->H;
-    int dir = f->dir, kind = f->kind;
+    int kind = f->kind;
     double top_y = y - H / 2.0;
     int rows = iround(H);
     if (rows < 1) rows = 1;
@@ -2580,15 +2737,15 @@ static void aq_draw_fish(const aq_fish_t *f, uint64_t phase)
     }
 
     /* 条纹 / 斑纹 */
-    if (f->stripe && (kind == 0 || kind == 2 || kind == 4 || kind == 5)) {
+    if (f->stripe && (kind == 0 || kind == 7 || kind == 2 || kind == 4 || kind == 5)) {
         static const double soffs[2] = { -0.22, 0.06 };
         for (int s = 0; s < 2; s++) {
             int sx = iround(x + dir * L * soffs[s]);
             for (int j = 1; j < rows - 1; j++) {
                 if (fabs(j - H / 2.0) < H * 0.33) {
                     int yy = iround(top_y + j);
-                    aq_rect(sx, yy, 1, 1, kind == 0 ? RGB565(250, 248, 242) : f->stripe);
-                    if (kind == 0) aq_rect_a(sx + dir, yy, 1, 1, RGB565(24, 18, 18), 210);
+                    aq_rect(sx, yy, 1, 1, (kind == 0 || kind == 7) ? RGB565(250, 248, 242) : f->stripe);
+                    if (kind == 0 || kind == 7) aq_rect_a(sx + dir, yy, 1, 1, RGB565(24, 18, 18), 210);
                 }
             }
         }
@@ -2742,6 +2899,11 @@ static void aq_draw_hardscape(void)
     aq_wood_curve(116, 128, 108, 106, 118, 112, 2);
 }
 
+static void aq_draw_background_plants(double tsec);
+static void aq_optimize_plants_corals(double tsec);
+static void aq_draw_midground_plants(double tsec);
+static void aq_draw_foreground_plants(double tsec);
+
 static void draw_bg_aquarium(void)
 {
     uint64_t phase = aq_phase_ms();
@@ -2777,24 +2939,8 @@ static void draw_bg_aquarium(void)
         aq_rect_a(px, py, rr, rr, RGB565(150, 215, 235), a);
     }
 
-    /* 远景夜光海带/水兰 */
-    struct { int bx, h, w; double ph; uint16_t col, hi; } ribs[] = {
-        { 22, 142, 6, 0.4, RGB565(8, 46, 44), RGB565(18, 74, 64) },
-        { 31, 170, 7, 1.2, RGB565(10, 52, 46), RGB565(24, 88, 70) },
-        { 41, 112, 5, 2.1, RGB565(8, 44, 42), RGB565(16, 66, 58) },
-        { 53, 156, 7, 0.8, RGB565(10, 56, 48), RGB565(28, 94, 74) },
-        { 65, 128, 6, 1.7, RGB565(8, 48, 44), RGB565(20, 74, 64) },
-        { 77,  92, 4, 2.6, RGB565(8, 42, 42), RGB565(16, 62, 56) },
-        { 324, 102, 4, 1.5, RGB565(8, 44, 42), RGB565(16, 66, 58) },
-        { 334, 136, 6, 0.2, RGB565(10, 54, 48), RGB565(24, 86, 68) },
-        { 345, 172, 7, 2.5, RGB565(10, 56, 48), RGB565(28, 94, 74) },
-        { 357, 122, 6, 1.0, RGB565(8, 48, 44), RGB565(20, 74, 64) },
-        { 369, 152, 7, 0.6, RGB565(10, 54, 48), RGB565(24, 86, 68) },
-        { 379,  96, 4, 1.8, RGB565(8, 42, 42), RGB565(16, 62, 56) },
-    };
-    for (int i = 0; i < (int)(sizeof(ribs) / sizeof(ribs[0])); i++)
-        aq_ribbon(ribs[i].bx, 222, ribs[i].h, 9, ribs[i].w, ribs[i].col, ribs[i].hi,
-                  RGB565(5, 30, 34), ribs[i].ph + tsec * 0.35);
+    /* 后景水草（小丑鱼鱼缸同款造型） */
+    aq_draw_background_plants(tsec);
 
     /* 岩石造景 */
     aq_draw_hardscape();
@@ -2822,58 +2968,32 @@ static void draw_bg_aquarium(void)
     };
     for (int i = 0; i < 9; i++) aq_moss(moss[i][0], moss[i][1], moss[i][2], moss[i][3]);
 
-    /* 中景茎类水草 */
-    aq_stem_plant(96, 216, 60, -6, RGB565(26, 110, 76), RGB565(76, 176, 120), RGB565(10, 58, 50), RGB565(38, 142, 96), 0.2 + tsec * 0.5);
-    aq_stem_plant(112, 220, 46, 5, RGB565(20, 94, 68), RGB565(60, 154, 106), RGB565(8, 48, 44), RGB565(32, 126, 86), 1.1 + tsec * 0.5);
-    aq_stem_plant(128, 224, 34, 8, RGB565(18, 84, 62), RGB565(54, 138, 96), RGB565(8, 42, 40), RGB565(28, 112, 78), 2.0 + tsec * 0.5);
-    aq_stem_plant(292, 218, 42, -4, RGB565(26, 110, 76), RGB565(76, 176, 120), RGB565(10, 58, 50), RGB565(38, 142, 96), 0.6 + tsec * 0.5);
-    aq_stem_plant(308, 224, 30, 6, RGB565(20, 94, 68), RGB565(60, 154, 106), RGB565(8, 48, 44), RGB565(32, 126, 86), 1.7 + tsec * 0.5);
-    aq_stem_plant(84, 204, 42, -8, RGB565(142, 54, 80), RGB565(234, 124, 148), RGB565(82, 28, 48), RGB565(196, 78, 104), 0.9 + tsec * 0.5);
-    aq_stem_plant(286, 216, 28, -5, RGB565(142, 54, 80), RGB565(234, 124, 148), RGB565(82, 28, 48), RGB565(196, 78, 104), 2.2 + tsec * 0.5);
-    aq_stem_plant(72, 208, 30, -6, RGB565(20, 94, 68), RGB565(60, 154, 106), RGB565(8, 48, 44), RGB565(32, 126, 86), 0.5 + tsec * 0.5);
-    aq_stem_plant(142, 224, 28, 6, RGB565(20, 94, 68), RGB565(60, 154, 106), RGB565(8, 48, 44), RGB565(32, 126, 86), 1.5 + tsec * 0.5);
-    aq_stem_plant(324, 222, 32, 6, RGB565(20, 94, 68), RGB565(60, 154, 106), RGB565(8, 48, 44), RGB565(32, 126, 86), 2.4 + tsec * 0.5);
-
-    /* 水榕 */
-    aq_anubias(64, 174, 1.15);
-    aq_anubias(82, 196, 0.95);
-    aq_anubias(342, 184, 1.15);
-    aq_anubias(300, 210, 0.9);
-    aq_anubias(46, 204, 0.85);
-
-    /* S 型来回飘动的海带 */
-    uint16_t kd = RGB565(8, 54, 44), km = RGB565(22, 100, 70), kh = RGB565(56, 152, 100);
-    uint16_t kd2 = RGB565(8, 50, 42), km2 = RGB565(20, 94, 66), kh2 = RGB565(50, 144, 96);
-    uint16_t kd3 = RGB565(10, 58, 46), km3 = RGB565(26, 108, 76), kh3 = RGB565(64, 160, 106);
-    double kphase = tsec * 1.6;
-    aq_kelp_s(108, 224, 136, 7, 0.2, kd, km, kh, 13.0, kphase);
-    aq_kelp_s(90, 225, 102, 6, 1.4, kd2, km2, kh2, 10.0, kphase);
-    aq_kelp_s(124, 226, 78, 5, 2.6, kd3, km3, kh3, 8.0, kphase);
-    aq_kelp_s(308, 224, 132, 7, 0.9, kd, km, kh, 13.0, kphase);
-    aq_kelp_s(326, 225, 100, 6, 2.0, kd2, km2, kh2, 10.0, kphase);
-    aq_kelp_s(294, 226, 72, 5, 3.2, kd3, km3, kh3, 8.0, kphase);
-
-    /* 前景牛毛毡 */
-    aq_hairgrass(22, 227, 14, 0.3 + tsec * 0.6);
-    aq_hairgrass(120, 227, 13, 1.0 + tsec * 0.6);
-    aq_hairgrass(246, 228, 12, 1.8 + tsec * 0.6);
-    aq_hairgrass(292, 228, 12, 0.6 + tsec * 0.6);
-    aq_hairgrass(378, 227, 14, 2.2 + tsec * 0.6);
-    aq_hairgrass(166, 228, 10, 1.4 + tsec * 0.6);
-
-    /* 柔光海扇（粉色 / 琥珀色） */
-    static const uint16_t pink_cols[3] = { RGB565(224, 86, 128), RGB565(248, 134, 162), RGB565(176, 58, 98) };
-    static const uint16_t amber_cols[3] = { RGB565(232, 148, 66), RGB565(255, 194, 112), RGB565(180, 100, 44) };
-    aq_sea_fan(52, 150, 26, 22, pink_cols, RGB565(255, 222, 232), 0.4 + tsec * 1.1);
-    aq_sea_fan(332, 174, 22, 18, amber_cols, RGB565(255, 238, 190), 1.3 + tsec * 1.1);
+    /* 礁石上的少量小珊瑚 */
+    aq_optimize_plants_corals(tsec);
 
     /* 水母 */
     int njelly = (int)(sizeof(g_aq_jelly) / sizeof(g_aq_jelly[0]));
     for (int i = 0; i < njelly; i++) aq_draw_jellyfish(&g_aq_jelly[i], phase);
 
-    /* 小鱼群 */
     int nfish = (int)(sizeof(g_aq_fish) / sizeof(g_aq_fish[0]));
-    for (int i = 0; i < nfish; i++) aq_draw_fish(&g_aq_fish[i], phase);
+
+    /* 后层小鱼：小型礁鱼 + 小蓝鱼群，先画在中层水草后面，形成穿行水草的效果 */
+    for (int i = 0; i < nfish; i++) {
+        int k = g_aq_fish[i].kind;
+        if (k == 2 || k == 3) aq_draw_fish(&g_aq_fish[i], phase);
+    }
+
+    /* 中层稀疏水草，遮挡后层小鱼 */
+    aq_draw_midground_plants(tsec);
+
+    /* 前景小水草、贝壳与石子 */
+    aq_draw_foreground_plants(tsec);
+
+    /* 前层鱼：小丑鱼/蓝吊/神仙鱼/紫鱼/青鱼，在最前面游 */
+    for (int i = 0; i < nfish; i++) {
+        int k = g_aq_fish[i].kind;
+        if (k != 2 && k != 3) aq_draw_fish(&g_aq_fish[i], phase);
+    }
 
     /* 海底小螃蟹 */
     aq_draw_crab(282, 216, phase);
@@ -2886,6 +3006,1704 @@ static void draw_bg_aquarium(void)
         int wob = iround(sin(tsec * 1.4 + i * 1.3) * (1.0 + (i % 3) * 0.5));
         int r = 1 + (i % 2) + ((i % 5 == 0) ? 1 : 0);
         aq_bubble(bx + wob, by, r, RGB565(160, 225, 245), 120);
+    }
+
+    aq_present();
+}
+
+/* ---------------- 小丑鱼鱼缸（卡通描边荧光珊瑚礁，独立风格，纯观赏） ---------------- */
+typedef struct {
+    double x0, y0, speed, L, off;
+    int dir, variant;
+} cf_fish_t;
+
+static const cf_fish_t g_cf_fish[] = {
+    { 102,  26, 5.0, 34.0, 0.3,  1, 0 },
+    { 292,  26, 5.8, 28.0, 1.5, -1, 1 },
+    { 356,  80, 6.2, 24.0, 2.3, -1, 2 },
+    {  32,  78, 5.3, 22.0, 0.9,  1, 0 },
+    { 208,  48, 5.5, 27.0, 1.1, -1, 2 },
+};
+
+typedef struct { uint32_t s; } cf_rng_t;
+
+static uint32_t cf_rng_next(cf_rng_t *r)
+{
+    uint32_t x = r->s ? r->s : 1u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    r->s = x;
+    return x;
+}
+
+static double cf_randf(cf_rng_t *r)
+{
+    return (double)cf_rng_next(r) / 4294967296.0;
+}
+
+static uint16_t cf_mixc(uint16_t a, uint16_t b, double t)
+{
+    if (t < 0.0) t = 0.0;
+    if (t > 1.0) t = 1.0;
+    return rgb_mix565(a, b, (int)(t * 255.0 + 0.5));
+}
+
+static void cf_oval(double cx, double cy, double rx, double ry, uint16_t col, int alpha)
+{
+    if (rx <= 0.0 || ry <= 0.0) return;
+    int iw = iround(rx * 2.0), ih = iround(ry * 2.0);
+    if (iw < 1) iw = 1;
+    if (ih < 1) ih = 1;
+    aq_ellipse(iround(cx - rx), iround(cy - ry), iw, ih, col, alpha);
+}
+
+static void cf_line_d(double x0, double y0, double x1, double y1, int thick, uint16_t col)
+{
+    aq_pix_line(iround(x0), iround(y0), iround(x1), iround(y1), thick, col);
+}
+
+static void cf_rect_d(double x, double y, double w, double h, uint16_t col, int alpha)
+{
+    int x0 = iround(x), y0 = iround(y);
+    int x1 = iround(x + w), y1 = iround(y + h);
+    if (x1 <= x0) x1 = x0 + 1;
+    if (y1 <= y0) y1 = y0 + 1;
+    if (alpha >= 255) aq_rect(x0, y0, x1 - x0, y1 - y0, col);
+    else aq_rect_a(x0, y0, x1 - x0, y1 - y0, col, alpha);
+}
+
+static void cf_poly_pts(const double *xs, const double *ys, int n, uint16_t col, int alpha, double dy)
+{
+    int ip[64];
+    if (n > 32) n = 32;
+    for (int i = 0; i < n; i++) {
+        ip[i * 2] = iround(xs[i]);
+        ip[i * 2 + 1] = iround(ys[i] + dy);
+    }
+    aq_poly(ip, n, col, alpha);
+}
+
+/* Catmull-Rom 平滑采样，用于珊瑚树干和枝条的有机曲线 */
+static int cf_catmull(const double *px, const double *py, int n, int samples,
+                      double *ox, double *oy, int cap)
+{
+    if (n < 2) {
+        if (n == 1 && cap > 0) { ox[0] = px[0]; oy[0] = py[0]; return 1; }
+        return 0;
+    }
+    int cnt = 0;
+    for (int seg = 0; seg < n - 1; seg++) {
+        double x0 = px[seg > 0 ? seg - 1 : 0], y0 = py[seg > 0 ? seg - 1 : 0];
+        double x1 = px[seg], y1 = py[seg];
+        double x2 = px[seg + 1], y2 = py[seg + 1];
+        double x3 = px[seg + 2 < n ? seg + 2 : n - 1], y3 = py[seg + 2 < n ? seg + 2 : n - 1];
+        for (int k = 0; k < samples && cnt < cap; k++) {
+            double t = (double)k / samples;
+            double t2 = t * t, t3 = t2 * t;
+            double x = 0.5 * ((2.0 * x1) + (-x0 + x2) * t +
+                              (2.0 * x0 - 5.0 * x1 + 4.0 * x2 - x3) * t2 +
+                              (-x0 + 3.0 * x1 - 3.0 * x2 + x3) * t3);
+            double y = 0.5 * ((2.0 * y1) + (-y0 + y2) * t +
+                              (2.0 * y0 - 5.0 * y1 + 4.0 * y2 - y3) * t2 +
+                              (-y0 + 3.0 * y1 - 3.0 * y2 + y3) * t3);
+            ox[cnt] = x; oy[cnt] = y; cnt++;
+        }
+    }
+    if (cnt < cap) { ox[cnt] = px[n - 1]; oy[cnt] = py[n - 1]; cnt++; }
+    return cnt;
+}
+
+static void cf_stroke(const double *px, const double *py, int n,
+                      double w0, double w1, uint16_t col,
+                      uint16_t edge, double ew, int samples, uint16_t highlight)
+{
+    double dx[256], dy[256];
+    int cnt = cf_catmull(px, py, n, samples, dx, dy, 256);
+    if (cnt <= 0) return;
+    if (edge) {
+        for (int i = 0; i < cnt; i++) {
+            double t = (double)i / (cnt > 1 ? cnt - 1 : 1);
+            double r = (w0 + (w1 - w0) * t) * 0.5 + ew;
+            cf_oval(dx[i], dy[i], r, r, edge, 255);
+        }
+    }
+    for (int i = 0; i < cnt; i++) {
+        double t = (double)i / (cnt > 1 ? cnt - 1 : 1);
+        double r = (w0 + (w1 - w0) * t) * 0.5;
+        cf_oval(dx[i], dy[i], r, r, col, 255);
+    }
+    if (highlight) {
+        for (int i = 0; i < cnt; i++) {
+            double t = (double)i / (cnt > 1 ? cnt - 1 : 1);
+            double r = (w0 + (w1 - w0) * t) * 0.5;
+            double hr = r * 0.26;
+            if (hr > 0.55)
+                cf_oval(dx[i] - r * 0.24, dy[i] - r * 0.26, hr, hr, highlight, 255);
+        }
+    }
+}
+
+/* 珊瑚树枝叶间的小丑鱼：修长体型、圆钝头部、三条黑边白带、圆扇形尾鳍 */
+static double cf_fish_half(double u, double ry)
+{
+    if (u <= -1.0 || u >= 1.0) return 0.0;
+    double base = pow(1.0 - u * u, 0.46);
+    if (u < 0.0) base *= 0.52 + 0.48 * pow(1.0 + u, 0.75);
+    return ry * base;
+}
+
+static int cf_fish_tail_pts(double *xs, double *ys, double bx, double cy, double Hh,
+                            double tl, double wag, double scale, double width_scale, int dir)
+{
+    int n = 0;
+    xs[n] = bx; ys[n] = cy - Hh * 0.30 * width_scale + wag; n++;
+    for (int k = 0; k < 9; k++) {
+        double a = -3.14159265358979323846 * 0.46 + k * (3.14159265358979323846 * 0.92 / 8.0);
+        double ex = bx - dir * (tl * (0.36 + 0.64 * cos(a)) * scale);
+        double ey = cy + wag + sin(a) * Hh * 0.64 * scale * (0.82 + 0.18 * cos(a));
+        xs[n] = ex; ys[n] = ey; n++;
+    }
+    xs[n] = bx; ys[n] = cy + Hh * 0.30 * width_scale + wag; n++;
+    return n;
+}
+
+static void cf_draw_clownfish(const cf_fish_t *f, double tsec)
+{
+    double span = 470.0;
+    double pos = fmod(f->x0 + 30.0 + f->dir * f->speed * tsec, span);
+    if (pos < 0.0) pos += span;
+    double cx = pos - 30.0;
+    double cy = f->y0 + sin(tsec * 1.1 + f->off) * 1.6;
+    double L = f->L;
+    double Hh = L * 0.365;
+    double rx = L * 0.5;
+    double ry = Hh * 0.5;
+    int dir = f->dir;
+    uint16_t top, mid, belly, fin, fin_pale, edge, band;
+    if (f->variant == 1) {
+        top = RGB565(226, 64, 20); mid = RGB565(248, 86, 24); belly = RGB565(255, 150, 74);
+        fin = RGB565(250, 104, 38); fin_pale = RGB565(255, 170, 104);
+        edge = RGB565(62, 24, 16); band = RGB565(255, 248, 236);
+    } else if (f->variant == 2) {
+        top = RGB565(236, 78, 30); mid = RGB565(255, 104, 38); belly = RGB565(255, 172, 96);
+        fin = RGB565(255, 126, 56); fin_pale = RGB565(255, 188, 126);
+        edge = RGB565(68, 28, 18); band = RGB565(255, 250, 240);
+    } else {
+        top = RGB565(220, 58, 16); mid = RGB565(246, 80, 22); belly = RGB565(255, 144, 68);
+        fin = RGB565(248, 96, 34); fin_pale = RGB565(255, 162, 92);
+        edge = RGB565(58, 20, 14); band = RGB565(255, 250, 240);
+    }
+
+    double wag = sin(tsec * 4.6 + f->off) * (L * 0.075);
+    double rear = cx - dir * rx * 0.86;
+    double tl = L * 0.30;
+    double xs[16], ys[16];
+    int n;
+
+    /* 尾鳍：圆扇形，深色描边 + 橙色鳍面 + 淡色内层 + 鳍条 */
+    double bx = rear + dir * L * 0.02;
+    n = cf_fish_tail_pts(xs, ys, bx, cy, Hh, tl, wag, 1.12, 1.08, dir);
+    cf_poly_pts(xs, ys, n, edge, 255, 0.0);
+    n = cf_fish_tail_pts(xs, ys, bx, cy, Hh, tl, wag, 1.0, 1.0, dir);
+    cf_poly_pts(xs, ys, n, fin, 255, 0.0);
+    n = cf_fish_tail_pts(xs, ys, bx, cy, Hh, tl, wag * 0.9, 0.58, 0.62, dir);
+    cf_poly_pts(xs, ys, n, cf_mixc(fin, fin_pale, 0.38), 255, 0.0);
+    static const double ray_k[4] = { -0.45, -0.15, 0.15, 0.45 };
+    for (int k = 0; k < 4; k++)
+        cf_line_d(rear, cy + ray_k[k] * Hh * 0.2 + wag * 0.2,
+                  rear - dir * tl * 0.78, cy + ray_k[k] * Hh * 0.85 + wag, 1,
+                  cf_mixc(edge, fin, 0.45));
+
+    /* 背鳍：低而圆的背鳍（略偏后软鳍叶） */
+    double dxs[16], dys[16];
+    for (int k = 0; k <= 12; k++) {
+        double t = (double)k / 12.0;
+        double xx = cx + dir * L * (-0.20 + 0.50 * t);
+        double u = (xx - cx) / rx * dir;
+        if (u < -0.95) u = -0.95;
+        if (u > 0.95) u = 0.95;
+        double top_y = cy - cf_fish_half(u, ry);
+        double lift = pow(sin(t * 3.14159265358979323846), 0.55) * Hh * 0.34 * (0.78 + 0.22 * t);
+        dxs[k] = xx; dys[k] = top_y - lift;
+    }
+    {
+        double xr = cx + dir * L * 0.30, xl = cx - dir * L * 0.20;
+        double ur = (xr - cx) / rx * dir, ul = (xl - cx) / rx * dir;
+        if (ur < -0.95) ur = -0.95;
+        if (ur > 0.95) ur = 0.95;
+        if (ul < -0.95) ul = -0.95;
+        if (ul > 0.95) ul = 0.95;
+        dxs[13] = xr; dys[13] = cy - cf_fish_half(ur, ry) + 1.5;
+        dxs[14] = xl; dys[14] = cy - cf_fish_half(ul, ry) + 1.5;
+    }
+    cf_poly_pts(dxs, dys, 15, edge, 255, -0.9);
+    cf_poly_pts(dxs, dys, 15, fin, 255, 0.0);
+    static const double dray_t[3] = { 0.35, 0.60, 0.82 };
+    for (int k = 0; k < 3; k++) {
+        double t = dray_t[k];
+        double xx = cx + dir * L * (-0.20 + 0.50 * t);
+        double u = (xx - cx) / rx * dir;
+        if (u < -0.95) u = -0.95;
+        if (u > 0.95) u = 0.95;
+        double top_y = cy - cf_fish_half(u, ry);
+        double lift = pow(sin(t * 3.14159265358979323846), 0.55) * Hh * 0.30;
+        cf_line_d(xx, top_y - 0.8, xx + dir * L * 0.015, top_y - lift, 1,
+                  cf_mixc(edge, fin, 0.35));
+    }
+
+    /* 腹鳍/臀鳍 */
+    double axs[4], ays[4];
+    axs[0] = cx - dir * L * 0.16; ays[0] = cy + Hh * 0.30;
+    axs[1] = cx - dir * L * 0.02; ays[1] = cy + Hh * 0.34;
+    axs[2] = cx - dir * L * 0.08; ays[2] = cy + Hh * 0.72;
+    axs[3] = cx - dir * L * 0.22; ays[3] = cy + Hh * 0.50;
+    cf_poly_pts(axs, ays, 4, edge, 255, 0.8);
+    cf_poly_pts(axs, ays, 4, fin, 255, 0.0);
+
+    /* 身体：按列绘制，修长流线型，深色描边 + 顶部/中部/腹部渐变 */
+    int px0 = (int)floor(cx - rx - 2.0), px1 = (int)ceil(cx + rx + 2.0);
+    for (int px = px0; px <= px1; px++) {
+        double u = ((px - cx) * dir) / rx;
+        if (u <= -1.0) u = -0.999;
+        if (u >= 1.0) u = 0.999;
+        double hh = cf_fish_half(u, ry);
+        if (hh <= 0.2) continue;
+        int y0 = iround(cy - hh - 1.25), y1 = iround(cy + hh + 1.25);
+        if (y1 > y0) aq_rect(px, y0, 1, y1 - y0, edge);
+    }
+    for (int px = px0; px <= px1; px++) {
+        double u = ((px - cx) * dir) / rx;
+        if (u <= -1.0) u = -0.999;
+        if (u >= 1.0) u = 0.999;
+        double hh = cf_fish_half(u, ry);
+        if (hh <= 0.2) continue;
+        int y0 = iround(cy - hh), y1 = iround(cy + hh);
+        if (y1 <= y0) y1 = y0 + 1;
+        int h = y1 - y0;
+        int yt = y0 + (int)(h * 0.26 + 0.5);
+        int yb = y0 + (int)(h * 0.68 + 0.5);
+        if (yt > y0) aq_rect(px, y0, 1, yt - y0, top);
+        if (yb > yt) aq_rect(px, yt, 1, yb - yt, mid);
+        if (y1 > yb) aq_rect(px, yb, 1, y1 - yb, belly);
+        if (u > -0.45 && u < 0.62) {
+            int ys = y0 + (int)(hh * 0.55 + 0.5), ye = y0 + (int)(hh * 0.77 + 0.5);
+            if (ye > ys) aq_rect(px, ys, 1, ye - ys, cf_mixc(top, RGB565(255, 196, 150), 0.45));
+        }
+    }
+
+    /* 三条白带：通体高度，黑边 + 顶部亮白 + 底部阴影 */
+    static const double bpos[3] = { 0.455, 0.030, -0.405 };
+    static const double bwid[3] = { 0.105, 0.125, 0.092 };
+    for (int bi = 0; bi < 3; bi++) {
+        for (int pass = 0; pass < 2; pass++) {
+            double wfrac = bwid[bi] + (pass == 0 ? 0.034 : 0.0);
+            uint16_t col = pass == 0 ? edge : band;
+            double xa = cx + dir * (bpos[bi] - wfrac * 0.5) * L;
+            double xb = cx + dir * (bpos[bi] + wfrac * 0.5) * L;
+            if (xa > xb) { double tmp = xa; xa = xb; xb = tmp; }
+            for (int px = (int)floor(xa); px <= (int)ceil(xb); px++) {
+                double u = ((px - cx) * dir) / rx;
+                if (u <= -0.98 || u >= 0.98) continue;
+                double hh = cf_fish_half(u, ry);
+                if (hh <= 0.7) continue;
+                double hh2 = hh * 0.98;
+                int y0 = iround(cy - hh2), y1 = iround(cy + hh2);
+                if (y1 <= y0) y1 = y0 + 1;
+                int h = y1 - y0;
+                if (pass == 0) {
+                    aq_rect(px, y0 - 1, 1, h + 2, edge);
+                } else {
+                    int yt = y0 + (int)(h * 0.30 + 0.5);
+                    int yb = y0 + (int)(h * 0.72 + 0.5);
+                    if (yt > y0) aq_rect(px, y0, 1, yt - y0, RGB565(255, 254, 248));
+                    if (yb > yt) aq_rect(px, yt, 1, yb - yt, col);
+                    if (y1 > yb) aq_rect(px, yb, 1, y1 - yb, RGB565(228, 220, 208));
+                }
+            }
+        }
+    }
+
+    /* 胸鳍 */
+    double pxs[4], pys[4];
+    double pfx = cx + dir * L * 0.10, pfy = cy + Hh * 0.06;
+    double ang = wag * 0.03;
+    pxs[0] = pfx; pys[0] = pfy - Hh * 0.10;
+    pxs[1] = pfx + dir * L * 0.16; pys[1] = pfy + Hh * 0.02 + ang;
+    pxs[2] = pfx + dir * L * 0.10; pys[2] = pfy + Hh * 0.20 + ang;
+    pxs[3] = pfx - dir * L * 0.02; pys[3] = pfy + Hh * 0.14;
+    cf_poly_pts(pxs, pys, 4, edge, 230, 0.6);
+    cf_poly_pts(pxs, pys, 4, cf_mixc(fin, fin_pale, 0.55), 240, 0.0);
+    cf_line_d(pxs[0], pys[0], pxs[1], pys[1], 1, cf_mixc(edge, fin, 0.5));
+    cf_line_d(pxs[3], pys[3], pxs[2], pys[2], 1, cf_mixc(edge, fin, 0.5));
+
+    /* 眼睛、鳃线、嘴 */
+    double ex = cx + dir * L * 0.335, ey = cy - Hh * 0.11;
+    double er = Hh * 0.135;
+    if (er < 1.25) er = 1.25;
+    cf_oval(ex, ey, er + 0.8, er + 0.8, RGB565(255, 190, 84), 255);
+    cf_oval(ex, ey, er, er, RGB565(255, 228, 150), 255);
+    cf_oval(ex, ey, er * 0.66, er * 0.66, RGB565(16, 12, 10), 255);
+    cf_oval(ex - er * 0.28, ey - er * 0.32, er * 0.26, er * 0.26, RGB565(255, 255, 255), 255);
+    double mx = cx + dir * L * 0.452, my = cy + Hh * 0.11;
+    cf_line_d(mx - dir * L * 0.03, my + 0.15, mx, my + 0.55, 1, cf_mixc(edge, mid, 0.15));
+    cf_line_d(mx, my + 0.55, mx - dir * L * 0.028, my + 1.0, 1, cf_mixc(edge, mid, 0.15));
+    double gx = cx + dir * L * 0.155;
+    cf_line_d(gx, cy - Hh * 0.18, gx + dir * L * 0.028, cy + Hh * 0.02, 1, cf_mixc(edge, mid, 0.25));
+    cf_line_d(gx + dir * L * 0.028, cy + Hh * 0.02, gx, cy + Hh * 0.22, 1, cf_mixc(edge, mid, 0.25));
+}
+
+/* ---------- cartoon outlined reef helpers (reference image 3 style) ---------- */
+static void cf_disc(double cx, double cy, double r, uint16_t col)
+{
+    if (r <= 0.0) return;
+    int ir = (int)(r + 0.5);
+    if (ir < 1) ir = 1;
+    int icx = iround(cx), icy = iround(cy);
+    int x0 = icx - ir, x1 = icx + ir, y0 = icy - ir, y1 = icy + ir;
+    if (x1 < 0 || x0 >= AQ_W || y1 < 0 || y0 >= AQ_H) return;
+    if (x0 < 0) x0 = 0;
+    if (x1 >= AQ_W) x1 = AQ_W - 1;
+    if (y0 < 0) y0 = 0;
+    if (y1 >= AQ_H) y1 = AQ_H - 1;
+    for (int y = y0; y <= y1; y++) {
+        int dy = y - icy;
+        int v = ir * ir - dy * dy;
+        if (v < 0) continue;
+        int dx = (int)(sqrt((double)v) + 0.5);
+        int xa = icx - dx, xb = icx + dx;
+        if (xb < x0 || xa > x1) continue;
+        if (xa < x0) xa = x0;
+        if (xb > x1) xb = x1;
+        uint16_t *row = g_aq_buf + y * AQ_W;
+        for (int x = xa; x <= xb; x++) row[x] = col;
+    }
+}
+
+typedef struct { double x[4], y[4]; int n; double w0, w1; } cart_seg_t;
+
+static const cart_seg_t TPL_ORANGE[] = {
+    { {-1,-1,0,0}, {0,9,15,0}, 3, 13, 11 },
+    { {-1,-9,-16,0}, {11,17,25,0}, 3, 10.5, 8.2 },
+    { {-11,-19,-23,0}, {20,21,27,0}, 3, 8.5, 6.5 },
+    { {-8,-10,-13,0}, {18,28,35,0}, 3, 8.8, 6.8 },
+    { {-1,1,0,0}, {15,25,36,0}, 3, 10, 7.2 },
+    { {1,6,8,0}, {25,31,40,0}, 3, 8.5, 6.6 },
+    { {1,9,15,0}, {12,18,24,0}, 3, 10.5, 8.2 },
+    { {11,18,22,0}, {20,21,28,0}, 3, 8.5, 6.5 },
+    { {9,13,15,0}, {19,27,34,0}, 3, 8.8, 6.8 },
+};
+static const cart_seg_t TPL_PINK[] = {
+    { {0,0,0,0}, {0,8,13,0}, 3, 14, 11 },
+    { {-1,-8,-14,0}, {12,18,24,0}, 3, 11, 8.6 },
+    { {-8,-12,-15,0}, {20,29,37,0}, 3, 9.2, 7.0 },
+    { {-3,-5,-4,0}, {17,28,39,0}, 3, 9.2, 7.0 },
+    { {0,1,1,0}, {14,27,41,0}, 3, 10.5, 7.8 },
+    { {1,5,7,0}, {16,27,38,0}, 3, 9.0, 7.0 },
+    { {1,8,15,0}, {13,19,26,0}, 3, 11, 8.6 },
+    { {9,13,16,0}, {21,30,37,0}, 3, 9.2, 7.0 },
+};
+static const cart_seg_t TPL_YELLOW[] = {
+    { {0,0,1,0}, {0,8,14,0}, 3, 11, 9 },
+    { {-1,-10,-18,0}, {11,17,23,0}, 3, 9.2, 7.0 },
+    { {-10,-14,-18,0}, {19,28,35,0}, 3, 7.8, 5.8 },
+    { {-6,-5,-7,0}, {16,27,36,0}, 3, 7.8, 5.8 },
+    { {0,1,0,0}, {13,24,34,0}, 3, 8.8, 6.4 },
+    { {1,7,8,0}, {17,25,35,0}, 3, 8.0, 6.0 },
+    { {1,10,17,0}, {11,17,23,0}, 3, 9.2, 7.0 },
+    { {10,16,21,0}, {19,23,29,0}, 3, 7.8, 5.8 },
+    { {11,13,16,0}, {18,27,33,0}, 3, 7.8, 5.8 },
+};
+static const cart_seg_t TPL_BLUE[] = {
+    { {0,0,0,0}, {0,7,12,0}, 3, 11, 9 },
+    { {-1,-8,-15,0}, {10,16,22,0}, 3, 9.4, 7.4 },
+    { {-8,-12,-17,0}, {17,25,31,0}, 3, 8.0, 6.0 },
+    { {-7,-5,-7,0}, {16,25,33,0}, 3, 8.0, 6.0 },
+    { {0,2,1,0}, {12,22,32,0}, 3, 9.0, 6.8 },
+    { {2,7,8,0}, {21,27,35,0}, 3, 8.0, 6.0 },
+    { {1,9,16,0}, {11,16,22,0}, 3, 9.4, 7.4 },
+    { {10,15,20,0}, {17,22,27,0}, 3, 8.0, 6.0 },
+    { {11,12,15,0}, {16,25,31,0}, 3, 8.0, 6.0 },
+};
+
+static void cf_dense_seg(const double *x, const double *y, int n, int samples,
+                         double *ox, double *oy, int *on)
+{
+    *on = cf_catmull(x, y, n, samples, ox, oy, 40);
+}
+
+/* 圆润分叉珊瑚：先整体描边，再整体填充，避免枝杈接缝内部出现黑线 */
+static void cf_cart_coral_sway_rot(double cx, double by, double scale, const cart_seg_t *segs, int ns,
+                                   uint16_t fill, uint16_t hi, uint16_t dark, uint16_t outline, uint16_t speck,
+                                   double tsec, double sway_amp, double sway_phase, double rot_deg)
+{
+    double sx[16][40], sy[16][40];
+    int sn[16];
+    if (ns > 16) ns = 16;
+    double rot = rot_deg * 3.14159265358979323846 / 180.0;
+    double rca = cos(rot), rsa = sin(rot);
+    for (int s = 0; s < ns; s++) {
+        double px[4], py[4];
+        for (int k = 0; k < segs[s].n; k++) {
+            double lx = segs[s].x[k], ly = segs[s].y[k];
+            px[k] = cx + (lx * rca - ly * rsa) * scale;
+            py[k] = by - (lx * rsa + ly * rca) * scale;
+        }
+        cf_dense_seg(px, py, segs[s].n, 7, sx[s], sy[s], &sn[s]);
+        if (sway_amp > 0.0) {
+            for (int j = 0; j < sn[s]; j++) {
+                double t = (double)j / (sn[s] > 1 ? sn[s] - 1 : 1);
+                sx[s][j] += sway_amp * pow(t, 1.55) * sin(tsec * 1.7 + sway_phase + s * 0.95)
+                          + sway_amp * 0.35 * pow(t, 2.0) * sin(tsec * 1.05 + sway_phase * 1.7 + s * 1.6);
+            }
+        }
+    }
+    uint16_t outline_col = outline;
+    for (int s = 0; s < ns; s++) {
+        int n = sn[s];
+        for (int i = 0; i < n; i++) {
+            double t = (double)i / (n > 1 ? n - 1 : 1);
+            double r = (segs[s].w0 + (segs[s].w1 - segs[s].w0) * t) * scale * 0.5 + 2.1;
+            cf_disc(sx[s][i], sy[s][i], r, outline_col);
+        }
+    }
+    for (int s = 0; s < ns; s++) {
+        int n = sn[s];
+        for (int i = 0; i < n; i++) {
+            double t = (double)i / (n > 1 ? n - 1 : 1);
+            double r = (segs[s].w0 + (segs[s].w1 - segs[s].w0) * t) * scale * 0.5;
+            cf_disc(sx[s][i], sy[s][i], r, fill);
+        }
+    }
+    uint16_t shade = cf_mixc(fill, dark, 0.55);
+    for (int s = 0; s < ns; s++) {
+        int n = sn[s];
+        for (int i = 0; i < n; i++) {
+            double t = (double)i / (n > 1 ? n - 1 : 1);
+            double r = (segs[s].w0 + (segs[s].w1 - segs[s].w0) * t) * scale * 0.5;
+            if (r < 2.4) continue;
+            cf_disc(sx[s][i] + r * 0.22, sy[s][i] + r * 0.24, r * 0.50, shade);
+            cf_disc(sx[s][i] - r * 0.26, sy[s][i] - r * 0.28, r * 0.30, hi);
+        }
+    }
+    if (speck) {
+        for (int s = 0; s < ns; s++) {
+            int n = sn[s];
+            if (n < 4) continue;
+            int pts2[3] = { n / 4, n / 2, (n * 3) / 4 };
+            for (int k = 0; k < 3; k++) {
+                int i = pts2[k];
+                cf_disc(sx[s][i] + 1.0, sy[s][i] + 0.8, 1.15, speck);
+            }
+        }
+    }
+}
+
+static void cf_cart_coral_sway(double cx, double by, double scale, const cart_seg_t *segs, int ns,
+                               uint16_t fill, uint16_t hi, uint16_t dark, uint16_t outline, uint16_t speck,
+                               double tsec, double sway_amp, double sway_phase)
+{
+    cf_cart_coral_sway_rot(cx, by, scale, segs, ns, fill, hi, dark, outline, speck, tsec, sway_amp, sway_phase, 0.0);
+}
+
+static void cf_cart_coral(double cx, double by, double scale, const cart_seg_t *segs, int ns,
+                          uint16_t fill, uint16_t hi, uint16_t dark, uint16_t outline, uint16_t speck)
+{
+    cf_cart_coral_sway_rot(cx, by, scale, segs, ns, fill, hi, dark, outline, speck, 0.0, 0.0, 0.0, 0.0);
+}
+
+/* 波浪水草叶片：粗黑描边 + 亮绿渐变叶片 + 中间叶脉 + 高光 */
+static void cf_cart_blade(double bx, double by, const double *ptsx, const double *ptsy, int npt,
+                          double width, uint16_t fill, uint16_t hi, uint16_t dark, uint16_t outline, double ow)
+{
+    double dx[36], dy[36];
+    int samples = 15 / (npt > 1 ? npt - 1 : 1);
+    if (samples < 3) samples = 3;
+    if (samples > 7) samples = 7;
+    int n = cf_catmull(ptsx, ptsy, npt, samples, dx, dy, 36);
+    if (n < 3) return;
+    if (n > 16) n = 16;
+    int opoly[64], ipoly[64];
+    double lx[16], ly[16], rx[16], ry[16], ww[16];
+    for (int i = 0; i < n; i++) {
+        double t = (double)i / (n - 1);
+        int ia = i > 0 ? i - 1 : 0, ib = i < n - 1 ? i + 1 : n - 1;
+        double tx = dx[ib] - dx[ia], ty = dy[ib] - dy[ia];
+        double ln = sqrt(tx * tx + ty * ty);
+        if (ln < 0.001) ln = 1.0;
+        double nx = -ty / ln, ny = tx / ln;
+        double prof = pow(sin(3.14159265358979323846 * (0.12 + 0.86 * t)), 0.62) *
+                      (0.92 + 0.15 * sin(t * 3.14159265358979323846 * 2.2));
+        if (prof < 0.0) prof = 0.0;
+        ww[i] = width * (prof < 0.12 ? 0.12 : prof) * 0.5;
+        lx[i] = dx[i] + nx * ww[i]; ly[i] = dy[i] + ny * ww[i];
+        rx[i] = dx[i] - nx * ww[i]; ry[i] = dy[i] - ny * ww[i];
+    }
+    int np = 0;
+    for (int i = 0; i < n; i++) {
+        opoly[np * 2] = iround(lx[i]); opoly[np * 2 + 1] = iround(ly[i]); np++;
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        if (np >= 32) break;
+        opoly[np * 2] = iround(rx[i]); opoly[np * 2 + 1] = iround(ry[i]); np++;
+    }
+    aq_poly(opoly, np, outline, 255);
+    np = 0;
+    for (int i = 0; i < n; i++) {
+        double t = (double)i / (n - 1);
+        int ia = i > 0 ? i - 1 : 0, ib = i < n - 1 ? i + 1 : n - 1;
+        double tx = dx[ib] - dx[ia], ty = dy[ib] - dy[ia];
+        double ln = sqrt(tx * tx + ty * ty);
+        if (ln < 0.001) ln = 1.0;
+        double nx = -ty / ln, ny = tx / ln;
+        double prof = pow(sin(3.14159265358979323846 * (0.12 + 0.86 * t)), 0.62) *
+                      (0.92 + 0.15 * sin(t * 3.14159265358979323846 * 2.2));
+        if (prof < 0.0) prof = 0.0;
+        double w = width * (prof < 0.12 ? 0.12 : prof) * 0.5 - ow;
+        if (w < 0.6) w = 0.6;
+        ipoly[np * 2] = iround(dx[i] + nx * w); ipoly[np * 2 + 1] = iround(dy[i] + ny * w); np++;
+    }
+    for (int i = n - 1; i >= 0; i--) {
+        if (np >= 32) break;
+        double t = (double)i / (n - 1);
+        int ia = i > 0 ? i - 1 : 0, ib = i < n - 1 ? i + 1 : n - 1;
+        double tx = dx[ib] - dx[ia], ty = dy[ib] - dy[ia];
+        double ln = sqrt(tx * tx + ty * ty);
+        if (ln < 0.001) ln = 1.0;
+        double nx = -ty / ln, ny = tx / ln;
+        double prof = pow(sin(3.14159265358979323846 * (0.12 + 0.86 * t)), 0.62) *
+                      (0.92 + 0.15 * sin(t * 3.14159265358979323846 * 2.2));
+        if (prof < 0.0) prof = 0.0;
+        double w = width * (prof < 0.12 ? 0.12 : prof) * 0.5 - ow;
+        if (w < 0.6) w = 0.6;
+        ipoly[np * 2] = iround(dx[i] - nx * w); ipoly[np * 2 + 1] = iround(dy[i] - ny * w); np++;
+    }
+    aq_poly(ipoly, np, fill, 255);
+    /* central vein + left highlight */
+    for (int i = 0; i < n - 1; i += 2)
+        cf_line_d(dx[i], dy[i], dx[i + 1], dy[i + 1], 1, dark);
+    for (int i = 2; i < n - 3; i++) {
+        int ia = i - 1, ib = i + 1;
+        double tx = dx[ib] - dx[ia], ty = dy[ib] - dy[ia];
+        double ln = sqrt(tx * tx + ty * ty);
+        if (ln < 0.001) ln = 1.0;
+        double nx = -ty / ln, ny = tx / ln;
+        cf_disc(dx[i] + nx * width * 0.16, dy[i] + ny * width * 0.16, 0.62, hi);
+    }
+    (void)bx; (void)by;
+}
+
+static void cf_cart_seaweed_group(double bx, double by, int n, double hmin, double hmax,
+                                  double spread, uint32_t seed,
+                                  uint16_t dark, uint16_t fill, uint16_t bright, uint16_t hi,
+                                  double detail)
+{
+    cf_rng_t rng = { seed ? seed : 1u };
+    for (int i = 0; i < n; i++) {
+        double u = (((double)i + 0.5) / n) * 2.0 - 1.0;
+        double bx0 = bx + u * spread * 0.38;
+        double hh = hmin + (hmax - hmin) * (0.4 + 0.6 * cf_randf(&rng));
+        double lean = u * hmax * (0.30 + 0.16 * cf_randf(&rng)) + (cf_randf(&rng) - 0.5) * 6.0;
+        double phase = cf_randf(&rng) * 6.283185307179586;
+        double hw = (5.2 + 2.4 * cf_randf(&rng)) * (0.82 + hmax / 150.0) * detail;
+        double px[5], py[5];
+        px[0] = bx0; py[0] = by;
+        px[1] = bx0 + lean * 0.22 + sin(phase) * 3.0; py[1] = by - hh * 0.32;
+        px[2] = bx0 + lean * 0.55 - sin(phase + 0.8) * 4.0; py[2] = by - hh * 0.66;
+        px[3] = bx0 + lean * 0.88 + sin(phase + 1.4) * 2.5; py[3] = by - hh * 0.93;
+        px[4] = bx0 + lean; py[4] = by - hh;
+        uint16_t col = (i % 3 == 0) ? cf_mixc(fill, dark, 0.35) :
+                       ((i % 2 == 0) ? bright : fill);
+        cf_cart_blade(bx, by, px, py, 5, hw, col, hi, cf_mixc(col, dark, 0.55), dark, 1.8 * detail);
+    }
+}
+
+static void cf_cart_bush(double cx, double by, double size, uint32_t seed,
+                         uint16_t dark, uint16_t fill, uint16_t bright, uint16_t hi)
+{
+    cf_rng_t rng = { seed ? seed : 1u };
+    for (int i = 0; i < 9; i++) {
+        double a = -3.14159265358979323846 * 0.5 + (i - 4) * 0.20 + (cf_randf(&rng) - 0.5) * 0.10;
+        double hh = size * (0.62 + 0.42 * cf_randf(&rng));
+        double ex = cx + cos(a) * hh, ey = by + sin(a) * hh;
+        double mx = cx + cos(a) * hh * 0.5 + sin(i * 1.7) * 2.6, my = by + sin(a) * hh * 0.5;
+        double px[3] = { cx + (i - 4) * 1.0, mx, ex };
+        double py[3] = { by, my, ey };
+        double hw = size * (0.17 + 0.06 * cf_randf(&rng));
+        uint16_t col = (i % 3 == 0) ? cf_mixc(fill, dark, 0.25) : ((i % 2) ? bright : fill);
+        cf_cart_blade(cx, by, px, py, 3, hw, col, hi, cf_mixc(col, dark, 0.5), dark, 1.5);
+    }
+    cf_oval(cx, by - 1, size * 0.22, size * 0.10, dark, 255);
+}
+
+static void cf_cart_flower(double cx, double top_y, double r, int n_pet,
+                           uint16_t petal, uint16_t petal_hi, uint16_t petal_dark,
+                           uint16_t center_col, uint16_t center_hi, uint16_t outline,
+                           uint16_t tube_col, uint16_t tube_dark)
+{
+    double tw = r * 0.44;
+    double base_y = top_y + r * 1.28;
+    cf_oval(cx, base_y + 1, tw * 1.25, 3.2, RGB565(20, 24, 34), 130);
+    for (int k = 0; k < 9; k++) {
+        double yy = top_y + r * 0.45 + (base_y - (top_y + r * 0.45)) * (k / 8.0);
+        double ww = tw * (0.85 + 0.18 * (k / 8.0));
+        cf_oval(cx, yy, ww + 2.0, r * 0.20 + 1.5, outline, 255);
+    }
+    for (int k = 0; k < 9; k++) {
+        double yy = top_y + r * 0.45 + (base_y - (top_y + r * 0.45)) * (k / 8.0);
+        double ww = tw * (0.85 + 0.18 * (k / 8.0));
+        cf_oval(cx, yy, ww, r * 0.20, tube_col, 255);
+    }
+    for (int k = 0; k < 4; k++) {
+        double px = cx + (-0.5 + 0.34 * k) * tw;
+        double py = top_y + r * 0.85 + (k % 2) * r * 0.3;
+        cf_oval(px, py, 1.3, 1.8, tube_dark, 255);
+    }
+    cf_oval(cx - tw * 0.45, top_y + r * 0.85, 1.6, r * 0.35, cf_mixc(tube_col, RGB565(255, 255, 255), 0.45), 255);
+    /* petals: outline pass then fill pass */
+    for (int pass = 0; pass < 3; pass++) {
+        for (int p = 0; p < n_pet; p++) {
+            double a = ((double)p / n_pet) * 6.283185307179586 - 3.14159265358979323846 * 0.5 + 0.05;
+            for (int k = 0; k < 6; k++) {
+                double t = k / 5.0;
+                double dist = r * (0.25 + 0.76 * t);
+                double bend = sin(t * 3.14159265358979323846) * 0.09 * ((p % 2) ? 1.0 : -1.0);
+                double px = cx + cos(a + bend) * dist;
+                double py = top_y + sin(a + bend) * dist;
+                double rad = r * (0.16 + 0.16 * sin(t * 3.14159265358979323846 * 0.9 + 0.2) + (t > 0.75 ? 0.05 : 0.0));
+                if (pass == 0) {
+                    cf_disc(px, py, rad + 1.9, outline);
+                    cf_disc(px, py, rad + 1.7, outline);
+                } else if (pass == 1) {
+                    uint16_t col = k < 3 ? petal : cf_mixc(petal, petal_hi, 0.35 + 0.25 * (k - 3));
+                    cf_disc(px, py, rad, col);
+                    /* vertically compressed fill */
+                    cf_disc(px, py, rad * 0.96, col);
+                } else {
+                    if (k == 5) cf_disc(px - rad * 0.3, py - rad * 0.3, rad * 0.34, petal_hi);
+                    if (k == 2) cf_disc(px + rad * 0.25, py + rad * 0.25, rad * 0.38, cf_mixc(petal, petal_dark, 0.45));
+                }
+            }
+        }
+    }
+    double ro = r * 0.42;
+    cf_oval(cx, top_y, ro + 2.0, ro + 2.0, outline, 255);
+    cf_oval(cx, top_y, ro, ro, center_col, 255);
+    cf_oval(cx - r * 0.12, top_y - r * 0.12, r * 0.19, r * 0.18, center_hi, 255);
+    for (int k = 0; k < 7; k++) {
+        double a = k * 0.9 + 0.3;
+        double rr = r * (0.12 + 0.07 * (k % 3));
+        cf_disc(cx + cos(a) * rr, top_y + sin(a) * rr, 1.15, cf_mixc(center_hi, RGB565(255, 255, 255), 0.5));
+    }
+}
+
+/* 会动的花朵珊瑚：花瓣随水流开合、轻摆，花头轻微摇动 */
+static void cf_cart_flower_anim(double cx, double top_y, double r, int n_pet,
+                                uint16_t petal, uint16_t petal_hi, uint16_t petal_dark,
+                                uint16_t center_col, uint16_t center_hi, uint16_t outline,
+                                uint16_t tube_col, uint16_t tube_dark,
+                                double tsec, double phase)
+{
+    double tw = r * 0.44;
+    double base_y = top_y + r * 1.28;
+    double hx = cx + sin(tsec * 1.15 + phase) * (0.7 + 0.06 * r);
+    double ty = top_y + sin(tsec * 1.55 + phase + 0.6) * 0.85;
+    double open = 0.5 + 0.5 * sin(tsec * 1.65 + phase * 0.9);
+    double pscale = 0.80 + 0.26 * open;
+    cf_oval(cx, base_y + 1, tw * 1.25, 3.2, RGB565(20, 24, 34), 130);
+    for (int k = 0; k < 9; k++) {
+        double frac = k / 8.0;
+        double tx = cx + (hx - cx) * (1.0 - frac);
+        double yy = ty + r * 0.45 + (base_y - (ty + r * 0.45)) * frac;
+        double ww = tw * (0.85 + 0.18 * frac);
+        cf_oval(tx, yy, ww + 2.0, r * 0.20 + 1.5, outline, 255);
+    }
+    for (int k = 0; k < 9; k++) {
+        double frac = k / 8.0;
+        double tx = cx + (hx - cx) * (1.0 - frac);
+        double yy = ty + r * 0.45 + (base_y - (ty + r * 0.45)) * frac;
+        double ww = tw * (0.85 + 0.18 * frac);
+        cf_oval(tx, yy, ww, r * 0.20, tube_col, 255);
+    }
+    for (int k = 0; k < 4; k++) {
+        double frac = 0.25 + k * 0.12;
+        double tx = cx + (hx - cx) * (1.0 - frac);
+        double px = tx + (-0.5 + 0.34 * k) * tw;
+        double py = ty + r * 0.85 + (k % 2) * r * 0.3;
+        cf_oval(px, py, 1.3, 1.8, tube_dark, 255);
+    }
+    {
+        double tx = cx + (hx - cx) * 0.15;
+        cf_oval(tx - tw * 0.45, ty + r * 0.85, 1.6, r * 0.35,
+                cf_mixc(tube_col, RGB565(255, 255, 255), 0.45), 255);
+    }
+    /* 花瓣：周期开合 + 每片花瓣独立轻摆 */
+    for (int pass = 0; pass < 3; pass++) {
+        for (int p = 0; p < n_pet; p++) {
+            double base_a = ((double)p / n_pet) * 6.283185307179586
+                          - 3.14159265358979323846 * 0.5 + 0.05;
+            double sway_a = sin(tsec * 1.45 + phase + p * 0.85) * 0.075;
+            double a = base_a + sway_a;
+            double p_open = pscale + 0.045 * sin(tsec * 1.9 + phase + p * 1.1);
+            for (int k = 0; k < 6; k++) {
+                double t = k / 5.0;
+                double dist = r * p_open * (0.25 + 0.76 * t);
+                double bend = sin(t * 3.14159265358979323846) * 0.09 * ((p % 2) ? 1.0 : -1.0)
+                            + sway_a * 0.5;
+                double px = hx + cos(a + bend) * dist;
+                double py = ty + sin(a + bend) * dist;
+                double rad = r * (0.16 + 0.16 * sin(t * 3.14159265358979323846 * 0.9 + 0.2)
+                                 + (t > 0.75 ? 0.05 : 0.0)) * (0.94 + 0.08 * open);
+                if (pass == 0) {
+                    cf_disc(px, py, rad + 1.9, outline);
+                    cf_disc(px, py, rad + 1.7, outline);
+                } else if (pass == 1) {
+                    uint16_t col = k < 3 ? petal : cf_mixc(petal, petal_hi, 0.35 + 0.25 * (k - 3));
+                    cf_disc(px, py, rad, col);
+                    cf_disc(px, py, rad * 0.96, col);
+                } else {
+                    if (k == 5) cf_disc(px - rad * 0.3, py - rad * 0.3, rad * 0.34, petal_hi);
+                    if (k == 2) cf_disc(px + rad * 0.25, py + rad * 0.25, rad * 0.38,
+                                        cf_mixc(petal, petal_dark, 0.45));
+                }
+            }
+        }
+    }
+    double ro = r * 0.42 * (0.94 + 0.08 * open);
+    cf_oval(hx, ty, ro + 2.0, ro + 2.0, outline, 255);
+    cf_oval(hx, ty, ro, ro, center_col, 255);
+    cf_oval(hx - r * 0.12, ty - r * 0.12, r * 0.19, r * 0.18, center_hi, 255);
+    for (int k = 0; k < 7; k++) {
+        double a = k * 0.9 + 0.3 + tsec * 0.22;
+        double rr = r * (0.12 + 0.07 * (k % 3));
+        cf_disc(hx + cos(a) * rr, ty + sin(a) * rr, 1.15,
+                cf_mixc(center_hi, RGB565(255, 255, 255), 0.5));
+    }
+}
+
+static void cf_cart_club_cluster(double cx, double by, double scale,
+                                 uint16_t fill, uint16_t hi, uint16_t dark, uint16_t outline, uint32_t seed)
+{
+    cf_rng_t rng = { seed ? seed : 1u };
+    double sx[8][32], sy[8][32];
+    int sn[8];
+    double w0a[8], w1a[8];
+    for (int i = 0; i < 8; i++) {
+        double u = (((double)i + 0.5) / 8.0) * 2.0 - 1.0;
+        double lean = u * 13.0;
+        double hh = (22.0 + 9.0 * cos(u * 1.2)) * (0.86 + 0.22 * cf_randf(&rng));
+        double basex = cx + u * 5.0 * scale;
+        double px[4], py[4];
+        px[0] = basex; py[0] = by;
+        px[1] = basex + lean * 0.35 * scale; py[1] = by - hh * 0.48 * scale;
+        px[2] = basex + lean * 0.78 * scale; py[2] = by - hh * 0.82 * scale;
+        px[3] = basex + lean * scale; py[3] = by - hh * scale;
+        cf_dense_seg(px, py, 4, 6, sx[i], sy[i], &sn[i]);
+        w0a[i] = (6.8 - fabs(u) * 1.0) * scale;
+        w1a[i] = (8.4 - fabs(u) * 0.8) * scale;
+    }
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < sn[i]; j++) {
+            double t = (double)j / (sn[i] > 1 ? sn[i] - 1 : 1);
+            double r = (w0a[i] + (w1a[i] - w0a[i]) * t) * 0.5 + 2.1;
+            cf_disc(sx[i][j], sy[i][j], r, outline);
+        }
+    for (int i = 0; i < 8; i++)
+        for (int j = 0; j < sn[i]; j++) {
+            double t = (double)j / (sn[i] > 1 ? sn[i] - 1 : 1);
+            double r = (w0a[i] + (w1a[i] - w0a[i]) * t) * 0.5;
+            cf_disc(sx[i][j], sy[i][j], r, fill);
+            if (r > 2.2) {
+                cf_disc(sx[i][j] - r * 0.24, sy[i][j] - r * 0.26, r * 0.30, hi);
+                cf_disc(sx[i][j] + r * 0.28, sy[i][j] + r * 0.24, r * 0.36, cf_mixc(fill, dark, 0.35));
+            }
+        }
+    for (int i = 0; i < 5; i++) {
+        double px = cx + (cf_randf(&rng) * 2 - 1) * 12 * scale;
+        double py = by - (10 + cf_randf(&rng) * 14) * scale;
+        cf_disc(px, py, 1.2, dark);
+    }
+}
+
+static void cf_cart_pebble(double x, double y, double rx, double ry, uint16_t col, uint16_t hi, uint16_t outline)
+{
+    cf_oval(x, y + ry * 0.35, rx * 1.08, ry * 0.55, RGB565(90, 74, 54), 120);
+    cf_oval(x, y, rx + 1.8, ry + 1.8, outline, 255);
+    cf_oval(x, y, rx, ry, col, 255);
+    cf_oval(x - rx * 0.28, y - ry * 0.30, rx * 0.34, ry * 0.28, hi, 220);
+    cf_oval(x + rx * 0.25, y + ry * 0.25, rx * 0.38, ry * 0.30, cf_mixc(col, outline, 0.28), 150);
+}
+
+static void cf_cart_grass_tuft(double bx, double by, int n, double hmin, double hmax, uint32_t seed,
+                               uint16_t dark, uint16_t fill, uint16_t bright, uint16_t hi)
+{
+    cf_rng_t rng = { seed ? seed : 1u };
+    for (int i = 0; i < n; i++) {
+        double u = (((double)i + 0.5) / n) * 2.0 - 1.0;
+        double bx0 = bx + u * 5.0;
+        double hh = hmin + (hmax - hmin) * cf_randf(&rng);
+        double lean = u * hh * 0.35 + (cf_randf(&rng) - 0.5) * 3.0;
+        double px[4] = { bx0, bx0 + lean * 0.35, bx0 + lean * 0.75, bx0 + lean };
+        double py[4] = { by, by - hh * 0.45, by - hh * 0.80, by - hh };
+        cf_cart_blade(bx, by, px, py, 4, 3.4, (i % 2) ? fill : bright, hi,
+                      cf_mixc(fill, dark, 0.5), dark, 1.4);
+    }
+}
+
+/* 动态海草：叶尖随时间轻柔摆动，水草更长 */
+/* 动态海草：S 形软弯 + 叶尖随水流飘动 */
+static void cf_cart_seaweed_group_anim(double bx, double by, int n, double hmin, double hmax,
+                                       double spread, uint32_t seed,
+                                       uint16_t dark, uint16_t fill, uint16_t bright, uint16_t hi,
+                                       double detail, double tsec, double swing, double speed)
+{
+    cf_rng_t rng = { seed ? seed : 1u };
+    for (int i = 0; i < n; i++) {
+        double u = (((double)i + 0.5) / n) * 2.0 - 1.0;
+        double bx0 = bx + u * spread * 0.38;
+        double hh = hmin + (hmax - hmin) * (0.4 + 0.6 * cf_randf(&rng));
+        double lean = u * hmax * (0.30 + 0.16 * cf_randf(&rng)) + (cf_randf(&rng) - 0.5) * 6.0;
+        double phase = cf_randf(&rng) * 6.283185307179586;
+        double hw = (5.2 + 2.4 * cf_randf(&rng)) * (0.82 + hmax / 150.0) * detail;
+        /* 弯曲弧度完全沿用「小丑鱼鱼缸」水草：整体向一侧倾斜 + 三点轻微回摆，再叠加柔和的水流飘动 */
+        double px[5], py[5];
+        static const double tsv[5] = { 0.0, 0.32, 0.66, 0.93, 1.0 };
+        static const double lfv[5] = { 0.0, 0.22, 0.55, 0.88, 1.0 };
+        for (int k = 0; k < 5; k++) {
+            double t = tsv[k];
+            double base_x;
+            if (k == 0) base_x = bx0;
+            else if (k == 1) base_x = bx0 + lean * lfv[k] + sin(phase) * 3.0;
+            else if (k == 2) base_x = bx0 + lean * lfv[k] - sin(phase + 0.8) * 4.0;
+            else if (k == 3) base_x = bx0 + lean * lfv[k] + sin(phase + 1.4) * 2.5;
+            else base_x = bx0 + lean;
+            double sway = sin(tsec * speed + phase + t * 2.2) * (swing * 0.45) * pow(t, 1.4)
+                        + sin(tsec * speed * 0.6 + phase * 1.2 + t * 3.4) * (swing * 0.14) * pow(t, 1.8);
+            px[k] = base_x + sway;
+            py[k] = by - hh * t;
+        }
+        uint16_t col = (i % 3 == 0) ? cf_mixc(fill, dark, 0.35) :
+                       ((i % 2 == 0) ? bright : fill);
+        cf_cart_blade(bx, by, px, py, 5, hw, col, hi, cf_mixc(col, dark, 0.55), dark, 1.7 * detail);
+    }
+}
+
+/* 沙地上的小水草：3~5 片矮小弯叶，会随水轻摆 */
+static void cf_cart_small_grass(double bx, double by, int n, double hmax, uint32_t seed,
+                                uint16_t dark, uint16_t fill, uint16_t bright, uint16_t hi,
+                                double tsec)
+{
+    cf_rng_t rng = { seed ? seed : 1u };
+    for (int i = 0; i < n; i++) {
+        double u = (((double)i + 0.5) / n) * 2.0 - 1.0;
+        double bx0 = bx + u * 3.4;
+        double hh = hmax * (0.55 + 0.45 * cf_randf(&rng));
+        double lean = u * hh * 0.42 + (cf_randf(&rng) - 0.5) * 2.0;
+        double phase = cf_randf(&rng) * 6.283185307179586;
+        double px[4], py[4];
+        for (int k = 0; k < 4; k++) {
+            double t = k / 3.0;
+            double sway = sin(tsec * 1.8 + phase + t * 2.0) * 1.8 * t * t;
+            px[k] = bx0 + lean * pow(t, 1.35) + sway + sin(phase + t * 3.0) * 1.1 * t;
+            py[k] = by - hh * t;
+        }
+        uint16_t col = (i % 3 == 0) ? cf_mixc(fill, dark, 0.25) :
+                       ((i % 2 == 0) ? bright : fill);
+        cf_cart_blade(bx, by, px, py, 4, 2.7, col, hi, cf_mixc(col, dark, 0.5), dark, 1.2);
+    }
+}
+
+/* 贝壳：双壳绕底部铰链一张一合，张开时露出浅色内壁和珍珠 */
+static void cf_cart_clam(double cx, double by, double size, double tsec, double phase,
+                         uint16_t shell, uint16_t shell_hi, uint16_t shell_dark,
+                         uint16_t outline, uint16_t inner, uint16_t pearl)
+{
+    double open = 0.08 + 0.42 * (0.5 + 0.5 * sin(tsec * 1.9 + phase));
+    double hy = by - size * 0.18;
+    cf_oval(cx, by + 0.5, size * 1.15, size * 0.28, RGB565(4, 10, 20), 140);
+    /* 张开时可见的软体 / 珍珠 */
+    if (open > 0.16) {
+        double shown = (open - 0.16) / 0.34;
+        cf_oval(cx, hy - size * 0.48, size * 0.42 * shown, size * 0.40 * shown, inner, 255);
+        cf_oval(cx - size * 0.08, hy - size * 0.58, size * 0.20 * shown, size * 0.19 * shown, pearl, 255);
+        cf_oval(cx - size * 0.14, hy - size * 0.65, size * 0.07 * shown, size * 0.065 * shown,
+                RGB565(255, 255, 255), 230);
+    }
+    for (int side = -1; side <= 1; side += 2) {
+        double ac = -3.14159265358979323846 * 0.5 + side * open;
+        double hw = 0.62;
+        for (int pass = 0; pass < 2; pass++) {
+            double R = size + (pass == 0 ? 1.7 : 0.0);
+            int pt[24], np = 0;
+            pt[np * 2] = iround(cx); pt[np * 2 + 1] = iround(hy); np++;
+            for (int k = 0; k <= 8; k++) {
+                double a = ac - hw + (hw * 2.0) * (k / 8.0);
+                double rr = R * (1.0 + 0.045 * sin(k * 2.2));
+                pt[np * 2] = iround(cx + cos(a) * rr);
+                pt[np * 2 + 1] = iround(hy + sin(a) * rr);
+                if (np < 11) np++;
+            }
+            aq_poly(pt, np, pass == 0 ? outline : shell, 255);
+        }
+        /* 壳面放射纹 + 上缘高光 */
+        for (int k = 1; k <= 4; k++) {
+            double a = ac - hw * 0.72 + (hw * 1.44) * (k / 5.0);
+            cf_line_d(cx + cos(a) * size * 0.20, hy + sin(a) * size * 0.20,
+                      cx + cos(a) * size * 0.86, hy + sin(a) * size * 0.86, 1,
+                      cf_mixc(shell, shell_dark, 0.55));
+        }
+        double a2 = ac - 0.12;
+        cf_line_d(cx + cos(a2) * size * 0.32, hy + sin(a2) * size * 0.32,
+                  cx + cos(a2) * size * 0.82, hy + sin(a2) * size * 0.82, 1, shell_hi);
+    }
+}
+
+/* 圆球气泡珊瑚（用于左侧礁石，增加珊瑚种类） */
+static void cf_aq_bubble_coral(double cx, double by, double scale, double tsec, double phase,
+                               uint16_t fill, uint16_t hi, uint16_t dark, uint16_t outline)
+{
+    static const double bx[11] = { 0, -7, 7, -5, 5, 0, -10, 10, -4, 5, 0 };
+    static const double byy[11] = { -6, -7, -7, -13, -13, -16, -12, -12, -21, -20, -24 };
+    static const double br[11] = { 6.2, 5.4, 5.4, 5.8, 5.8, 6.4, 4.6, 4.6, 5.0, 4.8, 4.6 };
+    cf_oval(cx, by + 0.5, 11.5 * scale, 3.2 * scale, RGB565(4, 10, 20), 130);
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < 11; i++) {
+            double wobx = sin(tsec * 1.8 + phase + i * 0.9) * 0.8 * scale;
+            double woby = sin(tsec * 1.4 + phase * 0.7 + i * 1.3) * 0.5 * scale;
+            double x = cx + bx[i] * scale + wobx;
+            double y = by + byy[i] * scale + woby;
+            double r = br[i] * scale;
+            if (pass == 0) {
+                cf_oval(x, y, r + 1.7, r + 1.7, outline, 255);
+            } else {
+                cf_oval(x, y, r, r, (i % 3 == 0) ? cf_mixc(fill, dark, 0.28) : fill, 255);
+                cf_oval(x - r * 0.28, y - r * 0.30, r * 0.40, r * 0.34, hi, 180);
+                cf_oval(x - r * 0.42, y - r * 0.44, r * 0.14, r * 0.12, RGB565(255, 255, 255), 160);
+            }
+        }
+    }
+}
+
+/* 脑珊瑚：圆润半球迷宫纹，轻微呼吸 */
+static void cf_aq_brain_coral(double cx, double by, double rx, double ry, double tsec, double phase,
+                              uint16_t outline, uint16_t dark, uint16_t mid, uint16_t light, uint16_t ridge)
+{
+    double br = 1.0 + 0.04 * sin(tsec * 1.55 + phase);
+    double cy = by - ry * 0.88;
+    double sx = rx * br, sy = ry * br;
+    cf_oval(cx, by + 0.5, rx * 1.15, 3.0, RGB565(4, 10, 20), 130);
+    cf_oval(cx, cy, sx + 1.8, sy + 1.8, outline, 255);
+    cf_oval(cx, cy, sx, sy, dark, 255);
+    cf_oval(cx - sx * 0.06, cy - sy * 0.08, sx * 0.92, sy * 0.88, mid, 255);
+    cf_oval(cx - sx * 0.24, cy - sy * 0.30, sx * 0.46, sy * 0.34, light, 160);
+    double shift = 0.16 * sin(tsec * 1.3 + phase);
+    for (int k = 0; k < 4; k++) {
+        double sc = 0.80 - k * 0.17;
+        double px[25], py[25];
+        int nseg = 24;
+        for (int j = 0; j <= nseg; j++) {
+            double th = 2.0 * 3.14159265358979323846 * j / nseg;
+            double rr = sc * (1.0 + 0.10 * sin(5 * th + k * 1.5 + shift * 4.0) + 0.04 * sin(9 * th + phase));
+            px[j] = cx + cos(th) * sx * rr;
+            py[j] = cy + sin(th) * sy * rr;
+        }
+        for (int j = 0; j < nseg; j++) cf_line_d(px[j], py[j], px[j + 1], py[j + 1], 1, dark);
+        for (int j = 0; j < nseg; j++) cf_line_d(px[j], py[j] - 0.8, px[j + 1], py[j + 1] - 0.8, 1, ridge);
+    }
+    cf_oval(cx - sx * 0.22, cy - sy * 0.30, sx * 0.20, sy * 0.16, light, 140);
+}
+
+/* 纽扣珊瑚小丛：圆润小触手盘，轻轻扭动 */
+static void cf_aq_zoa_cluster(double cx, double cy, double rx, double ry, int n, uint32_t seed,
+                              double tsec, double phase,
+                              uint16_t outline, uint16_t base_col,
+                              uint16_t ring, uint16_t center,
+                              uint16_t ring2, uint16_t center2)
+{
+    cf_rng_t rng = { seed ? seed : 1u };
+    cf_oval(cx, cy + 1.0, rx * 0.95, ry * 0.75, RGB565(4, 10, 20), 120);
+    cf_oval(cx, cy, rx + 1.6, ry + 1.6, outline, 255);
+    cf_oval(cx, cy, rx, ry, base_col, 255);
+    double base_r = (rx < ry ? rx : ry) * 0.44;
+    for (int i = 0; i < n; i++) {
+        double a = cf_randf(&rng) * 6.283185307179586;
+        double rr = sqrt(cf_randf(&rng)) * 0.72;
+        double bx = cx + cos(a) * rx * rr;
+        double by = cy + sin(a) * ry * rr;
+        double r = base_r * (0.85 + 0.30 * cf_randf(&rng));
+        double wob = sin(tsec * 2.0 + phase + i * 0.9) * 0.4;
+        double px = bx + wob, py = by + cos(tsec * 1.6 + phase + i) * 0.2;
+        int use2 = (i % 3 == 0);
+        uint16_t rc = use2 ? ring2 : ring;
+        uint16_t cc = use2 ? center2 : center;
+        cf_oval(px, py, r + 1.2, r * 0.92 + 1.2, outline, 255);
+        cf_oval(px, py, r, r * 0.92, rc, 255);
+        cf_oval(px - r * 0.10, py - r * 0.08, r * 0.52, r * 0.46, cc, 255);
+        cf_oval(px - r * 0.32, py - r * 0.32, r * 0.22, r * 0.19, cf_mixc(cc, RGB565(255, 255, 255), 0.45), 180);
+    }
+}
+
+/* 电子鱼缸造景：左右后景高草 + 中央开阔水域，高度有高有矮 */
+static void aq_draw_background_plants(double tsec)
+{
+    /* 水草颜色整体压深 */
+    uint16_t sea_d = RGB565(5, 36, 26);
+    uint16_t sea_f = RGB565(16, 84, 42);
+    uint16_t sea_b = RGB565(32, 124, 54);
+    uint16_t sea_h = RGB565(96, 176, 84);
+    uint16_t sea_fb = cf_mixc(sea_f, sea_d, 0.45);
+    uint16_t sea_bb = cf_mixc(sea_b, sea_f, 0.48);
+    /* 左边后景水草只增加高度，保持原有样式与弯曲方式 */
+    /* 后景水草整体再密一点：左后保持高挑，左右内侧和右后各补少量叶片 */
+    cf_cart_seaweed_group_anim(50, 229, 7, 176, 226, 30, 921, sea_d, sea_fb, sea_bb, sea_h, 0.94, tsec, 15.0, 1.05);
+    cf_cart_seaweed_group_anim(116, 229, 3, 100, 146, 18, 922, sea_d, sea_fb, sea_bb, sea_h, 0.88, tsec, 12.0, 1.12);
+    cf_cart_seaweed_group_anim(286, 229, 3, 100, 144, 18, 924, sea_d, sea_fb, sea_bb, sea_h, 0.88, tsec, 12.0, 1.12);
+    cf_cart_seaweed_group_anim(352, 229, 6, 130, 198, 30, 925, sea_d, sea_fb, sea_bb, sea_h, 0.94, tsec, 15.0, 1.05);
+}
+
+/* 中层稀疏水草：比后景矮、比前景高，用来让部分小鱼在草间穿梭 */
+static void aq_draw_midground_plants(double tsec)
+{
+    uint16_t sea_d = RGB565(5, 40, 28);
+    uint16_t sea_f = RGB565(18, 90, 46);
+    uint16_t sea_b = RGB565(36, 132, 56);
+    uint16_t sea_h = RGB565(102, 184, 88);
+    /* 中间不再放中层水草，只在左右各留一根让小鱼偶尔从后面穿过 */
+    cf_cart_seaweed_group_anim(140, 230, 1, 88, 108, 4, 941, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 7.5, 1.30);
+    cf_cart_seaweed_group_anim(304, 230, 1, 88, 108, 4, 943, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 7.5, 1.30);
+}
+
+/* 闪千手珊瑚：小丛，触手一张一合、亮点一闪一闪，贴在左侧主石轮廓上 */
+static void cf_aq_pulsing_xenia(double cx, double by, double scale, double tsec, double phase,
+                                uint16_t outline, uint16_t stalk, uint16_t stalk_hi,
+                                uint16_t tip, uint16_t spark)
+{
+    double px[9], py[9];
+    double heights[9] = { 10.0, 13.5, 12.0, 15.0, 11.0, 14.0, 9.5, 13.0, 10.5 };
+    double fans[9] = { -10.5, -7.6, -5.0, -2.0, 0.5, 3.4, 6.2, 8.8, 11.2 };
+    /* 附着底座 */
+    cf_oval(cx, by + 0.8, 7.2 * scale, 2.6 * scale, RGB565(4, 12, 26), 135);
+    cf_oval(cx - 0.5, by, 5.2 * scale, 2.2 * scale, outline, 255);
+    for (int i = 0; i < 9; i++) {
+        double p = sin(tsec * 2.2 + phase + i * 0.85);
+        double open = 0.5 + 0.5 * p;
+        double bend = sin(tsec * 1.3 + phase + i * 0.6) * 1.0;
+        double base_x = cx + (i - 4) * 0.55 * scale;
+        double tip_x = cx + (fans[i] + bend) * scale;
+        double tip_y = by - heights[i] * scale * (0.88 + 0.14 * open);
+        /* 柔软弯曲的触手茎：分 4 段 */
+        double prev_x = base_x, prev_y = by - 1.0;
+        for (int k = 1; k <= 4; k++) {
+            double t = k / 4.0;
+            double xx = base_x + (tip_x - base_x) * (t * t * 0.85 + t * 0.15)
+                      + sin(t * 3.14159265358979323846) * (fans[i] * 0.12) * scale;
+            double yy = by - 1.0 + (tip_y - (by - 1.0)) * t;
+            cf_line_d(prev_x, prev_y, xx, yy, 2, outline);
+            cf_line_d(prev_x, prev_y, xx, yy, 1, k < 2 ? stalk : stalk_hi);
+            prev_x = xx; prev_y = yy;
+        }
+        px[i] = prev_x; py[i] = prev_y;
+        /* 顶端水螅体：张开时呈星形亮手，闭合时缩成小点，形成一闪一闪 */
+        if (open > 0.28) {
+            double rad = (1.8 + 1.5 * open) * scale;
+            int arm_n = (open > 0.68) ? 6 : 4;
+            for (int a = 0; a < arm_n; a++) {
+                double ang = a * (6.283185307179586 / arm_n) + i * 0.5 + tsec * 0.3;
+                double ex = prev_x + cos(ang) * (rad + 1.3);
+                double ey = prev_y + sin(ang) * (rad + 1.0);
+                cf_line_d(prev_x, prev_y, ex, ey, 1, tip);
+                if (open > 0.68) cf_disc(ex, ey, 0.85, spark);
+            }
+            cf_disc(prev_x, prev_y, 1.0 + 0.4 * open, tip);
+            if (open > 0.6) cf_disc(prev_x, prev_y, 0.65, spark);
+        } else {
+            cf_disc(prev_x, prev_y, 1.1 * scale, stalk_hi);
+        }
+        /* 闪烁的星点，周期性出现 */
+        double tw = sin(tsec * 3.1 + phase * 1.7 + i * 1.9);
+        if (tw > 0.72) {
+            double sx = prev_x + cos(i * 2.1) * 2.2, sy = prev_y - fabs(sin(i * 1.3)) * 2.0;
+            cf_line_d(sx - 1.4, sy, sx + 1.4, sy, 1, spark);
+            cf_line_d(sx, sy - 1.4, sx, sy + 1.4, 1, spark);
+            cf_disc(sx, sy, 0.8, RGB565(255, 255, 255));
+        }
+    }
+}
+
+/* 火柴头（火炬）珊瑚：柔软弯曲的触手 + 圆鼓鼓的亮色触手尖，随水轻摆，不生硬 */
+static void cf_aq_torch_coral(double cx, double base_y, double scale, double tsec, double phase,
+                              uint16_t outline, uint16_t base_col, uint16_t stalk,
+                              uint16_t body_hi, uint16_t tip, uint16_t spark)
+{
+    /* 附着处与肉质基座 */
+    cf_oval(cx, base_y + 0.8, 8.5 * scale, 2.8 * scale, RGB565(4, 12, 26), 130);
+    cf_oval(cx, base_y, 6.4 * scale + 1.6, 3.6 * scale + 1.6, outline, 255);
+    cf_oval(cx, base_y, 6.4 * scale, 3.6 * scale, base_col, 255);
+    cf_oval(cx - 1.2 * scale, base_y - 0.8 * scale, 3.6 * scale, 1.7 * scale,
+            cf_mixc(base_col, body_hi, 0.35), 210);
+
+    int total = 10;
+    for (int i = 0; i < total; i++) {
+        int inner = (i >= 8);
+        double u = inner ? ((i - 8) - 0.5) * 0.55 : (((double)i / 7.0) * 2.0 - 1.0);
+        double bx = cx + u * 3.6 * scale;
+        double by = base_y - (0.6 + 0.6 * sin(i * 1.7)) * scale;
+        double wphase = phase + i * 0.72;
+        /* 外侧触手更向外舒展，内侧短一些；长度错落 */
+        double lean = u * (inner ? 0.36 : 0.78) + 0.10 * sin(wphase * 0.7);
+        double len = (inner ? 8.0 + 2.0 * (i - 8) : 13.0 + 4.2 * cos(u * 1.15) + 1.8 * sin(i * 2.1 + phase))
+                   * scale;
+        double s1 = sin(tsec * 1.55 + wphase) * (2.3 * scale);
+        double s2 = sin(tsec * 1.05 + wphase * 1.4 + 0.8) * (1.2 * scale);
+        double tipx = bx + sin(lean) * len * 0.82 + s1 + s2;
+        double tipy = by - cos(lean) * len * 0.92 + fabs(u) * len * 0.10
+                    + sin(tsec * 1.25 + wphase * 1.1) * 0.9 * scale;
+        /* 三次贝塞尔让触手先弯再托起，触手尖带一点柔软回摆 */
+        double p1x = bx + sin(lean) * len * 0.18 - sin(wphase) * 1.2 * scale;
+        double p1y = by - cos(lean) * len * 0.38;
+        double p2x = bx + sin(lean) * len * 0.68 + s1 * 0.45 + sin(wphase + 1.0) * 1.4 * scale;
+        double p2y = by - cos(lean) * len * 0.78;
+        double px[9], py[9];
+        for (int k = 0; k < 9; k++) {
+            double t = k / 8.0;
+            double mt = 1.0 - t;
+            px[k] = mt * mt * mt * bx + 3 * mt * mt * t * p1x + 3 * mt * t * t * p2x + t * t * t * tipx;
+            py[k] = mt * mt * mt * by + 3 * mt * mt * t * p1y + 3 * mt * t * t * p2y + t * t * t * tipy;
+        }
+        /* 先描边再填充，形成粗描边卡通感 */
+        for (int k = 0; k < 9; k++) {
+            double t = k / 8.0;
+            double r = (1.85 - 0.55 * t) * scale + 0.95;
+            cf_disc(px[k], py[k], r, outline);
+        }
+        for (int k = 0; k < 9; k++) {
+            double t = k / 8.0;
+            double r = (1.85 - 0.55 * t) * scale;
+            uint16_t col;
+            if (t < 0.45) col = cf_mixc(stalk, body_hi, t / 0.45 * 0.65);
+            else if (t < 0.8) col = cf_mixc(stalk, body_hi, 0.65 + (t - 0.45) / 0.35 * 0.35);
+            else col = cf_mixc(body_hi, tip, (t - 0.8) / 0.2 * 0.7);
+            cf_disc(px[k], py[k], r, col);
+        }
+        /* 触手尖的火柴头小球：深色描边 + 亮色球体 + 高光，轻轻上下弹动 */
+        double bob = sin(tsec * 2.1 + wphase * 1.6) * 0.55 * scale;
+        double tipr = (inner ? 2.0 : 2.35) * scale;
+        cf_oval(tipx, tipy + bob, tipr + 1.15, tipr * 0.92 + 1.15, outline, 255);
+        cf_oval(tipx, tipy + bob, tipr, tipr * 0.92, tip, 255);
+        cf_oval(tipx - tipr * 0.28, tipy + bob - tipr * 0.28, tipr * 0.36, tipr * 0.32, spark, 230);
+    }
+}
+
+/* 中景珊瑚：全部长在礁石上，按石面方向倾斜，大小与种类各有区别 */
+static void aq_optimize_plants_corals(double tsec)
+{
+    uint16_t o_f = cf_mixc(RGB565(255, 142, 44), RGB565(18, 42, 60), 0.12);
+    uint16_t o_h = cf_mixc(RGB565(255, 204, 112), RGB565(18, 42, 60), 0.10);
+    uint16_t o_d = RGB565(170, 68, 28), o_o = RGB565(66, 30, 22);
+    uint16_t p_f = cf_mixc(RGB565(246, 102, 148), RGB565(18, 42, 60), 0.12);
+    uint16_t p_h = cf_mixc(RGB565(255, 176, 204), RGB565(18, 42, 60), 0.10);
+    uint16_t p_d = RGB565(164, 48, 96), p_o = RGB565(64, 22, 46);
+    uint16_t y_f = cf_mixc(RGB565(255, 212, 52), RGB565(18, 42, 60), 0.12);
+    uint16_t y_h = cf_mixc(RGB565(255, 242, 150), RGB565(18, 42, 60), 0.10);
+    uint16_t y_d = RGB565(170, 116, 22), y_o = RGB565(70, 44, 16);
+
+    /* 分叉珊瑚：长在左右礁石不同坡面，大小与倾斜角度不同 */
+    cf_oval(64, 185, 20, 4.8, RGB565(4, 12, 26), 140);
+    cf_cart_coral_sway_rot(64, 184, 0.58, TPL_ORANGE, 9, o_f, o_h, o_d, o_o,
+                           RGB565(196, 90, 38), tsec, 2.8, 0.4, 12.0);
+    cf_oval(348, 187, 14, 3.8, RGB565(4, 12, 26), 135);
+    cf_cart_coral_sway_rot(348, 186, 0.45, TPL_PINK, 8, p_f, p_h, p_d, p_o,
+                           RGB565(196, 68, 112), tsec, 2.1, 1.7, -14.0);
+    cf_oval(314, 207, 16, 4.2, RGB565(4, 12, 26), 130);
+    cf_cart_coral_sway_rot(314, 206, 0.44, TPL_YELLOW, 9, y_f, y_h, y_d, y_o,
+                           RGB565(196, 144, 34), tsec, 2.3, 2.9, 9.0);
+
+    /* 左侧高主石：小花珊瑚、圆球珊瑚丛、脑珊瑚、气泡珊瑚、纽扣珊瑚，大小错落 */
+    cf_oval(46, 154, 9.5, 3.0, RGB565(4, 12, 26), 135);
+    cf_cart_flower_anim(46, 148, 5.8, 8, cf_mixc(RGB565(250, 148, 168), RGB565(18, 42, 60), 0.10),
+                        RGB565(255, 220, 228), RGB565(190, 74, 108),
+                        RGB565(255, 208, 64), RGB565(255, 246, 170), RGB565(62, 24, 38),
+                        RGB565(228, 108, 132), RGB565(160, 56, 84), tsec, 0.4);
+    cf_oval(88, 174, 11, 3.2, RGB565(4, 12, 26), 125);
+    cf_cart_club_cluster(88, 172, 0.30, cf_mixc(RGB565(242, 214, 48), RGB565(18, 42, 60), 0.12),
+                         RGB565(255, 246, 150), RGB565(160, 114, 22), RGB565(52, 36, 16), 941);
+    cf_oval(32, 181, 11, 3.4, RGB565(4, 12, 26), 125);
+    cf_cart_flower_anim(32, 173, 7.0, 9, cf_mixc(RGB565(190, 140, 250), RGB565(18, 42, 60), 0.12),
+                        RGB565(232, 208, 255), RGB565(120, 68, 190),
+                        RGB565(255, 220, 96), RGB565(255, 248, 180), RGB565(44, 24, 74),
+                        RGB565(150, 96, 214), RGB565(98, 54, 160), tsec, 1.7);
+    /* 新增：紫色小脑珊瑚（左上坡面） */
+    cf_oval(76, 155, 9.5, 2.8, RGB565(4, 12, 26), 125);
+    cf_aq_brain_coral(76, 155, 8.6, 6.4, tsec, 0.6,
+                      RGB565(38, 22, 60), RGB565(64, 36, 104), RGB565(134, 90, 190),
+                      RGB565(198, 168, 242), RGB565(232, 214, 255));
+    /* 新增：蓝色小气泡珊瑚（左下坡面） */
+    cf_oval(104, 195, 9, 2.6, RGB565(4, 12, 26), 120);
+    cf_aq_bubble_coral(104, 194, 0.34, tsec, 1.4,
+                       cf_mixc(RGB565(84, 160, 232), RGB565(18, 42, 60), 0.12),
+                       RGB565(154, 214, 250), RGB565(34, 80, 150), RGB565(14, 34, 76));
+    /* 新增：粉绿纽扣珊瑚小丛（左侧低处） */
+    cf_oval(49, 203, 8.5, 2.4, RGB565(4, 12, 26), 115);
+    cf_aq_zoa_cluster(49, 202, 7.4, 5.0, 6, 3001, tsec, 2.2,
+                      RGB565(34, 16, 40), RGB565(46, 34, 62),
+                      RGB565(232, 112, 170), RGB565(146, 226, 110),
+                      RGB565(116, 200, 96), RGB565(255, 218, 96));
+
+    /* 右侧礁石：一朵较小的橙花珊瑚 */
+    cf_oval(368, 202, 9, 3.0, RGB565(4, 12, 26), 120);
+    cf_cart_flower_anim(368, 194, 5.2, 8, cf_mixc(RGB565(255, 170, 96), RGB565(18, 42, 60), 0.10),
+                        RGB565(255, 224, 178), RGB565(196, 102, 44),
+                        RGB565(255, 226, 92), RGB565(255, 250, 190), RGB565(74, 40, 18),
+                        RGB565(238, 126, 78), RGB565(178, 70, 44), tsec, 2.8);
+    /* 左侧主石轮廓边缘：沿石头上缘往顶部延伸的一串闪千手珊瑚小丛，一闪一闪 */
+    cf_aq_pulsing_xenia(22, 151, 0.50, tsec, 1.8,
+                        RGB565(16, 40, 44), RGB565(46, 132, 120), RGB565(96, 196, 170),
+                        RGB565(150, 240, 210), RGB565(240, 255, 250));
+    cf_aq_pulsing_xenia(28, 137, 0.60, tsec, 0.7,
+                        RGB565(16, 40, 44), RGB565(46, 132, 120), RGB565(96, 196, 170),
+                        RGB565(150, 240, 210), RGB565(240, 255, 250));
+    cf_aq_pulsing_xenia(36, 126, 0.56, tsec, 2.6,
+                        RGB565(24, 32, 52), RGB565(66, 126, 168), RGB565(118, 188, 224),
+                        RGB565(176, 236, 255), RGB565(244, 252, 255));
+    cf_aq_pulsing_xenia(46, 117, 0.50, tsec, 3.4,
+                        RGB565(16, 40, 44), RGB565(46, 132, 120), RGB565(96, 196, 170),
+                        RGB565(150, 240, 210), RGB565(240, 255, 250));
+    cf_aq_pulsing_xenia(56, 112, 0.44, tsec, 4.2,
+                        RGB565(42, 20, 42), RGB565(128, 68, 132), RGB565(196, 112, 184),
+                        RGB565(250, 170, 224), RGB565(255, 245, 252));
+    cf_aq_pulsing_xenia(67, 116, 0.38, tsec, 5.0,
+                        RGB565(16, 40, 44), RGB565(46, 132, 120), RGB565(96, 196, 170),
+                        RGB565(150, 240, 210), RGB565(240, 255, 250));
+    /* 右侧石头轮廓上点缀两小丛火柴头珊瑚：触手柔软弯曲、亮色火柴头轻摆 */
+    cf_aq_torch_coral(352, 151, 0.72, tsec, 0.5,
+                      RGB565(52, 30, 12), RGB565(84, 52, 20), RGB565(186, 108, 42),
+                      RGB565(246, 176, 64), RGB565(255, 244, 168), RGB565(255, 255, 235));
+    cf_aq_torch_coral(376, 166, 0.70, tsec, 2.3,
+                      RGB565(12, 42, 28), RGB565(20, 72, 44), RGB565(44, 142, 72),
+                      RGB565(98, 206, 86), RGB565(236, 255, 168), RGB565(255, 255, 225));
+}
+
+/* 前景：短水草 + 沙地极小水草 + 会张合的贝壳；为鱼群留出中间空间 */
+static void aq_draw_foreground_plants(double tsec)
+{
+    uint16_t sea_d = RGB565(5, 38, 28);
+    uint16_t sea_f = RGB565(18, 88, 46);
+    uint16_t sea_b = RGB565(38, 136, 58);
+    uint16_t sea_h = RGB565(108, 194, 94);
+    /* 前景只留三处很短的水草，和礁石区保持距离 */
+    cf_cart_seaweed_group_anim(104, 231, 2, 66, 86, 8, 931, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 6.5, 1.45);
+    cf_cart_seaweed_group_anim(340, 231, 2, 78, 102, 8, 933, sea_d, sea_f, sea_b, sea_h, 0.74, tsec, 7.0, 1.4);
+    /* 左右两片叶子的前景水草中间各保留一片小叶片 */
+    cf_cart_seaweed_group_anim(104, 231, 1, 40, 56, 2, 934, sea_d, sea_f, sea_b, sea_h, 0.58, tsec, 5.0, 1.5);
+    cf_cart_seaweed_group_anim(340, 231, 1, 46, 62, 2, 935, sea_d, sea_f, sea_b, sea_h, 0.60, tsec, 5.2, 1.45);
+    /* 左下角加一丛比前景水草略高的三叶水草，位置更靠左前，清楚可见 */
+    cf_cart_seaweed_group_anim(24, 231, 3, 90, 112, 8, 936, sea_d, sea_f, sea_b, sea_h, 0.78, tsec, 6.8, 1.38);
+    /* 中间沙地只留 2 株略矮的宽叶小水草，前后错开、不排成一条直线 */
+    cf_cart_seaweed_group_anim(176, 225, 3, 38, 52, 7, 937, sea_d, sea_f, sea_b, sea_h, 0.88, tsec, 5.4, 1.45);
+    cf_cart_seaweed_group_anim(226, 235, 3, 44, 60, 7, 939, sea_d, sea_f, sea_b, sea_h, 0.92, tsec, 5.6, 1.42);
+    /* 沙地前沿稀疏的极矮小水草 */
+    static const struct { double x, y, h; int n; uint32_t sd; } tiny[] = {
+        /* 沙地中间只留一丛小水草，其余点缀到两侧 */
+        { 142, 224, 5, 3, 981 },
+        { 18, 233, 7, 3, 971 }, { 70, 235, 5, 3, 972 }, { 112, 234, 4, 2, 973 },
+        { 310, 235, 5, 3, 977 }, { 384, 233, 7, 3, 978 },
+        /* 沿着左右石头底部边缘一排极矮小水草 */
+        { 16, 227, 5, 3, 989 }, { 44, 227, 4, 2, 990 }, { 72, 227, 6, 3, 991 },
+        { 100, 227, 5, 3, 995 }, { 128, 227, 4, 2, 996 },
+        { 268, 228, 5, 3, 992 }, { 300, 228, 4, 2, 997 }, { 332, 228, 6, 3, 993 },
+        { 364, 228, 5, 3, 994 }, { 396, 228, 4, 2, 999 },
+    };
+    for (int i = 0; i < (int)(sizeof(tiny) / sizeof(tiny[0])); i++)
+        cf_cart_small_grass(tiny[i].x, tiny[i].y, tiny[i].n, tiny[i].h, tiny[i].sd,
+                            sea_d, sea_f, sea_b, sea_h, tsec);
+    /* 两张一张一合的贝壳 */
+    cf_cart_clam(140, 232, 7.4, tsec, 0.4, RGB565(246, 182, 176), RGB565(255, 230, 222),
+                 RGB565(176, 96, 104), RGB565(78, 40, 44), RGB565(255, 228, 220), RGB565(255, 248, 236));
+    cf_cart_clam(292, 233, 8.0, tsec, 2.1, RGB565(214, 190, 246), RGB565(244, 230, 255),
+                 RGB565(126, 100, 176), RGB565(52, 38, 78), RGB565(255, 232, 246), RGB565(255, 250, 240));
+    /* 少量低饱和小石子 */
+    struct { double x, y, rx, ry; uint16_t col, hi; } pbs[] = {
+        { 42, 235, 4.0, 2.3, cf_mixc(RGB565(250,104,122),RGB565(20,40,50),0.22), RGB565(240,180,188) },
+        { 172, 236, 3.8, 2.2, cf_mixc(RGB565(246,188,64),RGB565(20,40,50),0.22), RGB565(240,224,150) },
+        { 242, 236, 3.6, 2.1, cf_mixc(RGB565(104,214,160),RGB565(20,40,50),0.22), RGB565(180,236,204) },
+        { 356, 236, 3.8, 2.2, cf_mixc(RGB565(158,124,232),RGB565(20,40,50),0.22), RGB565(206,186,240) },
+    };
+    for (int i = 0; i < 4; i++)
+        cf_cart_pebble(pbs[i].x, pbs[i].y, pbs[i].rx, pbs[i].ry, pbs[i].col, pbs[i].hi, RGB565(30, 24, 34));
+}
+
+static void draw_aq_reef_scene(double tsec, uint64_t phase)
+{
+    aq_init_tables();
+    /* dark deep water */
+    for (int y = 0; y < 240; y++) {
+        double t = (double)y / 239.0;
+        uint16_t c;
+        if (t < 0.50) c = cf_mixc(RGB565(3, 10, 34), RGB565(5, 20, 58), t / 0.50);
+        else c = cf_mixc(RGB565(5, 20, 58), RGB565(9, 34, 88), (t - 0.50) / 0.50);
+        aq_rect(0, y, 400, 1, c);
+    }
+    for (int r = 0; r < 5; r++) {
+        double x0 = 72 + r * 52, w0 = 18 + (r % 2) * 10;
+        for (int y = 0; y < 190; y += 3) {
+            double w = w0 + y * 0.22;
+            double xx = x0 + y * 0.06 - w * 0.5;
+            aq_rect_a(iround(xx), y, iround(w), 3, RGB565(90, 180, 245), 5 + (r % 2) * 2);
+        }
+    }
+    for (int i = 0; i < 26; i++) {
+        double f = 1.0 - i / 26.0;
+        int a = (int)(34.0 * pow(f, 1.6));
+        if (a <= 0) continue;
+        aq_rect_a(i, 0, 1, 240, RGB565(0, 2, 10), a);
+        aq_rect_a(399 - i, 0, 1, 240, RGB565(0, 2, 10), a);
+    }
+    cf_rng_t rng = { 20261225u };
+    for (int i = 0; i < 50; i++) {
+        double px = cf_randf(&rng) * 400.0;
+        double py = cf_randf(&rng) * 200.0;
+        double rr = 0.5 + cf_randf(&rng) * 1.0;
+        int a = 45 + (int)(cf_randf(&rng) * 70.0);
+        int wob = iround(sin(tsec * 0.5 + i) * 1.0);
+        cf_oval(px + wob, py, rr, rr, RGB565(150, 220, 255), a);
+    }
+    /* bright cream sand */
+    for (int x = 0; x < 400; x++) {
+        double und = sin(x * 0.022 + 0.4) * 2.0 + sin(x * 0.065 + 1.1) * 1.0;
+        double top = 197.0 + und;
+        int y0 = (int)floor(top);
+        for (int y = y0; y < 240; y++) {
+            double t = (y - top) / (239.0 - top > 1.0 ? 239.0 - top : 1.0);
+            if (t > 1.0) t = 1.0;
+            aq_rect(x, y, 1, 1, cf_mixc(RGB565(248, 230, 154), RGB565(206, 176, 106), t * 1.05));
+        }
+    }
+    {
+        cf_rng_t r2 = { 551122u };
+        for (int i = 0; i < 190; i++) {
+            double px = cf_randf(&r2) * 400.0;
+            double py = 204.0 + cf_randf(&r2) * 34.0;
+            uint16_t c = (i % 4 == 0) ? RGB565(255, 245, 190) :
+                         ((i % 3) ? RGB565(188, 158, 96) : RGB565(228, 202, 128));
+            cf_oval(px, py, 1.0, 0.8, c, 150);
+        }
+    }
+    cf_line_d(0, 212, 400, 212, 1, cf_mixc(RGB565(206, 176, 106), RGB565(214, 188, 116), 0.5));
+
+    /* rock hardscape */
+    {
+        uint16_t ROCK_O = RGB565(12, 16, 38), ROCK_D = RGB565(20, 28, 58), ROCK_M = RGB565(38, 50, 90);
+        uint16_t ROCK_L = RGB565(68, 86, 132), ROCK_H = RGB565(112, 138, 186);
+        static const int b1[] = { 74,224, 80,206, 98,194, 128,186, 176,184, 228,186, 274,190, 310,200, 332,214, 338,228 };
+        static const int b2[] = { 44,206, 52,184, 70,168, 100,158, 126,164, 140,184, 134,204, 108,216, 72,214 };
+        static const int b3[] = { 132,198, 136,172, 150,148, 166,128, 188,118, 210,120, 228,136, 240,160, 242,186, 224,202, 180,204 };
+        static const int b4[] = { 156,132, 164,112, 184,102, 212,100, 234,108, 244,124, 236,140, 208,144, 178,140 };
+        static const int b5[] = { 242,204, 248,182, 264,164, 290,154, 318,158, 338,176, 346,198, 330,214, 286,216 };
+        static const int b6[] = { 300,220, 306,204, 324,196, 342,204, 350,220, 330,228, 310,228 };
+        aq_poly(b1, 10, ROCK_O, 255); aq_poly(b1, 10, ROCK_D, 255);
+        aq_poly(b2, 9, ROCK_O, 255); aq_poly(b2, 9, ROCK_M, 255);
+        aq_poly(b3, 11, ROCK_O, 255); aq_poly(b3, 11, ROCK_M, 255);
+        aq_poly(b4, 9, ROCK_O, 255); aq_poly(b4, 9, ROCK_L, 255);
+        aq_poly(b5, 9, ROCK_O, 255); aq_poly(b5, 9, ROCK_M, 255);
+        aq_poly(b6, 7, ROCK_O, 255); aq_poly(b6, 7, ROCK_D, 255);
+        /* inner fills slightly smaller to fake outlines */
+        static const int i2[] = { 48,204, 55,186, 72,171, 100,161, 124,167, 137,185, 131,203, 106,213, 74,212 };
+        static const int i3[] = { 136,196, 140,173, 153,151, 168,132, 188,122, 208,124, 225,138, 237,161, 239,185, 222,199, 180,201 };
+        static const int i4[] = { 159,131, 166,114, 185,105, 211,103, 231,110, 240,124, 233,137, 208,141, 180,138 };
+        static const int i5[] = { 245,202, 251,183, 266,167, 290,157, 316,161, 335,177, 342,197, 328,212, 286,213 };
+        aq_poly(i2, 9, ROCK_M, 255); aq_poly(i3, 11, ROCK_M, 255);
+        aq_poly(i4, 9, ROCK_L, 255); aq_poly(i5, 9, ROCK_M, 255);
+        static const double ln[][10] = {
+            { 70,170, 98,160, 124,166 }, { 136,174, 150,150, 166,130, 188,120 },
+            { 164,114, 184,104, 212,102, 234,110 }, { 250,184, 264,166, 290,156, 316,160 },
+            { 150,186, 176,174, 206,176, 228,188 }, { 262,192, 290,182, 318,186 },
+            { 108,194, 136,190, 154,196 },
+        };
+        int lnn[7] = { 3, 4, 4, 4, 4, 3, 3 };
+        for (int i = 0; i < 7; i++) {
+            uint16_t lc = (i < 4) ? ROCK_H : ROCK_O;
+            for (int j = 0; j < lnn[i] - 1; j++)
+                cf_line_d(ln[i][j * 2], ln[i][j * 2 + 1], ln[i][(j + 1) * 2], ln[i][(j + 1) * 2 + 1], i < 4 ? 2 : 1, lc);
+        }
+        cf_oval(92, 184, 10, 6, RGB565(104, 76, 150), 155);
+        cf_oval(178, 160, 12, 7, RGB565(120, 86, 160), 155);
+        cf_oval(288, 176, 11, 6, RGB565(102, 74, 148), 155);
+        cf_oval(196, 196, 10, 6, RGB565(92, 68, 138), 150);
+    }
+
+    uint16_t sea_d = RGB565(8, 58, 34), sea_f = RGB565(34, 142, 56);
+    uint16_t sea_b = RGB565(72, 198, 64), sea_h = RGB565(178, 244, 112);
+    /* back seaweed and bushes */
+    cf_cart_seaweed_group_anim(36, 202, 6, 55, 98, 26, 801, sea_d, sea_f, sea_b, sea_h, 0.85, tsec, 5.5, 1.25);
+    cf_cart_seaweed_group_anim(366, 204, 6, 52, 96, 24, 802, sea_d, sea_f, sea_b, sea_h, 0.85, tsec, 5.5, 1.25);
+    cf_cart_seaweed_group_anim(288, 162, 5, 34, 62, 18, 803, sea_d, sea_f, sea_b, sea_h, 0.78, tsec, 4.5, 1.3);
+    cf_cart_bush(52, 190, 20, 804, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_bush(348, 194, 19, 805, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_bush(214, 152, 15, 806, sea_d, sea_f, sea_b, sea_h);
+
+    /* cartoon branching corals */
+    uint16_t o_f = RGB565(255, 142, 44), o_h = RGB565(255, 204, 112), o_d = RGB565(180, 70, 26), o_o = RGB565(76, 32, 18);
+    uint16_t p_f = RGB565(246, 102, 148), p_h = RGB565(255, 176, 204), p_d = RGB565(176, 48, 98), p_o = RGB565(74, 22, 48);
+    uint16_t y_f = RGB565(255, 212, 52), y_h = RGB565(255, 242, 150), y_d = RGB565(186, 124, 16), y_o = RGB565(82, 48, 12);
+    uint16_t b_f = RGB565(68, 168, 244), b_h = RGB565(154, 224, 255), b_d = RGB565(28, 76, 168), b_o = RGB565(12, 34, 84);
+    uint16_t r_f = RGB565(246, 88, 84), r_h = RGB565(255, 164, 142), r_d = RGB565(176, 38, 48), r_o = RGB565(76, 22, 24);
+    cf_cart_coral_sway(182, 124, 0.95, TPL_PINK, 8, p_f, p_h, p_d, p_o, RGB565(206, 68, 116), tsec, 1.9, 0.4);
+    cf_cart_coral_sway(118, 158, 0.95, TPL_ORANGE, 9, o_f, o_h, o_d, o_o, RGB565(206, 94, 34), tsec, 1.9, 1.3);
+    cf_cart_coral_sway(271, 156, 0.92, TPL_YELLOW, 9, y_f, y_h, y_d, y_o, RGB565(214, 154, 24), tsec, 1.9, 2.4);
+    cf_cart_coral_sway(330, 174, 0.85, TPL_ORANGE, 9, r_f, r_h, r_d, r_o, RGB565(206, 58, 62), tsec, 1.8, 3.5);
+    cf_cart_coral_sway(64, 208, 1.48, TPL_ORANGE, 9, o_f, o_h, o_d, o_o, RGB565(206, 94, 34), tsec, 2.6, 0.7);
+    cf_cart_coral_sway(140, 211, 1.12, TPL_PINK, 8, p_f, p_h, p_d, p_o, RGB565(206, 68, 116), tsec, 2.3, 1.8);
+    cf_cart_coral_sway(236, 212, 1.16, TPL_YELLOW, 9, y_f, y_h, y_d, y_o, RGB565(214, 154, 24), tsec, 2.3, 2.9);
+    cf_cart_coral_sway(320, 214, 1.30, TPL_BLUE, 9, b_f, b_h, b_d, b_o, RGB565(40, 112, 196), tsec, 2.5, 4.0);
+
+    /* flower anemones + club coral cluster */
+    cf_cart_club_cluster(202, 222, 0.92, RGB565(242, 214, 48), RGB565(255, 246, 150), RGB565(176, 124, 16), RGB565(64, 42, 12), 701);
+    cf_cart_flower(100, 199, 13.5, 11, RGB565(250, 148, 168), RGB565(255, 218, 226), RGB565(198, 74, 108),
+                   RGB565(255, 208, 64), RGB565(255, 246, 170), RGB565(74, 24, 40), RGB565(238, 102, 132), RGB565(176, 52, 86));
+    cf_cart_flower(292, 199, 12.5, 11, RGB565(255, 184, 84), RGB565(255, 230, 160), RGB565(196, 102, 32),
+                   RGB565(255, 226, 92), RGB565(255, 250, 190), RGB565(82, 42, 14), RGB565(248, 128, 78), RGB565(188, 70, 44));
+    cf_cart_flower(150, 220, 10.0, 9, RGB565(198, 132, 250), RGB565(238, 208, 255), RGB565(124, 64, 188),
+                   RGB565(255, 220, 96), RGB565(255, 248, 180), RGB565(44, 24, 78), RGB565(162, 94, 222), RGB565(106, 54, 164));
+    cf_cart_flower(356, 219, 9.5, 9, RGB565(250, 130, 150), RGB565(255, 204, 214), RGB565(184, 60, 88),
+                   RGB565(255, 224, 96), RGB565(255, 250, 184), RGB565(74, 24, 38), RGB565(236, 96, 126), RGB565(174, 50, 84));
+    cf_cart_grass_tuft(26, 222, 6, 10, 20, 811, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_grass_tuft(84, 214, 5, 8, 15, 812, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_grass_tuft(176, 224, 5, 8, 14, 813, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_grass_tuft(262, 224, 5, 8, 16, 814, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_grass_tuft(382, 222, 6, 10, 19, 815, sea_d, sea_f, sea_b, sea_h);
+
+    /* colorful pebbles */
+    uint16_t P_OUT = RGB565(46, 32, 42);
+    struct { double x, y, rx, ry; uint16_t col, hi; } pbs[] = {
+        { 34,229,7,4.2,RGB565(250,104,122),RGB565(255,190,196) },
+        { 52,233,5,3.2,RGB565(246,188,64),RGB565(255,238,160) },
+        { 74,231,6,3.8,RGB565(124,188,246),RGB565(196,232,255) },
+        { 91,235,4,2.8,RGB565(158,124,232),RGB565(218,196,255) },
+        { 122,232,6.5,3.8,RGB565(104,214,160),RGB565(190,250,214) },
+        { 160,232,5.5,3.4,RGB565(248,134,72),RGB565(255,206,162) },
+        { 184,235,5,3.0,RGB565(246,188,64),RGB565(255,238,160) },
+        { 215,233,6,3.6,RGB565(124,188,246),RGB565(196,232,255) },
+        { 238,235,4.5,2.8,RGB565(228,118,204),RGB565(255,190,244) },
+        { 262,231,6,3.8,RGB565(250,104,122),RGB565(255,190,196) },
+        { 282,235,4.5,3.0,RGB565(158,124,232),RGB565(218,196,255) },
+        { 305,232,6.5,3.8,RGB565(104,214,160),RGB565(190,250,214) },
+        { 330,234,5.5,3.4,RGB565(248,134,72),RGB565(255,206,162) },
+        { 352,231,6,3.6,RGB565(246,188,64),RGB565(255,238,160) },
+        { 374,234,4.5,2.8,RGB565(124,188,246),RGB565(196,232,255) },
+        { 390,230,5,3.0,RGB565(228,118,204),RGB565(255,190,244) },
+        { 108,226,4.5,2.8,RGB565(248,134,72),RGB565(255,206,162) },
+        { 344,222,5,3.0,RGB565(250,104,122),RGB565(255,190,196) },
+    };
+    for (int i = 0; i < (int)(sizeof(pbs) / sizeof(pbs[0])); i++)
+        cf_cart_pebble(pbs[i].x, pbs[i].y, pbs[i].rx, pbs[i].ry, pbs[i].col, pbs[i].hi, P_OUT);
+
+    /* 水母、鱼群、螃蟹（保留电子鱼缸原有生物） */
+    int njelly = (int)(sizeof(g_aq_jelly) / sizeof(g_aq_jelly[0]));
+    for (int i = 0; i < njelly; i++) aq_draw_jellyfish(&g_aq_jelly[i], phase);
+
+    int nfish = (int)(sizeof(g_aq_fish) / sizeof(g_aq_fish[0]));
+    for (int i = 0; i < nfish; i++) aq_draw_fish(&g_aq_fish[i], phase);
+
+    aq_draw_crab(282, 216, phase);
+
+    /* 前景极少量长叶：让鱼和水母偶尔从叶后穿过，增加层次 */
+    cf_cart_seaweed_group_anim(106, 229, 1, 72, 90, 4, 971, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 5.4, 1.35);
+    cf_cart_seaweed_group_anim(250, 229, 1, 78, 94, 4, 972, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 5.4, 1.4);
+    cf_cart_seaweed_group_anim(340, 229, 1, 76, 96, 4, 973, sea_d, sea_f, sea_b, sea_h, 0.72, tsec, 5.6, 1.3);
+
+    /* 缓慢上升的小气泡 */
+    for (int i = 0; i < 14; i++) {
+        int bx = 32 + (i * 61 + i * i * 7) % 330;
+        int span = 200;
+        int by = 228 - (int)(((uint64_t)(i * 47) + (uint64_t)(phase * (3 + i % 3) / 1000u)) % (uint64_t)span);
+        int wob = iround(sin(tsec * 1.4 + i * 1.3) * (1.0 + (i % 3) * 0.5));
+        int r = 1 + (i % 2) + ((i % 5 == 0) ? 1 : 0);
+        aq_bubble(bx + wob, by, r, RGB565(160, 225, 245), 120);
+    }
+
+    aq_present();
+}
+
+static void draw_bg_clownfish(void)
+{
+    double tsec = (double)aq_phase_ms() * 0.001;
+    aq_init_tables();
+    /* dark deep water */
+    for (int y = 0; y < 240; y++) {
+        double t = (double)y / 239.0;
+        uint16_t c;
+        if (t < 0.50) c = cf_mixc(RGB565(3, 10, 34), RGB565(5, 20, 58), t / 0.50);
+        else c = cf_mixc(RGB565(5, 20, 58), RGB565(9, 34, 88), (t - 0.50) / 0.50);
+        aq_rect(0, y, 400, 1, c);
+    }
+    for (int r = 0; r < 5; r++) {
+        double x0 = 72 + r * 52, w0 = 18 + (r % 2) * 10;
+        for (int y = 0; y < 190; y += 3) {
+            double w = w0 + y * 0.22;
+            double xx = x0 + y * 0.06 - w * 0.5;
+            aq_rect_a(iround(xx), y, iround(w), 3, RGB565(90, 180, 245), 5 + (r % 2) * 2);
+        }
+    }
+    for (int i = 0; i < 26; i++) {
+        double f = 1.0 - i / 26.0;
+        int a = (int)(34.0 * pow(f, 1.6));
+        if (a <= 0) continue;
+        aq_rect_a(i, 0, 1, 240, RGB565(0, 2, 10), a);
+        aq_rect_a(399 - i, 0, 1, 240, RGB565(0, 2, 10), a);
+    }
+    cf_rng_t rng = { 20261225u };
+    for (int i = 0; i < 50; i++) {
+        double px = cf_randf(&rng) * 400.0;
+        double py = cf_randf(&rng) * 200.0;
+        double rr = 0.5 + cf_randf(&rng) * 1.0;
+        int a = 45 + (int)(cf_randf(&rng) * 70.0);
+        int wob = iround(sin(tsec * 0.5 + i) * 1.0);
+        cf_oval(px + wob, py, rr, rr, RGB565(150, 220, 255), a);
+    }
+    /* bright cream sand */
+    for (int x = 0; x < 400; x++) {
+        double und = sin(x * 0.022 + 0.4) * 2.0 + sin(x * 0.065 + 1.1) * 1.0;
+        double top = 197.0 + und;
+        int y0 = (int)floor(top);
+        for (int y = y0; y < 240; y++) {
+            double t = (y - top) / (239.0 - top > 1.0 ? 239.0 - top : 1.0);
+            if (t > 1.0) t = 1.0;
+            aq_rect(x, y, 1, 1, cf_mixc(RGB565(248, 230, 154), RGB565(206, 176, 106), t * 1.05));
+        }
+    }
+    {
+        cf_rng_t r2 = { 551122u };
+        for (int i = 0; i < 190; i++) {
+            double px = cf_randf(&r2) * 400.0;
+            double py = 204.0 + cf_randf(&r2) * 34.0;
+            uint16_t c = (i % 4 == 0) ? RGB565(255, 245, 190) :
+                         ((i % 3) ? RGB565(188, 158, 96) : RGB565(228, 202, 128));
+            cf_oval(px, py, 1.0, 0.8, c, 150);
+        }
+    }
+    cf_line_d(0, 212, 400, 212, 1, cf_mixc(RGB565(206, 176, 106), RGB565(214, 188, 116), 0.5));
+
+    /* rock hardscape */
+    {
+        uint16_t ROCK_O = RGB565(12, 16, 38), ROCK_D = RGB565(20, 28, 58), ROCK_M = RGB565(38, 50, 90);
+        uint16_t ROCK_L = RGB565(68, 86, 132), ROCK_H = RGB565(112, 138, 186);
+        static const int b1[] = { 74,224, 80,206, 98,194, 128,186, 176,184, 228,186, 274,190, 310,200, 332,214, 338,228 };
+        static const int b2[] = { 44,206, 52,184, 70,168, 100,158, 126,164, 140,184, 134,204, 108,216, 72,214 };
+        static const int b3[] = { 132,198, 136,172, 150,148, 166,128, 188,118, 210,120, 228,136, 240,160, 242,186, 224,202, 180,204 };
+        static const int b4[] = { 156,132, 164,112, 184,102, 212,100, 234,108, 244,124, 236,140, 208,144, 178,140 };
+        static const int b5[] = { 242,204, 248,182, 264,164, 290,154, 318,158, 338,176, 346,198, 330,214, 286,216 };
+        static const int b6[] = { 300,220, 306,204, 324,196, 342,204, 350,220, 330,228, 310,228 };
+        aq_poly(b1, 10, ROCK_O, 255); aq_poly(b1, 10, ROCK_D, 255);
+        aq_poly(b2, 9, ROCK_O, 255); aq_poly(b2, 9, ROCK_M, 255);
+        aq_poly(b3, 11, ROCK_O, 255); aq_poly(b3, 11, ROCK_M, 255);
+        aq_poly(b4, 9, ROCK_O, 255); aq_poly(b4, 9, ROCK_L, 255);
+        aq_poly(b5, 9, ROCK_O, 255); aq_poly(b5, 9, ROCK_M, 255);
+        aq_poly(b6, 7, ROCK_O, 255); aq_poly(b6, 7, ROCK_D, 255);
+        /* inner fills slightly smaller to fake outlines */
+        static const int i2[] = { 48,204, 55,186, 72,171, 100,161, 124,167, 137,185, 131,203, 106,213, 74,212 };
+        static const int i3[] = { 136,196, 140,173, 153,151, 168,132, 188,122, 208,124, 225,138, 237,161, 239,185, 222,199, 180,201 };
+        static const int i4[] = { 159,131, 166,114, 185,105, 211,103, 231,110, 240,124, 233,137, 208,141, 180,138 };
+        static const int i5[] = { 245,202, 251,183, 266,167, 290,157, 316,161, 335,177, 342,197, 328,212, 286,213 };
+        aq_poly(i2, 9, ROCK_M, 255); aq_poly(i3, 11, ROCK_M, 255);
+        aq_poly(i4, 9, ROCK_L, 255); aq_poly(i5, 9, ROCK_M, 255);
+        static const double ln[][10] = {
+            { 70,170, 98,160, 124,166 }, { 136,174, 150,150, 166,130, 188,120 },
+            { 164,114, 184,104, 212,102, 234,110 }, { 250,184, 264,166, 290,156, 316,160 },
+            { 150,186, 176,174, 206,176, 228,188 }, { 262,192, 290,182, 318,186 },
+            { 108,194, 136,190, 154,196 },
+        };
+        int lnn[7] = { 3, 4, 4, 4, 4, 3, 3 };
+        for (int i = 0; i < 7; i++) {
+            uint16_t lc = (i < 4) ? ROCK_H : ROCK_O;
+            for (int j = 0; j < lnn[i] - 1; j++)
+                cf_line_d(ln[i][j * 2], ln[i][j * 2 + 1], ln[i][(j + 1) * 2], ln[i][(j + 1) * 2 + 1], i < 4 ? 2 : 1, lc);
+        }
+        cf_oval(92, 184, 10, 6, RGB565(104, 76, 150), 155);
+        cf_oval(178, 160, 12, 7, RGB565(120, 86, 160), 155);
+        cf_oval(288, 176, 11, 6, RGB565(102, 74, 148), 155);
+        cf_oval(196, 196, 10, 6, RGB565(92, 68, 138), 150);
+    }
+
+    uint16_t sea_d = RGB565(8, 58, 34), sea_f = RGB565(34, 142, 56);
+    uint16_t sea_b = RGB565(72, 198, 64), sea_h = RGB565(178, 244, 112);
+    /* back seaweed and bushes */
+    cf_cart_seaweed_group(36, 202, 6, 55, 98, 26, 801, sea_d, sea_f, sea_b, sea_h, 0.85);
+    cf_cart_seaweed_group(366, 204, 6, 52, 96, 24, 802, sea_d, sea_f, sea_b, sea_h, 0.85);
+    cf_cart_seaweed_group(288, 162, 5, 34, 62, 18, 803, sea_d, sea_f, sea_b, sea_h, 0.78);
+    cf_cart_bush(52, 190, 20, 804, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_bush(348, 194, 19, 805, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_bush(214, 152, 15, 806, sea_d, sea_f, sea_b, sea_h);
+
+    /* cartoon branching corals */
+    uint16_t o_f = RGB565(255, 142, 44), o_h = RGB565(255, 204, 112), o_d = RGB565(180, 70, 26), o_o = RGB565(76, 32, 18);
+    uint16_t p_f = RGB565(246, 102, 148), p_h = RGB565(255, 176, 204), p_d = RGB565(176, 48, 98), p_o = RGB565(74, 22, 48);
+    uint16_t y_f = RGB565(255, 212, 52), y_h = RGB565(255, 242, 150), y_d = RGB565(186, 124, 16), y_o = RGB565(82, 48, 12);
+    uint16_t b_f = RGB565(68, 168, 244), b_h = RGB565(154, 224, 255), b_d = RGB565(28, 76, 168), b_o = RGB565(12, 34, 84);
+    uint16_t r_f = RGB565(246, 88, 84), r_h = RGB565(255, 164, 142), r_d = RGB565(176, 38, 48), r_o = RGB565(76, 22, 24);
+    cf_cart_coral(182, 124, 0.95, TPL_PINK, 8, p_f, p_h, p_d, p_o, RGB565(206, 68, 116));
+    cf_cart_coral(118, 158, 0.95, TPL_ORANGE, 9, o_f, o_h, o_d, o_o, RGB565(206, 94, 34));
+    cf_cart_coral(271, 156, 0.92, TPL_YELLOW, 9, y_f, y_h, y_d, y_o, RGB565(214, 154, 24));
+    cf_cart_coral(330, 174, 0.85, TPL_ORANGE, 9, r_f, r_h, r_d, r_o, RGB565(206, 58, 62));
+    cf_cart_coral(64, 208, 1.48, TPL_ORANGE, 9, o_f, o_h, o_d, o_o, RGB565(206, 94, 34));
+    cf_cart_coral(140, 211, 1.12, TPL_PINK, 8, p_f, p_h, p_d, p_o, RGB565(206, 68, 116));
+    cf_cart_coral(236, 212, 1.16, TPL_YELLOW, 9, y_f, y_h, y_d, y_o, RGB565(214, 154, 24));
+    cf_cart_coral(320, 214, 1.30, TPL_BLUE, 9, b_f, b_h, b_d, b_o, RGB565(40, 112, 196));
+
+    /* flower anemones + club coral cluster */
+    cf_cart_club_cluster(202, 222, 0.92, RGB565(242, 214, 48), RGB565(255, 246, 150), RGB565(176, 124, 16), RGB565(64, 42, 12), 701);
+    cf_cart_flower(100, 199, 13.5, 11, RGB565(250, 148, 168), RGB565(255, 218, 226), RGB565(198, 74, 108),
+                   RGB565(255, 208, 64), RGB565(255, 246, 170), RGB565(74, 24, 40), RGB565(238, 102, 132), RGB565(176, 52, 86));
+    cf_cart_flower(292, 199, 12.5, 11, RGB565(255, 184, 84), RGB565(255, 230, 160), RGB565(196, 102, 32),
+                   RGB565(255, 226, 92), RGB565(255, 250, 190), RGB565(82, 42, 14), RGB565(248, 128, 78), RGB565(188, 70, 44));
+    cf_cart_flower(150, 220, 10.0, 9, RGB565(198, 132, 250), RGB565(238, 208, 255), RGB565(124, 64, 188),
+                   RGB565(255, 220, 96), RGB565(255, 248, 180), RGB565(44, 24, 78), RGB565(162, 94, 222), RGB565(106, 54, 164));
+    cf_cart_flower(356, 219, 9.5, 9, RGB565(250, 130, 150), RGB565(255, 204, 214), RGB565(184, 60, 88),
+                   RGB565(255, 224, 96), RGB565(255, 250, 184), RGB565(74, 24, 38), RGB565(236, 96, 126), RGB565(174, 50, 84));
+    cf_cart_grass_tuft(26, 222, 6, 10, 20, 811, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_grass_tuft(84, 214, 5, 8, 15, 812, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_grass_tuft(176, 224, 5, 8, 14, 813, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_grass_tuft(262, 224, 5, 8, 16, 814, sea_d, sea_f, sea_b, sea_h);
+    cf_cart_grass_tuft(382, 222, 6, 10, 19, 815, sea_d, sea_f, sea_b, sea_h);
+
+    /* colorful pebbles */
+    uint16_t P_OUT = RGB565(46, 32, 42);
+    struct { double x, y, rx, ry; uint16_t col, hi; } pbs[] = {
+        { 34,229,7,4.2,RGB565(250,104,122),RGB565(255,190,196) },
+        { 52,233,5,3.2,RGB565(246,188,64),RGB565(255,238,160) },
+        { 74,231,6,3.8,RGB565(124,188,246),RGB565(196,232,255) },
+        { 91,235,4,2.8,RGB565(158,124,232),RGB565(218,196,255) },
+        { 122,232,6.5,3.8,RGB565(104,214,160),RGB565(190,250,214) },
+        { 160,232,5.5,3.4,RGB565(248,134,72),RGB565(255,206,162) },
+        { 184,235,5,3.0,RGB565(246,188,64),RGB565(255,238,160) },
+        { 215,233,6,3.6,RGB565(124,188,246),RGB565(196,232,255) },
+        { 238,235,4.5,2.8,RGB565(228,118,204),RGB565(255,190,244) },
+        { 262,231,6,3.8,RGB565(250,104,122),RGB565(255,190,196) },
+        { 282,235,4.5,3.0,RGB565(158,124,232),RGB565(218,196,255) },
+        { 305,232,6.5,3.8,RGB565(104,214,160),RGB565(190,250,214) },
+        { 330,234,5.5,3.4,RGB565(248,134,72),RGB565(255,206,162) },
+        { 352,231,6,3.6,RGB565(246,188,64),RGB565(255,238,160) },
+        { 374,234,4.5,2.8,RGB565(124,188,246),RGB565(196,232,255) },
+        { 390,230,5,3.0,RGB565(228,118,204),RGB565(255,190,244) },
+        { 108,226,4.5,2.8,RGB565(248,134,72),RGB565(255,206,162) },
+        { 344,222,5,3.0,RGB565(250,104,122),RGB565(255,190,196) },
+    };
+    for (int i = 0; i < (int)(sizeof(pbs) / sizeof(pbs[0])); i++)
+        cf_cart_pebble(pbs[i].x, pbs[i].y, pbs[i].rx, pbs[i].ry, pbs[i].col, pbs[i].hi, P_OUT);
+
+    /* clownfish */
+    for (int i = 0; i < (int)(sizeof(g_cf_fish) / sizeof(g_cf_fish[0])); i++)
+        cf_draw_clownfish(&g_cf_fish[i], tsec);
+
+    /* bubbles */
+    for (int i = 0; i < 12; i++) {
+        int bx = 76 + (i * 47 + i * i * 3) % 250;
+        int by = 20 + (i * 31 + 11) % 165;
+        by -= (int)fmod(tsec * (1.4 + (i % 3) * 0.6), 170.0);
+        if (by < 4) by += 170;
+        double r = 0.9 + (i % 3) * 0.65;
+        double wob = sin(tsec * 1.2 + i) * 1.2;
+        cf_oval(bx + wob, by, r, r, RGB565(190, 236, 255), 78);
+        cf_oval(bx + wob - r * 0.35, by - r * 0.4, r * 0.7, r * 0.7, RGB565(255, 255, 255), 215);
     }
 
     aq_present();
@@ -11387,7 +13205,7 @@ int main(int argc, char **argv)
                     g_cat_phase_ms = cat_phase;
                     render_clock_into_fb();
                 }
-                if (!low_power_now && aquarium && now - g_aq_last_ms >= 200) {
+                if (!low_power_now && aquarium && now - g_aq_last_ms >= 280) {
                     g_aq_last_ms = now;
                     render_clock_into_fb();
                 }
