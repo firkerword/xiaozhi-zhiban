@@ -290,6 +290,8 @@ typedef struct {
     int custom_bg;
     int box_color;
     int box_alpha;
+    int schedule_enabled;
+    char schedule_items[192];
     char chat_url[192];          /* 小智控制台地址，如 http://192.168.1.10:8095 */
 } clock_cfg_t;
 
@@ -653,6 +655,8 @@ static void load_config(void)
     g_cfg.custom_bg = 0;
     g_cfg.box_color = RGB565(15, 27, 58);
     g_cfg.box_alpha = 60;
+    g_cfg.schedule_enabled = 0;
+    g_cfg.schedule_items[0] = '\0';
     g_cfg.chat_url[0] = '\0';
     FILE *fp = fopen(g_cfg_path, "r");
     if (!fp) {
@@ -705,6 +709,8 @@ static void load_config(void)
         else if (!strcasecmp(k, "CUSTOM_BG")) g_cfg.custom_bg = atoi(p);
         else if (!strcasecmp(k, "BOX_COLOR")) g_cfg.box_color = atoi(p);
         else if (!strcasecmp(k, "BOX_ALPHA")) g_cfg.box_alpha = atoi(p);
+        else if (!strcasecmp(k, "SCHED_ENABLE")) g_cfg.schedule_enabled = atoi(p) ? 1 : 0;
+        else if (!strcasecmp(k, "SCHED_ITEMS")) { snprintf(g_cfg.schedule_items, sizeof(g_cfg.schedule_items), "%s", p); }
         else if (!strcasecmp(k, "CHAT_URL")) normalize_chat_url(p, g_cfg.chat_url, sizeof(g_cfg.chat_url));
     }
     fclose(fp);
@@ -6724,14 +6730,14 @@ static int config_update_fields(int has_enabled, int enabled,
 
 static int config_update_display(const clock_cfg_t *nc)
 {
-    static const char *keys[22] = {
+    static const char *keys[24] = {
         "TOP_BAR", "SHOW_WEATHER", "SHOW_CITY", "SHOW_DATE", "SHOW_WEEKDAY",
         "SHOW_BATTERY", "SHOW_WIFI", "BOTTOM_BAR", "SHOW_LUNAR", "SHOW_SOLAR_TERM",
         "SHOW_FESTIVAL", "SHOW_FESTIVAL_COUNTDOWN", "SHOW_NEXT_ALARM",
         "TIME_FONT", "TIME_COLOR", "TIME_SIZE", "SHOW_SECONDS", "BOTTOM_FONT_SIZE", "CUSTOM_BG",
-        "BOX_COLOR", "BOX_ALPHA", NULL
+        "BOX_COLOR", "BOX_ALPHA", "SCHED_ENABLE", "SCHED_ITEMS", NULL
     };
-    char vals[21][24];
+    char vals[23][192];
     snprintf(vals[0], sizeof(vals[0]), "%d", nc->top_bar ? 1 : 0);
     snprintf(vals[1], sizeof(vals[1]), "%d", nc->show_weather ? 1 : 0);
     snprintf(vals[2], sizeof(vals[2]), "%d", nc->show_city ? 1 : 0);
@@ -6753,6 +6759,8 @@ static int config_update_display(const clock_cfg_t *nc)
     snprintf(vals[18], sizeof(vals[18]), "%d", nc->custom_bg);
     snprintf(vals[19], sizeof(vals[19]), "%d", nc->box_color);
     snprintf(vals[20], sizeof(vals[20]), "%d", nc->box_alpha);
+    snprintf(vals[21], sizeof(vals[21]), "%d", nc->schedule_enabled ? 1 : 0);
+    snprintf(vals[22], sizeof(vals[22]), "%s", nc->schedule_items);
 
     char buf[4096];
     int n = 0;
@@ -6765,12 +6773,12 @@ static int config_update_display(const clock_cfg_t *nc)
     buf[n] = '\0';
     char out[4800];
     int o = 0;
-    int written[21] = {0};
+    int written[23] = {0};
     char *save = NULL;
     char *line = strtok_r(buf, "\n", &save);
     while (line) {
         int matched = 0;
-        for (int k = 0; k < 21; k++) {
+        for (int k = 0; k < 23; k++) {
             if (cfg_line_key(line, keys[k])) {
                 o += snprintf(out + o, sizeof(out) - (size_t)o, "%s=%s\n", keys[k], vals[k]);
                 written[k] = 1;
@@ -6783,7 +6791,7 @@ static int config_update_display(const clock_cfg_t *nc)
         if (o >= (int)sizeof(out) - 64) break;
         line = strtok_r(NULL, "\n", &save);
     }
-    for (int k = 0; k < 21; k++) {
+    for (int k = 0; k < 23; k++) {
         if (!written[k] && o < (int)sizeof(out) - 64)
             o += snprintf(out + o, sizeof(out) - (size_t)o, "%s=%s\n", keys[k], vals[k]);
     }
@@ -8943,6 +8951,101 @@ static int config_set_style(style_id_t sid)
     return config_update_fields(0, 0, 0, 0, 0, 0, 0, 0, 1, g_themes[sid].id, 0, 0, 0, 0, 0, 0, NULL, 0, 0, 0, 0, 0, 0);
 }
 
+static int schedule_style_id(const char *id)
+{
+    if (!id || !id[0]) return -1;
+    for (int i = 0; i < STYLE_COUNT; i++) {
+        if (!strcasecmp(id, g_themes[i].id)) return i;
+    }
+    return -1;
+}
+
+/* 校验 schedule_items 格式: HH:MM,style;HH:MM,style（最多 8 条，时间不可重复） */
+static int schedule_items_valid(const char *items)
+{
+    if (!items) return -1;
+    if (!items[0]) return 0;
+    if (strlen(items) > 180) return -1;
+    const char *p = items;
+    int intervals[8];
+    int nseen = 0;
+    while (*p) {
+        const char *semi = strchr(p, ';');
+        int len = semi ? (int)(semi - p) : (int)strlen(p);
+        if (len < 8 || len >= 48) return -1;
+        char tok[48];
+        memcpy(tok, p, (size_t)len);
+        tok[len] = '\0';
+        char *comma = strchr(tok, ',');
+        if (!comma) return -1;
+        *comma++ = '\0';
+        if (strlen(tok) != 5 || tok[2] != ':' ||
+            !isdigit((unsigned char)tok[0]) || !isdigit((unsigned char)tok[1]) ||
+            !isdigit((unsigned char)tok[3]) || !isdigit((unsigned char)tok[4])) return -1;
+        int hh = (tok[0] - '0') * 10 + (tok[1] - '0');
+        int mm = (tok[3] - '0') * 10 + (tok[4] - '0');
+        if (hh < 0 || hh > 23 || mm < 0 || mm > 59) return -1;
+        if (schedule_style_id(comma) < 0) return -1;
+        int minute = hh * 60 + mm;
+        for (int i = 0; i < nseen; i++) if (intervals[i] == minute) return -1;
+        if (nseen >= 8) return -1;
+        intervals[nseen++] = minute;
+        if (!semi) break;
+        p = semi + 1;
+        if (!*p) return -1;
+    }
+    return 0;
+}
+
+static long g_sched_last_absmin = -1;
+static uint64_t g_sched_last_check_ms = 0;
+
+static void schedule_tick(uint64_t now)
+{
+    if (now - g_sched_last_check_ms < 500) return;
+    g_sched_last_check_ms = now;
+    if (!g_cfg.schedule_enabled || !g_cfg.schedule_items[0]) {
+        g_sched_last_absmin = -1;
+        return;
+    }
+    time_t tt = time(NULL);
+    long long local = (long long)tt + (long long)g_cfg.utc_offset * 3600;
+    long absmin = (long)(local / 60);
+    if (absmin == g_sched_last_absmin) return;
+    g_sched_last_absmin = absmin;
+    time_t lt = (time_t)local;
+    struct tm tmv;
+    gmtime_r(&lt, &tmv);
+    int cur = tmv.tm_hour * 60 + tmv.tm_min;
+    const char *p = g_cfg.schedule_items;
+    while (*p) {
+        const char *semi = strchr(p, ';');
+        int len = semi ? (int)(semi - p) : (int)strlen(p);
+        if (len >= 8 && len < 48) {
+            char tok[48];
+            memcpy(tok, p, (size_t)len);
+            tok[len] = '\0';
+            char *comma = strchr(tok, ',');
+            if (comma) {
+                *comma++ = '\0';
+                int hh = 0, mm = 0;
+                if (strlen(tok) == 5 && tok[2] == ':' && sscanf(tok, "%d:%d", &hh, &mm) == 2 &&
+                    hh >= 0 && hh < 24 && mm >= 0 && mm < 60 && hh * 60 + mm == cur) {
+                    int sid = schedule_style_id(comma);
+                    if (sid >= 0 && sid != (int)g_cfg.style) {
+                        log_msg("schedule switch %02d:%02d style %s -> %s", hh, mm,
+                                g_themes[g_cfg.style].id, g_themes[sid].id);
+                        config_set_style((style_id_t)sid);
+                    }
+                    break;
+                }
+            }
+        }
+        if (!semi) break;
+        p = semi + 1;
+    }
+}
+
 static int send_all(int fd, const void *buf, size_t len)
 {
     const char *p = (const char *)buf;
@@ -9959,18 +10062,22 @@ static int json_append(char *buf, size_t cap, int pos, const char *fmt, ...)
 static void web_api_styles(int fd)
 {
     char out[4096];
+    char sched_esc[384];
+    json_escape_basic(g_cfg.schedule_items, sched_esc, sizeof(sched_esc));
     int pos = 0;
     pos = json_append(out, sizeof(out), pos,
                       "{\"ok\":true,\"current\":\"%s\",\"enabled\":%d,\"idle_sec\":%d,"
                       "\"clock_sec\":%d,\"clock_always\":%d,\"voice_end_sec\":%d,"
                       "\"utc_offset\":%d,\"power_save\":%d,\"power_save_pct\":%d,"
                       "\"power_save_bright\":%d,\"power_save_clock_sec\":%d,"
-                      "\"sleep_mode\":%d,\"low_power_sec\":%d,\"styles\":[",
+                      "\"sleep_mode\":%d,\"low_power_sec\":%d,"
+                      "\"schedule_enabled\":%d,\"schedule_items\":\"%s\",\"styles\":[",
                       g_themes[g_cfg.style].id, g_cfg.enabled, g_cfg.idle_sec,
                       g_cfg.clock_sec, g_cfg.clock_always, g_cfg.voice_end_sec,
                       g_cfg.utc_offset, g_cfg.power_save, g_cfg.power_save_pct,
                       g_cfg.power_save_bright, g_cfg.power_save_clock_sec,
-                      g_cfg.sleep_mode, g_cfg.low_power_sec);
+                      g_cfg.sleep_mode, g_cfg.low_power_sec,
+                      g_cfg.schedule_enabled ? 1 : 0, sched_esc);
     for (int i = 0; i < STYLE_COUNT; i++) {
         char name[128], desc[256];
         json_escape_basic(g_themes[i].name, name, sizeof(name));
@@ -10000,9 +10107,11 @@ static const char *state_id_name(state_t st)
 
 static void web_api_status(int fd)
 {
-    char out[2048];
+    char out[3072];
     char name[128];
+    char sched_esc[384];
     json_escape_basic(g_themes[g_cfg.style].name, name, sizeof(name));
+    json_escape_basic(g_cfg.schedule_items, sched_esc, sizeof(sched_esc));
     int charging = 0;
     int pct = read_battery_pct(&charging);
     int wifi = read_wifi_connected();
@@ -10022,6 +10131,7 @@ static void web_api_status(int fd)
              "\"show_festival\":%d,\"show_festival_countdown\":%d,\"show_next_alarm\":%d,"
              "\"time_font\":%d,\"time_color\":%d,\"time_size\":%d,\"show_seconds\":%d,\"bottom_font_size\":%d,\"custom_bg\":%d,"
              "\"box_color\":%d,\"box_alpha\":%d,"
+             "\"schedule_enabled\":%d,\"schedule_items\":\"%s\","
              "\"pct\":%d,\"charging\":%d,\"wifi\":%d}",
              g_themes[g_cfg.style].id, name,
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.clock_always, g_cfg.voice_end_sec,
@@ -10036,6 +10146,7 @@ static void web_api_status(int fd)
              g_cfg.show_festival, g_cfg.show_festival_countdown, g_cfg.show_next_alarm,
              g_cfg.time_font, g_cfg.time_color, g_cfg.time_size, g_cfg.show_seconds ? 1 : 0, g_cfg.bottom_font_size, g_cfg.custom_bg,
              g_cfg.box_color, g_cfg.box_alpha,
+             g_cfg.schedule_enabled ? 1 : 0, sched_esc,
              pct, charging ? 1 : 0, wifi ? 1 : 0);
     web_send_json(fd, "200 OK", out);
 }
@@ -10130,6 +10241,13 @@ static void web_api_config(int fd, const char *body)
     int show_battery = 0, show_wifi = 0, bottom_bar = 0, show_lunar = 0, show_solar_term = 0;
     int show_festival = 0, show_festival_countdown = 0, show_next_alarm = 0;
     int time_font = 0, time_color = 0, time_size = 0, show_seconds = 0, bottom_font_size = 0, custom_bg = 0, box_color = 0, box_alpha = 0;
+    int sched_enabled = 0;
+    char sched_items[192] = {0};
+    int has_sched_items = 0;
+    if (body && strstr(body, "\"schedule_items\"")) {
+        json_flat_str(body, "schedule_items", sched_items, sizeof(sched_items));
+        has_sched_items = 1;
+    }
     int has_top = json_get_int_field(body, "top_bar", &top_bar);
     int has_wx = json_get_int_field(body, "show_weather", &show_weather);
     int has_city = json_get_int_field(body, "show_city", &show_city);
@@ -10151,8 +10269,9 @@ static void web_api_config(int fd, const char *body)
     int has_bg = json_get_int_field(body, "custom_bg", &custom_bg);
     int has_bcol = json_get_int_field(body, "box_color", &box_color);
     int has_balpha = json_get_int_field(body, "box_alpha", &box_alpha);
+    int has_sched = json_get_int_field(body, "schedule_enabled", &sched_enabled);
     int has_any_extra = has_top || has_wx || has_city || has_date || has_wd || has_batt || has_wifi ||
-        has_bot || has_lunar || has_term || has_fest || has_cd || has_alarm || has_tfont || has_tcolor || has_tsize || has_sec || has_bfs || has_bg || has_bcol || has_balpha;
+        has_bot || has_lunar || has_term || has_fest || has_cd || has_alarm || has_tfont || has_tcolor || has_tsize || has_sec || has_bfs || has_bg || has_bcol || has_balpha || has_sched || has_sched_items;
     if (!has_en && !has_idle && !has_clock && !has_always && !has_voice &&
         !has_psave && !has_ppct && !has_pbright && !has_pclock && !has_chat &&
         !has_sleep && !has_lpsec && !has_any_extra) {
@@ -10217,7 +10336,9 @@ static void web_api_config(int fd, const char *body)
         (has_tfont && (time_font < 0 || time_font > 2)) || (has_tcolor && (time_color < 0 || time_color > 65535)) ||
         (has_tsize && (time_size < 0 || time_size > 4)) || (has_sec && (show_seconds < 0 || show_seconds > 1)) ||
         (has_bfs && (bottom_font_size < 0 || bottom_font_size > 4)) || (has_bg && (custom_bg < 0 || custom_bg > 4)) ||
-        (has_bcol && (box_color < 0 || box_color > 65535)) || (has_balpha && (box_alpha < 0 || box_alpha > 100))) {
+        (has_bcol && (box_color < 0 || box_color > 65535)) || (has_balpha && (box_alpha < 0 || box_alpha > 100)) ||
+        (has_sched && (sched_enabled < 0 || sched_enabled > 1)) ||
+        (has_sched_items && schedule_items_valid(sched_items) != 0)) {
         web_send_json(fd, "400 Bad Request", "{\"ok\":false,\"error\":\"display config out of range\"}");
         return;
     }
@@ -10258,12 +10379,16 @@ static void web_api_config(int fd, const char *body)
         if (has_bg) nc.custom_bg = custom_bg;
         if (has_bcol) nc.box_color = box_color;
         if (has_balpha) nc.box_alpha = box_alpha;
+        if (has_sched) nc.schedule_enabled = sched_enabled ? 1 : 0;
+        if (has_sched_items) snprintf(nc.schedule_items, sizeof(nc.schedule_items), "%s", sched_items);
         if (config_update_display(&nc) != 0) {
             web_send_json(fd, "500 Internal Server Error", "{\"ok\":false,\"error\":\"save display config failed\"}");
             return;
         }
     }
-    char resp[2048];
+    char resp[2560];
+    char sched_esc[384];
+    json_escape_basic(g_cfg.schedule_items, sched_esc, sizeof(sched_esc));
     snprintf(resp, sizeof(resp),
              "{\"ok\":true,\"enabled\":%d,\"idle_sec\":%d,\"clock_sec\":%d,"
              "\"clock_always\":%d,\"voice_end_sec\":%d,"
@@ -10275,7 +10400,7 @@ static void web_api_config(int fd, const char *body)
              "\"bottom_bar\":%d,\"show_lunar\":%d,\"show_solar_term\":%d,"
              "\"show_festival\":%d,\"show_festival_countdown\":%d,\"show_next_alarm\":%d,"
              "\"time_font\":%d,\"time_color\":%d,\"time_size\":%d,\"show_seconds\":%d,\"bottom_font_size\":%d,\"custom_bg\":%d,"
-             "\"box_color\":%d,\"box_alpha\":%d}",
+             "\"box_color\":%d,\"box_alpha\":%d,\"schedule_enabled\":%d,\"schedule_items\":\"%s\"}",
              g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec,
              g_cfg.clock_always, g_cfg.voice_end_sec,
              g_cfg.power_save, g_cfg.power_save_pct,
@@ -10286,7 +10411,8 @@ static void web_api_config(int fd, const char *body)
              g_cfg.bottom_bar, g_cfg.show_lunar, g_cfg.show_solar_term,
              g_cfg.show_festival, g_cfg.show_festival_countdown, g_cfg.show_next_alarm,
              g_cfg.time_font, g_cfg.time_color, g_cfg.time_size, g_cfg.show_seconds ? 1 : 0, g_cfg.bottom_font_size, g_cfg.custom_bg,
-             g_cfg.box_color, g_cfg.box_alpha);
+             g_cfg.box_color, g_cfg.box_alpha,
+             g_cfg.schedule_enabled ? 1 : 0, sched_esc);
     log_msg("web config saved: ENABLE=%d IDLE_SEC=%d CLOCK_SEC=%d VOICE_END_SEC=%d",
             g_cfg.enabled, g_cfg.idle_sec, g_cfg.clock_sec, g_cfg.voice_end_sec);
     web_send_json(fd, "200 OK", resp);
@@ -10728,6 +10854,7 @@ int main(int argc, char **argv)
         } else {
             ui_font_idle_since = 0;
         }
+        schedule_tick(now);
         config_watch_tick(now);
         if (g_state == ST_SCREEN_OFF) {
             power_poll_tick(now);

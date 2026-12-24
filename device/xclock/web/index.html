@@ -276,6 +276,22 @@
     </div>
   </section>
 
+  <section class="settings" id="scheduleCfgSection">
+    <h2>定时切换时钟</h2>
+    <div class="settings-grid">
+      <label class="field">定时切换
+        <span class="switch-field"><span id="schedEnabledTxt">关闭</span><input id="schedEnabled" class="switch" type="checkbox"></span>
+      </label>
+    </div>
+    <div id="schedRows" style="display:flex;flex-direction:column;gap:8px;margin:10px 0 4px"></div>
+    <div class="settings-actions">
+      <button class="btn" id="btnSchedAdd" type="button">添加时间</button>
+      <button class="btn primary" id="btnSaveSchedule" type="button">保存定时设置</button>
+      <button class="btn" id="btnCancelSchedule" type="button" disabled>取消修改</button>
+      <span class="meta" id="schedMeta">最多 8 条；到点自动切换待机时钟风格；关闭总开关时全部不生效</span>
+    </div>
+  </section>
+
   <section class="settings" id="wakeCfgSection">
     <h2>唤醒词设置</h2>
     <div class="settings-grid">
@@ -321,6 +337,7 @@
 let state = { styles: [], current: '' };
 let busy = false;
 let displayDirty = false;
+let scheduleDirty = false;
 
 function $(id){ return document.getElementById(id); }
 
@@ -407,6 +424,7 @@ function render(){
   if($('cfgPowerClock')) $('cfgPowerClock').value = state.power_save_clock_sec ?? 10;
   applyDisplayState();
   syncDisplayUi();
+  if(!scheduleDirty) applyScheduleState();
   updatePowerUi();
   const grid = $('grid');
   grid.innerHTML = '';
@@ -653,6 +671,114 @@ if($('cfgTimeColor')) $('cfgTimeColor').addEventListener('input', function(){
   el.addEventListener('change', updatePowerUi);
 });
 if($('cfgClockAlways')) $('cfgClockAlways').addEventListener('change', updatePowerUi);
+
+/* ---------------- 定时切换时钟 ---------------- */
+function parseSchedItems(str){
+  if(!str) return [];
+  return String(str).split(';').filter(function(s){ return s.length > 0; }).map(function(seg){
+    var p = seg.split(',');
+    return { time: p[0] || '07:00', style: p[1] || 'forest' };
+  });
+}
+function updateSchedMeta(){
+  if(!$('schedMeta')) return;
+  var rows = document.querySelectorAll('#schedRows .sched-row');
+  $('schedMeta').textContent = scheduleDirty ? '有未保存的修改' : ('共 ' + rows.length + ' 条；最多 8 条；到点自动切换待机时钟风格');
+}
+function addSchedRow(time, style){
+  var box = $('schedRows');
+  if(!box) return;
+  if(box.children.length >= 8){ toast('最多添加 8 条定时', true); return; }
+  var styles = state.styles || [];
+  var row = document.createElement('div');
+  row.className = 'sched-row';
+  row.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+  var ti = document.createElement('input');
+  ti.type = 'time'; ti.className = 'sched-time'; ti.value = time || '07:00';
+  ti.style.cssText = 'width:130px;height:36px;background:rgba(5,10,18,.72);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:0 10px;font-size:13px';
+  var se = document.createElement('select');
+  se.className = 'sched-style';
+  se.style.cssText = 'flex:1;min-width:140px;max-width:240px;height:36px;background:rgba(5,10,18,.72);border:1px solid var(--line);color:var(--text);border-radius:10px;padding:0 10px;font-size:13px';
+  styles.forEach(function(s){
+    var o = document.createElement('option');
+    o.value = s.id; o.textContent = s.name;
+    se.appendChild(o);
+  });
+  if(style) se.value = style;
+  var del = document.createElement('button');
+  del.type = 'button'; del.className = 'btn'; del.textContent = '删除';
+  del.style.cssText = 'padding:0 12px;height:36px';
+  ti.addEventListener('input', function(){ setScheduleDirty(true); });
+  se.addEventListener('change', function(){ setScheduleDirty(true); });
+  del.addEventListener('click', function(){ row.remove(); setScheduleDirty(true); });
+  row.appendChild(ti); row.appendChild(se); row.appendChild(del);
+  box.appendChild(row);
+  updateSchedMeta();
+}
+function applyScheduleState(){
+  if(!$('schedEnabled')) return;
+  $('schedEnabled').checked = Number(state.schedule_enabled ?? 0) !== 0;
+  if($('schedEnabledTxt')) $('schedEnabledTxt').textContent = $('schedEnabled').checked ? '启用' : '关闭';
+  var box = $('schedRows');
+  if(box){
+    box.innerHTML = '';
+    parseSchedItems(state.schedule_items || '').forEach(function(it){ addSchedRow(it.time, it.style); });
+  }
+  setScheduleDirty(false);
+}
+function setScheduleDirty(dirty){
+  scheduleDirty = !!dirty;
+  if($('btnCancelSchedule')) $('btnCancelSchedule').disabled = !scheduleDirty;
+  updateSchedMeta();
+}
+function collectScheduleItems(){
+  var rows = document.querySelectorAll('#schedRows .sched-row');
+  var arr = [], seen = {};
+  for(var i = 0; i < rows.length; i++){
+    var t = rows[i].querySelector('.sched-time').value;
+    var s = rows[i].querySelector('.sched-style').value;
+    if(!/^\d{2}:\d{2}$/.test(t)) throw new Error('时间格式应为 HH:MM');
+    if(seen[t]) throw new Error('时间不能重复: ' + t);
+    seen[t] = 1;
+    arr.push(t + ',' + s);
+  }
+  return arr.join(';');
+}
+async function saveScheduleConfig(){
+  var btn = $('btnSaveSchedule');
+  if(!btn || btn.disabled) return;
+  var items;
+  try{ items = collectScheduleItems(); }catch(e){ toast(e.message, true); return; }
+  btn.disabled = true;
+  try{
+    var r = await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({
+      schedule_enabled: $('schedEnabled').checked ? 1 : 0,
+      schedule_items: items
+    })});
+    var data = await r.json();
+    if(!data.ok) throw new Error(data.error || '保存失败');
+    Object.assign(state, data);
+    applyScheduleState();
+    toast('定时切换设置已保存并生效');
+  }catch(e){ toast('保存失败: ' + e.message, true); }
+  finally{ btn.disabled = false; }
+}
+if($('schedEnabled')) $('schedEnabled').addEventListener('change', function(){
+  if($('schedEnabledTxt')) $('schedEnabledTxt').textContent = this.checked ? '启用' : '关闭';
+  setScheduleDirty(true);
+});
+if($('btnSchedAdd')) $('btnSchedAdd').addEventListener('click', function(){
+  var defStyle = (state.styles && state.styles.length) ? state.styles[0].id : 'forest';
+  addSchedRow('07:00', defStyle);
+  setScheduleDirty(true);
+});
+if($('btnSaveSchedule')) $('btnSaveSchedule').addEventListener('click', saveScheduleConfig);
+if($('btnCancelSchedule')) $('btnCancelSchedule').addEventListener('click', function(){
+  if(!scheduleDirty) return;
+  applyScheduleState();
+  toast('已取消未保存的修改');
+});
+
 async function applySleepMode(){
   const cb = $('cfgSleepMode');
   if(!cb) return;
