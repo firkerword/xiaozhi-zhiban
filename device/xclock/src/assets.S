@@ -4,3 +4,4 @@
 .align 2
 g_assets:
 .incbin "../assets/assets.bin"
+/* assets.bin refreshed 2026-12-24: force rebuild embedded atlas/icons */
