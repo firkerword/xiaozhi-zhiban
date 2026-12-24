@@ -5540,7 +5540,7 @@ static void draw_pixel_block(int x, int y, int w, int h, uint16_t col)
             put_ls_px(x + xx, y + yy, col);
 }
 
-static void draw_status_wifi_pixel(const clock_theme_t *th, int cx, int top, int wifi)
+static void draw_status_wifi_pixel_sz(const clock_theme_t *th, int cx, int top, int wifi, int cell)
 {
     static const char *rows[8] = {
         "...#####...",
@@ -5552,7 +5552,6 @@ static void draw_status_wifi_pixel(const clock_theme_t *th, int cx, int top, int
         "....###....",
         ".....#.....",
     };
-    const int cell = 3;
     int x = cx - (11 * cell) / 2;
     uint16_t col = wifi ? th->col_icon : th->col_date;
     for (int r = 0; r < 8; r++) {
@@ -5571,14 +5570,18 @@ static void draw_status_wifi_pixel(const clock_theme_t *th, int cx, int top, int
     }
 }
 
-static void draw_pct_pixel_right(int right_x, int cy, int pct, uint16_t col)
+static void draw_status_wifi_pixel(const clock_theme_t *th, int cx, int top, int wifi)
+{
+    draw_status_wifi_pixel_sz(th, cx, top, wifi, 3);
+}
+
+static void draw_pct_pixel_right_sz(int right_x, int cy, int pct, uint16_t col, int cell, int dot)
 {
     char s[16];
     snprintf(s, sizeof(s), "%d%%", pct);
     int len = (int)strlen(s);
     if (len <= 0) return;
     int cols = len * 5 + (len - 1);
-    const int cell = 3, dot = 2;
     int x = right_x - cols * cell;
     int y = cy - (7 * cell) / 2;
     int off = (cell - dot) / 2;
@@ -5598,9 +5601,13 @@ static void draw_pct_pixel_right(int right_x, int cy, int pct, uint16_t col)
 }
 
 /* 小号像素电池（参考图 2）：左侧正极 + 矩形外框 + 5 格竖向电量条；充电时显示像素闪电 */
-static void draw_status_battery_pixel(const clock_theme_t *th, int left_x, int top, int pct, int charging)
+static void draw_pct_pixel_right(int right_x, int cy, int pct, uint16_t col)
 {
-    const int ps = 2;
+    draw_pct_pixel_right_sz(right_x, cy, pct, col, 3, 2);
+}
+
+static void draw_status_battery_pixel_sz(const clock_theme_t *th, int left_x, int top, int pct, int charging, int ps)
+{
     int x = left_x;
     int y = top;
     uint16_t outline = th->col_icon;
@@ -5648,6 +5655,11 @@ static void draw_status_battery_pixel(const clock_theme_t *th, int left_x, int t
 }
 
 /* 顶部中间简洁小号像素猫脸：33x27px，4 种表情每 2.5 秒切换 */
+static void draw_status_battery_pixel(const clock_theme_t *th, int left_x, int top, int pct, int charging)
+{
+    draw_status_battery_pixel_sz(th, left_x, top, pct, charging, 2);
+}
+
 static void draw_pixel_cat_face(const clock_theme_t *th, uint64_t phase_ms)
 {
     static const char *head[9] = {
@@ -5923,38 +5935,75 @@ static void draw_smart_pills(const clock_theme_t *th, int year, int month, int m
     draw_outline_pill(f2, ps, x, y, w3, h, RGB565(226, 112, 255), RGB565(255, 228, 250), gap);
 }
 
+static void draw_pixel_led_box(int x, int y, int w, int h, uint16_t border, uint16_t fill)
+{
+    const int b = 3, c = 3;
+    fill_round_rect(x + b, y + b, w - 2 * b, h - 2 * b, 0, fill);
+    fill_round_rect(x + c, y, w - 2 * c, b, 0, border);
+    fill_round_rect(x + c, y + h - b, w - 2 * c, b, 0, border);
+    fill_round_rect(x, y + c, b, h - 2 * c, 0, border);
+    fill_round_rect(x + w - b, y + c, b, h - 2 * c, 0, border);
+}
+
+static void draw_pixel_center_string(const char *s, int cx, int cy, int cell, int dot, uint16_t col)
+{
+    int len = (int)strlen(s);
+    if (len <= 0) return;
+    int cols = len * 5 + (len - 1);
+    int off = (cell - dot) / 2;
+    int w = cols * cell - (cell - dot);
+    int h = 7 * cell - (cell - dot);
+    int vx = cx - w / 2;
+    int vy = cy - h / 2;
+    draw_pixel_square_string(s, vx - off, vy - off, cell, dot, col);
+}
+
 static void draw_led_pills(const clock_theme_t *th, int year, int month, int mday,
                            const char *wd, int pct)
 {
-    char ys[8], ms[4], ds[4], wds[32], ps[8];
+    (void)pct;
+    char ys[8], ms[4], ds[4], wds[32];
     snprintf(ys, sizeof(ys), "%04d", year);
     snprintf(ms, sizeof(ms), "%02d", month);
     snprintf(ds, sizeof(ds), "%02d", mday);
     snprintf(wds, sizeof(wds), "星期%s", wd);
-    snprintf(ps, sizeof(ps), "%d%%", pct);
-    const char *texts[5] = { ys, ms, ds, wds, ps };
-    const int fonts[5] = { th->date_font, th->date_font, th->date_font,
-                           th->date_font, th->pct_font };
-    const uint16_t borders[5] = {
-        RGB565(80, 222, 255), RGB565(90, 148, 255), RGB565(120, 212, 255),
-        RGB565(100, 235, 150), RGB565(255, 132, 222)
+    const char *texts[4] = { ys, ms, ds, wds };
+    const uint16_t borders[4] = {
+        RGB565(80, 222, 255), RGB565(90, 148, 255),
+        RGB565(120, 212, 255), RGB565(100, 235, 150)
     };
-    const uint16_t texts_c[5] = {
-        RGB565(190, 245, 255), RGB565(190, 215, 255), RGB565(200, 235, 255),
-        RGB565(200, 255, 216), RGB565(255, 220, 248)
+    const uint16_t texts_c[4] = {
+        RGB565(190, 245, 255), RGB565(190, 215, 255),
+        RGB565(200, 235, 255), RGB565(200, 255, 216)
     };
-    const int gap = 1, pad = 17, h = 42, y = 398, pgap = 12;
-    int widths[5], total = 0;
-    for (int i = 0; i < 5; i++) {
-        widths[i] = measure_text_utf8(fonts[i], texts[i], gap, NULL, NULL) + pad * 2;
-        if (widths[i] < 62) widths[i] = 62;
+    const int gap = 1, pad = 12, h = 46, y = 394, pgap = 12;
+    const int cell = 4, dot = 3;
+    int widths[4], total = 0, wd_w = 0;
+    for (int i = 0; i < 4; i++) {
+        if (i < 3) {
+            int len = (int)strlen(texts[i]);
+            int cols = len * 5 + (len - 1);
+            int cw = cols * cell - (cell - dot);
+            widths[i] = cw + pad * 2;
+            if (widths[i] < 62) widths[i] = 62;
+        } else {
+            wd_w = measure_text_utf8(th->date_font, texts[i], gap, NULL, NULL);
+            widths[i] = wd_w + pad * 2;
+            if (widths[i] < 100) widths[i] = 100;
+        }
         total += widths[i];
     }
-    total += pgap * 4;
+    total += pgap * 3;
     int x = 400 - total / 2;
-    for (int i = 0; i < 5; i++) {
-        draw_outline_pill(fonts[i], texts[i], x, y, widths[i], h,
-                          borders[i], texts_c[i], gap);
+    for (int i = 0; i < 4; i++) {
+        draw_pixel_led_box(x, y, widths[i], h, borders[i], RGB565(5, 10, 20));
+        int cy = y + h / 2;
+        if (i < 3) {
+            draw_pixel_center_string(texts[i], x + widths[i] / 2, cy, cell, dot, texts_c[i]);
+        } else {
+            draw_text_utf8_centered(th->date_font, texts[i],
+                                    x + (widths[i] - wd_w) / 2, cy, gap, texts_c[i], 255);
+        }
         x += widths[i] + pgap;
     }
 }
@@ -7555,8 +7604,8 @@ static void render_clock_page(void)
         break;
     case STYLE_FOREST:
     default:
-        time_align = 0; time_anchor = TIME_CX; time_cy = TIME_CENTER_Y;
-        date_align = 0; date_anchor = TIME_CX; date_cy = 414; date_gap = DATE_GAP;
+        time_align = 0; time_anchor = 400; time_cy = TIME_CENTER_Y;
+        date_align = 0; date_anchor = 400; date_cy = 414; date_gap = DATE_GAP;
         break;
     }
 
@@ -7793,9 +7842,10 @@ static void render_clock_page(void)
         draw_status_wifi(th, 54, 53 - (wifi ? WIFI_ON_H : WIFI_OFF_H) / 2, wifi);
         draw_status_battery(th, 728, 53 - BATT_H / 2, pct, charging);
         break;
-    case STYLE_LED:      /* 顶部两角小图标（百分比在底部胶囊内） */
-        draw_status_wifi(th, 64, 34, wifi);
-        draw_status_battery(th, 728, 36, pct, charging);
+    case STYLE_LED:      /* 像素风状态栏：WiFi 左上，电量百分比 + 像素电池右上 */
+        draw_status_wifi_pixel_sz(th, 64, 38, wifi, 5);
+        draw_pct_pixel_right_sz(700, 58, pct, th->col_pct, 4, 3);
+        draw_status_battery_pixel_sz(th, 712, 40, pct, charging, 4);
         break;
     case STYLE_AURORA: /* 顶部两角分置 */
         draw_status_wifi(th, 66, 40, wifi);
