@@ -402,7 +402,9 @@ static char g_weather_hum[16] = "";
 static int g_weather_code = -1;
 static int g_weather_valid = 0;
 static volatile int g_weather_update_pending = 0;
+static volatile int g_weather_failed = 0;
 static volatile int g_weather_started = 0;
+#define WEATHER_CACHE_PATH "/var/upgrade/clock/weather_cache.txt"
 static volatile int g_weather_wake = 0;
 static double g_weather_override_lat = 0.0;
 static double g_weather_override_lon = 0.0;
@@ -10160,6 +10162,54 @@ static void weather_load_override(void)
     }
 }
 
+static void weather_cache_save(const char *city, const char *cond, const char *temp,
+                               const char *trange, const char *hum, int code)
+{
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", WEATHER_CACHE_PATH);
+    FILE *fp = fopen(tmp, "w");
+    if (!fp) return;
+    fprintf(fp, "%s|%s|%s|%s|%s|%d\n",
+            city ? city : "", cond ? cond : "", temp ? temp : "",
+            trange ? trange : "", hum ? hum : "", code);
+    fclose(fp);
+    rename(tmp, WEATHER_CACHE_PATH);
+}
+
+static void weather_cache_load(void)
+{
+    FILE *fp = fopen(WEATHER_CACHE_PATH, "r");
+    if (!fp) return;
+    char buf[512] = {0};
+    if (!fgets(buf, sizeof(buf), fp)) { fclose(fp); return; }
+    fclose(fp);
+    size_t n = strlen(buf);
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = '\0';
+    char *fields[6];
+    int nf = 0;
+    char *cur = buf;
+    while (nf < 6) {
+        fields[nf++] = cur;
+        char *bar = strchr(cur, '|');
+        if (!bar) break;
+        *bar = '\0';
+        cur = bar + 1;
+    }
+    if (nf < 6 || !fields[0][0] || !fields[2][0]) return;
+    int code = atoi(fields[5]);
+    pthread_mutex_lock(&g_weather_mutex);
+    snprintf(g_weather_city, sizeof(g_weather_city), "%s", fields[0]);
+    snprintf(g_weather_cond, sizeof(g_weather_cond), "%s", fields[1]);
+    snprintf(g_weather_temp, sizeof(g_weather_temp), "%s", fields[2]);
+    snprintf(g_weather_temp_range, sizeof(g_weather_temp_range), "%s", fields[3]);
+    snprintf(g_weather_hum, sizeof(g_weather_hum), "%s", fields[4]);
+    g_weather_code = code;
+    g_weather_valid = 1;
+    pthread_mutex_unlock(&g_weather_mutex);
+    g_weather_failed = 0;
+    log_msg("weather cache loaded: %s %s %s", fields[0], fields[1], fields[2]);
+}
+
 static int weather_fetch_once(char *city, int city_sz, char *cond, int cond_sz, char *temp, int temp_sz, char *hum, int hum_sz, char *trange, int trange_sz, int *code_out)
 {
     double lat = 0, lon = 0;
@@ -10171,12 +10221,28 @@ static int weather_fetch_once(char *city, int city_sz, char *cond, int cond_sz, 
         snprintf(cbuf, sizeof(cbuf), "%s", g_weather_override_city[0] ? g_weather_override_city : "当前位置");
     } else {
         char loc[1024];
-        if (wx_http_get("ip-api.com", "/json/?lang=zh-CN&fields=status,country,regionName,city,lat,lon", loc, sizeof(loc)) != 0)
-            return -1;
-        if (!strstr(loc, "\"status\":\"success\"")) return -1;
-        if (wx_json_num(loc, "lat", &lat) != 0 || wx_json_num(loc, "lon", &lon) != 0) return -1;
-        wx_json_str(loc, "city", cbuf, sizeof(cbuf));
-        wx_json_str(loc, "regionName", rbuf, sizeof(rbuf));
+        int geo_ok = 0;
+        if (wx_http_get("ip-api.com", "/json/?lang=zh-CN&fields=status,country,regionName,city,lat,lon", loc, sizeof(loc)) == 0 &&
+            strstr(loc, "\"status\":\"success\"") &&
+            wx_json_num(loc, "lat", &lat) == 0 && wx_json_num(loc, "lon", &lon) == 0) {
+            wx_json_str(loc, "city", cbuf, sizeof(cbuf));
+            wx_json_str(loc, "regionName", rbuf, sizeof(rbuf));
+            geo_ok = 1;
+        }
+        if (!geo_ok) {
+            /* ip-api 偶发/被网络策略拦截时回退到 ipwho.is */
+            memset(loc, 0, sizeof(loc));
+            cbuf[0] = rbuf[0] = '\0';
+            lat = lon = 0;
+            if (wx_http_get("ipwho.is", "/?lang=zh-CN", loc, sizeof(loc)) == 0 &&
+                strstr(loc, "\"success\":true") &&
+                wx_json_num(loc, "latitude", &lat) == 0 && wx_json_num(loc, "longitude", &lon) == 0) {
+                wx_json_str(loc, "city", cbuf, sizeof(cbuf));
+                wx_json_str(loc, "region", rbuf, sizeof(rbuf));
+                geo_ok = 1;
+            }
+        }
+        if (!geo_ok) return -1;
         if (!cbuf[0]) snprintf(cbuf, sizeof(cbuf), "%s", rbuf[0] ? rbuf : "当前位置");
     }
     char wpath[420];
@@ -10227,6 +10293,7 @@ static int weather_fetch_once(char *city, int city_sz, char *cond, int cond_sz, 
 static void *weather_thread(void *arg)
 {
     (void)arg;
+    int fail_count = 0;
     while (!g_stop) {
         if (g_sleep_active || g_state == ST_SCREEN_OFF) {
             sleep(30);
@@ -10236,6 +10303,7 @@ static void *weather_thread(void *arg)
         int code = -1;
         int ok = (weather_fetch_once(city, sizeof(city), cond, sizeof(cond), temp, sizeof(temp), hum, sizeof(hum), trange, sizeof(trange), &code) == 0);
         if (ok) {
+            fail_count = 0;
             pthread_mutex_lock(&g_weather_mutex);
             snprintf(g_weather_city, sizeof(g_weather_city), "%s", city);
             snprintf(g_weather_cond, sizeof(g_weather_cond), "%s", cond);
@@ -10245,12 +10313,24 @@ static void *weather_thread(void *arg)
             g_weather_code = code;
             g_weather_valid = 1;
             pthread_mutex_unlock(&g_weather_mutex);
+            g_weather_failed = 0;
+            weather_cache_save(city, cond, temp, trange, hum, code);
             g_weather_update_pending = 1;
             log_msg("weather updated: %s %s %s range=%s hum=%s code=%d", city, cond, temp, trange, hum, code);
         } else {
-            log_msg("weather fetch failed, retry in 120s");
+            fail_count++;
+            int wait_fail = fail_count <= 2 ? 15 : (fail_count <= 4 ? 30 : 120);
+            int had_valid = 0;
+            pthread_mutex_lock(&g_weather_mutex);
+            had_valid = g_weather_valid;
+            pthread_mutex_unlock(&g_weather_mutex);
+            if (!had_valid) {
+                g_weather_failed = 1;
+                g_weather_update_pending = 1;
+            }
+            log_msg("weather fetch failed (#%d), retry in %ds", fail_count, wait_fail);
         }
-        int wait_s = ok ? 1800 : 120;
+        int wait_s = ok ? 1800 : (fail_count <= 2 ? 15 : (fail_count <= 4 ? 30 : 120));
         sleep((unsigned int)wait_s);
     }
     return NULL;
@@ -10260,6 +10340,7 @@ static void home_weather_start(void)
 {
     if (g_weather_started) return;
     g_weather_started = 1;
+    weather_cache_load();
     pthread_t th;
     pthread_attr_t attr;
     pthread_attr_init(&attr);
@@ -10439,6 +10520,8 @@ static void render_home_page(void)
         if (hum[0]) snprintf(wline, sizeof(wline), "%s  %s %s  湿度%s", city, cond, temp, hum);
         else snprintf(wline, sizeof(wline), "%s  %s %s", city, cond, temp);
         ui_draw_text(86, 26, wline, 16, c_ink);
+    } else if (g_weather_failed) {
+        ui_draw_text(86, 26, "天气暂不可用", 16, c_dim);
     } else {
         ui_draw_text(86, 26, "正在获取天气…", 16, c_dim);
     }
