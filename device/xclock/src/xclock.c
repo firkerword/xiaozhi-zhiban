@@ -379,6 +379,15 @@ static char g_home_msg[96] = "";
 #define LAUNCHER_ALT_READY "/tmp/xclock_launcher_ready"
 #define LAUNCHER_ALT_CMD   "/tmp/xclock_launcher_cmd"
 static int launcher_alt_mode(void) { return access(LAUNCHER_ALT_READY, F_OK) == 0; }
+static void launcher_alt_launch(const char *app)
+{
+    if (!launcher_alt_mode() || !app || !app[0]) return;
+    FILE *f = fopen(LAUNCHER_ALT_CMD, "w");
+    if (f) {
+        fprintf(f, "%s\n", app);
+        fclose(f);
+    }
+}
 static int g_home_volume_cache = -1;
 static int g_home_render_min = -1;
 static int g_home_render_date = -1;
@@ -8981,6 +8990,8 @@ static void leave_clock_to_voice_wake(const char *reason)
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
     }
+    /* 替换 launcher 模式：恢复原厂 wiki 场景，显示对话眼睛和原生蓝色字幕框 */
+    launcher_alt_launch("wiki");
     {
         int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) close(fd);
@@ -9050,6 +9061,8 @@ static void leave_home_to_voice_wake(const char *reason)
         kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
     }
+    /* 替换 launcher 模式：恢复原厂 wiki 场景，显示对话眼睛和原生蓝色字幕框 */
+    launcher_alt_launch("wiki");
     {
         int fd = open("/tmp/sair_rebroadcast_awake", O_WRONLY | O_CREAT | O_TRUNC, 0600);
         if (fd >= 0) close(fd);
@@ -13951,6 +13964,13 @@ int main(int argc, char **argv)
         }
 
         if (g_state == ST_NORMAL) {
+            if (launcher_alt_mode() && sair_active && !g_sleep_active) {
+                static uint64_t s_wiki_kick_ms = 0;
+                if (!home_launcher_app_active() && now - s_wiki_kick_ms >= 1000) {
+                    s_wiki_kick_ms = now;
+                    launcher_alt_launch("wiki");
+                }
+            }
             if (input_event || sair_active) g_last_activity_ms = now;
             if (input_event) {
                 g_voice_end_ms = 0;
