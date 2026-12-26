@@ -106,6 +106,9 @@ extern int plug_handle(const xwplug_req_t *req, char *resp, int resp_size);
 /* 可选启动钩子: sock 监听建立前调用一次(恢复持久配置等); 不定义则跳过 */
 __attribute__((weak)) int plug_init(void);
 
+/* 可选空闲周期钩子: 定义了 plug_tick 的插件在无请求时约每秒调用一次(后台维护等) */
+__attribute__((weak)) void plug_tick(void);
+
 /* ---- 工具: 从请求 body/query 中取 JSON 字符串/整数值 ---- */
 __attribute__((unused)) static int xwplug_json_str(const char *hay, const char *key, char *out, int out_size)
 {
@@ -160,7 +163,17 @@ __attribute__((unused)) static int xwplug_json_int(const char *hay, const char *
         if (listen(fd, 2) != 0) return 1;                                         \
                                                                                   \
         while (1) {                                                               \
-            int cfd = accept(fd, NULL, NULL);                                     \
+            int cfd;                                                              \
+            if (plug_tick) {                                                      \
+                struct pollfd lpfd = {fd, POLLIN, 0};                             \
+                int pr = poll(&lpfd, 1, 1000);                                    \
+                if (pr <= 0) {                                                    \
+                    if (pr < 0 && errno == EINTR) continue;                       \
+                    plug_tick();                                                  \
+                    continue;                                                     \
+                }                                                                 \
+            }                                                                     \
+            cfd = accept(fd, NULL, NULL);                                         \
             if (cfd < 0) continue;                                                \
                                                                                   \
             alarm(XWPLUG_REQ_TIMEOUT_SEC); /* 请求处理限时 */                       \

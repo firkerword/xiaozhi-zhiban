@@ -104,12 +104,18 @@ static const log_trim_rule_t k_trim_logs[] = {
     { "xwplug.log",            64*1024, 16*1024 },
     { "memwatch.log",          64*1024, 16*1024 },
     { "boot_events.log",       64*1024, 16*1024 },
+    { "boot_diag.log",         64*1024, 16*1024 },
+    { "launcher.log",          64*1024, 16*1024 },
     { "wxbridge.log",          64*1024, 16*1024 },
     { "menu_plugin.log",       64*1024, 16*1024 },
     { "crash.log",             64*1024, 16*1024 },
     { "alarm.log",             64*1024, 16*1024 },
     { "battery_reminder.log",  64*1024, 16*1024 },
     { "charge_log.csv",        64*1024, 32*1024 },
+    { "say_hi_mute.log",       32*1024,  8*1024 },
+    { "power_events.log",      32*1024,  8*1024 },
+    { "wifi_persist.log",      16*1024,  4*1024 },
+    { "autoclean.log",         16*1024,  4*1024 },
     { "poweroff_guard.log",    16*1024,  4*1024 },
     { "lowbattery.log",        16*1024,  4*1024 },
     { NULL, 0, 0 }
@@ -569,6 +575,133 @@ static int ep_cleanup(const xwplug_req_t *req, char *resp, int resp_size)
     snprintf(resp, resp_size, "{\"ok\":true,\"cleaned_files\":%d,\"cleaned_bytes\":%ld}",
              cleaned_files, cleaned_bytes);
     return 200;
+}
+
+/* ===== 低空间自动清理 =====
+ * 仅在 /var/upgrade 剩余空间低于阈值时触发，只清理日志尾部裁剪、临时/废弃文件、
+ * 以及超过 24 小时未访问的 music_cache 曲目缓存；绝不触碰程序/配置/插件/本地歌曲。 */
+#define AUTO_FREE_THRESHOLD_KB_DEFAULT 1536
+#define AUTO_CHECK_INTERVAL_SEC        60
+#define AUTO_COOLDOWN_SEC              300
+#define AUTO_MUSIC_STALE_SEC           (24 * 3600)
+#define AUTO_TMP_STALE_SEC             600
+
+static time_t g_auto_start = 0;
+static time_t g_auto_last_check = 0;
+static time_t g_auto_last_run = 0;
+
+static long files_free_kb(void)
+{
+    struct statfs st;
+    if (statfs(FILES_BASE_DIR, &st) != 0) return -1;
+    return (long)(((long long)st.f_bavail * (long long)st.f_bsize) / 1024);
+}
+
+static void auto_cleanup_stale_music(time_t now, long *bytes, int *files)
+{
+    char dirp[PATH_MAX];
+    snprintf(dirp, sizeof(dirp), "%s/music_cache", FILES_BASE_DIR);
+    DIR *d = opendir(dirp);
+    if (!d) return;
+
+    /* 先找出最新文件（通常是当前/最近播放曲目），低空间清理时始终保留它 */
+    char keep[PATH_MAX] = "";
+    time_t keep_mt = 0;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char fp[PATH_MAX];
+        snprintf(fp, sizeof(fp), "%s/%s", dirp, e->d_name);
+        struct stat st;
+        if (lstat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        if (st.st_mtime >= keep_mt) {
+            keep_mt = st.st_mtime;
+            snprintf(keep, sizeof(keep), "%s", fp);
+        }
+    }
+
+    rewinddir(d);
+    while ((e = readdir(d)) != NULL) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char fp[PATH_MAX];
+        snprintf(fp, sizeof(fp), "%s/%s", dirp, e->d_name);
+        if (keep[0] && strcmp(fp, keep) == 0) continue;
+        struct stat st;
+        if (lstat(fp, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        int is_tmp = (strlen(e->d_name) >= 4 && !strcmp(e->d_name + strlen(e->d_name) - 4, ".tmp"));
+        long limit = is_tmp ? AUTO_TMP_STALE_SEC : AUTO_MUSIC_STALE_SEC;
+        if (now - st.st_mtime < limit) continue;
+        if (remove(fp) == 0) {
+            *bytes += (long)st.st_size;
+            (*files)++;
+        }
+    }
+    closedir(d);
+}
+
+int plug_init(void)
+{
+    g_auto_start = time(NULL);
+    return 0;
+}
+
+void plug_tick(void)
+{
+    time_t now = time(NULL);
+    if (g_auto_start == 0) g_auto_start = now;
+    if (now - g_auto_start < 30) return;                 /* 开机 30 秒后再检查 */
+    if (g_auto_last_check && now - g_auto_last_check < AUTO_CHECK_INTERVAL_SEC) return;
+    g_auto_last_check = now;
+
+    int threshold = xwplug_conf_get("files", "autoclean_free_kb", AUTO_FREE_THRESHOLD_KB_DEFAULT);
+    if (threshold <= 0) return;                          /* 设为 0 可关闭自动清理 */
+    if (threshold < 256) threshold = 256;
+    if (threshold > 8192) threshold = 8192;
+
+    long free_kb = files_free_kb();
+    if (free_kb < 0 || free_kb >= threshold) return;
+    if (g_auto_last_run && now - g_auto_last_run < AUTO_COOLDOWN_SEC) return;
+    g_auto_last_run = now;
+
+    xwplug_req_t req;
+    memset(&req, 0, sizeof(req));
+    strcpy(req.method, "GET");
+    strcpy(req.path, "/cleanup");
+    char resp[512];
+    int code = ep_cleanup(&req, resp, sizeof(resp));
+    long cleaned_bytes = 0;
+    int cleaned_files = 0;
+    if (code == 200) {
+        char *p = strstr(resp, "\"cleaned_bytes\":");
+        if (p) cleaned_bytes = atol(p + 16);
+        p = strstr(resp, "\"cleaned_files\":");
+        if (p) cleaned_files = atoi(p + 16);
+    }
+
+    long mbytes = 0;
+    int mfiles = 0;
+    auto_cleanup_stale_music(now, &mbytes, &mfiles);
+    cleaned_bytes += mbytes;
+    cleaned_files += mfiles;
+
+    long free_after = files_free_kb();
+    char tbuf[32] = "?";
+    struct tm *tm = localtime(&now);
+    if (tm) strftime(tbuf, sizeof(tbuf), "%Y-%m-%d %H:%M:%S", tm);
+    char line[256];
+    int n = snprintf(line, sizeof(line),
+                     "[%s] auto cleanup: free %ldKB < %dKB, removed %d file(s), freed %ldKB, free now %ldKB\n",
+                     tbuf, free_kb, threshold, cleaned_files, cleaned_bytes / 1024, free_after);
+    if (n > 0) {
+        char lp[PATH_MAX];
+        snprintf(lp, sizeof(lp), "%s/autoclean.log", FILES_BASE_DIR);
+        int fd = open(lp, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (fd >= 0) {
+            ssize_t wr = write(fd, line, (size_t)n);
+            (void)wr;
+            close(fd);
+        }
+    }
 }
 
 int plug_handle(const xwplug_req_t *req, char *resp, int resp_size)

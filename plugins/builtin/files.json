@@ -1,11 +1,11 @@
 {
   "id": "files",
   "name": "文件管理",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "type": "xwplug",
   "description": "设备文件浏览、下载、上传与清理（内置插件）",
   "plugin_name": "files",
   "plugin_binary": "builtin/xwplug-files",
-  "plugin_size": 15916,
-  "plugin_sha256": "b1e3f417f10e0816476fbc48a0578a8c1be5a8a33d72022390d67751a9cff998"
+  "plugin_size": 18592,
+  "plugin_sha256": "97dbefde7444d1c8bf29788b68b7c30e21ca3ecce76c64b71525eef94821acbb"
 }
