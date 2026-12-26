@@ -8991,50 +8991,106 @@ static uint64_t voice_wait_eyes_cached(const xwake_refs_t *refs, eye_cache_t *ca
     int other = cache_page ^ 1;
     int target = -1;
     int streak[2] = { 0, 0 };
+    int cache_streak[2] = { 0, 0 };
+    int last_eye[2] = { 0, 0 };
+    int saw_good[2] = { 0, 0 };
     int restores = 0, pan_changes = 0;
     int bad_frames = 0, max_bad_lum = 0;
-    int last_diff = 0, last_lum = 0, last_nb = 0;
+    int last_diff = 0, last_lum = 0, last_nb = 0, last_cyan = 0, last_dc = 0;
     int last_pan = fb_read_pan_page();
-    while (mono_ms() - t0 < 900) {
+    const char *ready_why = "timeout";
+    /* 用 12ms 周期替代 1ms 忙轮询：降低 A5 采样占用，让 launcher/wiki 尽快画出眼睛和字幕。
+     * 不覆盖隐藏页（launcher 正在绘制的缓冲），只有可见页是坏帧时才回退缓存眼睛。
+     * 关键：聆听态实时帧常与缓存帧完全相同，不能只靠“与缓存不同”判定实时就绪；
+     * 同时也不能把被还原的坏帧当成实时就绪（否则过早退出导致字幕不刷新/闪过渡帧）。 */
+    while (mono_ms() - t0 < 1500) {
         if (!g_fb) break;
         int pan = fb_read_pan_page();
         if (pan >= 0 && pan != last_pan) {
             pan_changes++;
             last_pan = pan;
         }
-        /* 两页都持续守护：发现中间帧/原版界面就立刻覆盖回缓存眼睛，
-         * 不再强行抢 pan 页，避免 launcher 翻页瞬间露出原版界面。 */
-        for (int p = 0; p < 2 && target < 0; p++) {
+        for (int p = 0; p < 2; p++) {
             int nb = 0, lum = 0, cyan = 0;
             if (xwake_sample_page_full(p, cur, &nb, &lum, &cyan) != 0) {
                 streak[p] = 0;
+                cache_streak[p] = 0;
+                last_eye[p] = 0;
                 continue;
             }
             int dc = xwake_diff(cur, cache->sig, 10);
             int dr = refs->have ? xwake_diff(cur, refs->ref, 10) : XWAKE_SIG_N;
             int changed = (!refs->have) || (dr >= XWAKE_SIG_N / 40);
             int eye_like = xwake_eye_like(lum, nb, cyan);
-            if (p == other) { last_diff = dr; last_lum = lum; last_nb = nb; }
-            if (dc <= 4) {
-                streak[p] = 0; /* 与缓存眼睛一致，画面安全 */
-                continue;
+            int good = changed && eye_like;
+            int is_cache = (dc <= 4);
+            last_eye[p] = good;
+            if (p == other) {
+                last_diff = dr; last_lum = lum; last_nb = nb; last_cyan = cyan; last_dc = dc;
             }
-            if (changed && eye_like) {
-                streak[p]++;
-                if (streak[p] >= 2) { target = p; break; }
-            } else {
+            if (!is_cache) cache_streak[p] = 0;
+            else cache_streak[p]++;
+            if (good) streak[p]++;
+            else streak[p] = 0;
+            if (good && !is_cache) saw_good[p] = 1; /* launcher 已在某页画出实时眼睛帧 */
+
+            /* 1) 实时帧与缓存不同：确认是眼睛类画面即可切过去（带新字幕/新眼睛帧） */
+            if (good && !is_cache && streak[p] >= 2) {
+                target = p;
+                ready_why = "live";
+                break;
+            }
+            /* 2) launcher 已把可见页翻到另一页且该页是眼睛类（即使与缓存完全相同）：
+             *    说明实时 wiki 已就绪，直接确认该页。 */
+            if (p == pan && pan == other && good && streak[p] >= 2) {
+                target = p;
+                ready_why = "flip-same";
+                break;
+            }
+            if (!good && !is_cache) {
                 bad_frames++;
                 if (lum > max_bad_lum) max_bad_lum = lum;
-                memcpy((uint8_t *)g_fb + (size_t)p * PAGE_BYTES, cache->map, PAGE_BYTES);
-                restores++;
-                streak[p] = 0;
+                /* 只有坏帧正处于可见页时才覆盖回缓存眼睛；隐藏页交给 launcher 继续绘制 */
+                if (pan == p) {
+                    memcpy((uint8_t *)g_fb + (size_t)p * PAGE_BYTES, cache->map, PAGE_BYTES);
+                    if (p != cache_page) {
+                        fb_write_pan_page(cache_page);
+                        pan = cache_page;
+                        last_pan = cache_page;
+                    }
+                    restores++;
+                }
             }
         }
         if (target >= 0) break;
-        usleep(1000);
+        /* 3) pan 仍在缓存页：
+         *    - 隐藏页曾画出实时眼睛帧，随后又稳定为与缓存一致（实时内容==缓存）；
+         *    - 兜底：经过 650ms 仍无新的实时帧，但缓存眼睛持续稳定（不拖满超时）。 */
+        if (pan == cache_page) {
+            if (saw_good[other] && cache_streak[other] >= 4 && last_eye[other]) {
+                target = cache_page;
+                ready_why = "same";
+                break;
+            }
+            if (mono_ms() - t0 >= 650 && last_eye[cache_page] && cache_streak[cache_page] >= 4) {
+                target = cache_page;
+                ready_why = "fallback";
+                break;
+            }
+        }
+        /* launcher 若把可见页翻到尚未成形的过渡帧，立即切回仍铺着缓存眼睛的页面 */
+        if (pan >= 0 && pan != cache_page) {
+            if (!last_eye[pan]) {
+                memcpy((uint8_t *)g_fb + (size_t)pan * PAGE_BYTES, cache->map, PAGE_BYTES);
+                fb_write_pan_page(cache_page);
+                last_pan = cache_page;
+                restores++;
+            }
+        }
+        usleep(12000);
     }
     if (target >= 0) {
-        fb_write_pan_page(target);
+        if (fb_read_pan_page() != target) fb_write_pan_page(target);
         xwake_write_marker(target);
     } else {
         if (fb_read_pan_page() != cache_page) fb_write_pan_page(cache_page);
@@ -9043,9 +9099,9 @@ static uint64_t voice_wait_eyes_cached(const xwake_refs_t *refs, eye_cache_t *ca
     if (target_out) *target_out = target;
     if (forced_out) *forced_out = pan_changes;
     uint64_t waited = mono_ms() - t0;
-    log_msg("voice eye wait(cached): %llums target=%d restores=%d pan_changes=%d bad=%d maxbadlum=%d last(diff=%d lum=%d nb=%d)",
-            (unsigned long long)waited, target, restores, pan_changes, bad_frames, max_bad_lum,
-            last_diff, last_lum, last_nb);
+    log_msg("voice eye wait(cached): %llums target=%d why=%s restores=%d pan_changes=%d bad=%d maxbadlum=%d last(dc=%d diff=%d lum=%d nb=%d cyan=%d)",
+            (unsigned long long)waited, target, ready_why, restores, pan_changes, bad_frames, max_bad_lum,
+            last_dc, last_diff, last_lum, last_nb, last_cyan);
     return waited;
 }
 
@@ -9083,7 +9139,7 @@ static uint64_t voice_wait_eyes(const xwake_refs_t *refs, int *target_out, int *
             last_pan = pan;
         }
         if (target >= 0) break;
-        usleep(8000);
+        usleep(12000);
     }
     if (target >= 0) {
         fb_write_pan_page(target);
@@ -9112,7 +9168,10 @@ static void leave_clock_to_voice_wake(const char *reason)
     unlink(VOICE_UI_READY_MARKER);
     eye_cache_t cache;
     int cache_used = (eye_cache_open(&cache) == 0 && eye_cache_show(&cache) == 0);
-    if (!cache_used) {
+    if (cache_used) {
+        set_backlight_on();
+        set_key_backlight(1);
+    } else {
         write_sysfs_int(BL_POWER, 1);
     }
     fb_backup_free();
@@ -9184,7 +9243,10 @@ static void leave_home_to_voice_wake(const char *reason)
     unlink(VOICE_UI_READY_MARKER);
     eye_cache_t cache;
     int cache_used = (eye_cache_open(&cache) == 0 && eye_cache_show(&cache) == 0);
-    if (!cache_used) {
+    if (cache_used) {
+        set_backlight_on();
+        set_key_backlight(1);
+    } else {
         write_sysfs_int(BL_POWER, 1);
     }
     fb_backup_free();
