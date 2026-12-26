@@ -12389,10 +12389,10 @@ static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
     { "上海浦东", "上海浦东", "上海浦东广播 FM106.5", "http://live.xmcdn.com/live/1239/64.m3u8" },
 };
 
-#define RADIO_BTN_FAV_X 157
-#define RADIO_BTN_FAV_Y 202
-#define RADIO_BTN_FAV_W 96
-#define RADIO_BTN_FAV_H 26
+#define RADIO_BTN_FAVLIST_X 590
+#define RADIO_BTN_FAVLIST_Y 20
+#define RADIO_BTN_FAVLIST_W 186
+#define RADIO_BTN_FAVLIST_H 42
 #define RADIO_BTN_PREV_X 32
 #define RADIO_BTN_PREV_Y 196
 #define RADIO_BTN_PREV_W 66
@@ -12405,10 +12405,10 @@ static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
 #define RADIO_BTN_PLAY_Y 346
 #define RADIO_BTN_PLAY_W 154
 #define RADIO_BTN_PLAY_H 48
-#define RADIO_BTN_STOP_X 212
-#define RADIO_BTN_STOP_Y 346
-#define RADIO_BTN_STOP_W 154
-#define RADIO_BTN_STOP_H 48
+#define RADIO_BTN_FAVBTN_X 212
+#define RADIO_BTN_FAVBTN_Y 346
+#define RADIO_BTN_FAVBTN_W 154
+#define RADIO_BTN_FAVBTN_H 48
 
 static int g_radio_from_screen_off = 0;
 static int g_radio_from_home = 0;
@@ -12549,7 +12549,7 @@ static const char *radio_phase_text(int phase)
     switch (phase) {
     case 1: return "连接中…";
     case 2: return "正在播放";
-    case 3: return "已暂停";
+    case 3: return "已停止";
     case 4: return "播放失败";
     default: return "未播放";
     }
@@ -12741,20 +12741,17 @@ static int radio_station_play(int idx)
 
 static void radio_toggle_play(void)
 {
-    if (g_radio_phase == 2) {
-        char *argv[] = { "radioctl", "pause", NULL };
-        int rc = radioctl_run(argv, NULL, 0, 1500);
-        if (rc == 0) {
-            g_radio_phase = 3;
-            g_radio_status_code = 3;
-            log_msg("radio pause");
-        } else {
-            log_msg("radio pause failed rc=%d", rc);
-        }
-        g_radio_ui_ms = 0;
-        render_radio_ui();
-    } else if (g_radio_phase == 1) {
+    if (g_radio_phase == 1) {
         log_msg("radio play ignored: connecting");
+        return;
+    }
+    if (g_radio_phase == 2 || g_radio_phase == 3 || g_radio_active) {
+        radio_stop_if_active("radio-toggle");
+        snprintf(g_radio_msg, sizeof(g_radio_msg), "已停止播放");
+        g_radio_msg_until_ms = mono_ms() + 1400;
+        g_radio_ui_ms = 0;
+        log_msg("radio stop by play button (live stream has no pause)");
+        render_radio_ui();
     } else {
         radio_station_play(g_radio_sel);
     }
@@ -12829,7 +12826,8 @@ static void radio_poll_status(void)
         g_radio_saw_playing = 1;
         np = 2;
     } else if (st == 3) {
-        np = 3;
+        np = 0;
+        g_radio_active = 0;
     } else if (st == 0 || st == 1 || st == 4) {
         np = 1;
     } else if (st == 5) {
@@ -12978,6 +12976,16 @@ static void render_radio_page(void)
     ui_draw_text(70, 18, "小智收音机", 25, c_ink);
     const char *subtxt = g_radio_msg[0] ? g_radio_msg : "网络电台 · 点顶部栏返回";
     ui_draw_text(70, 51, subtxt, 13, g_radio_msg[0] ? c_pink : c_dim);
+    {
+        int on_fav = (g_radio_page == RADIO_FAV_PAGE);
+        char fltxt[48];
+        if (g_radio_fav_n > 0) snprintf(fltxt, sizeof(fltxt), "★ 我的收藏 %d", g_radio_fav_n);
+        else snprintf(fltxt, sizeof(fltxt), "★ 我的收藏");
+        ui_round_panel(RADIO_BTN_FAVLIST_X, RADIO_BTN_FAVLIST_Y, RADIO_BTN_FAVLIST_W, RADIO_BTN_FAVLIST_H, 17,
+                       on_fav ? c_pink : c_yellow_soft, on_fav ? c_pink : c_yellow);
+        ui_draw_text_centered(RADIO_BTN_FAVLIST_X + RADIO_BTN_FAVLIST_W / 2, RADIO_BTN_FAVLIST_Y + 11,
+                              fltxt, 14, on_fav ? c_card : c_ink);
+    }
 
     ui_fill_circle(766, 110, 8, c_pink_soft);
     ui_fill_circle(778, 136, 4, c_yellow_soft);
@@ -13003,15 +13011,6 @@ static void render_radio_page(void)
         if (ui_text_width(st->short_name, nsz) > 132) nsz = 28;
         ui_draw_text_centered(cx, cy - 24, st->short_name, nsz, c_ink);
     }
-    {
-        int fav = g_radio_fav[g_radio_sel] ? 1 : 0;
-        uint16_t fbg = fav ? c_yellow_soft : c_row;
-        uint16_t fbd = fav ? c_yellow : c_line;
-        ui_round_panel(RADIO_BTN_FAV_X, RADIO_BTN_FAV_Y, RADIO_BTN_FAV_W, RADIO_BTN_FAV_H, 13, fbg, fbd);
-        ui_draw_text_centered(RADIO_BTN_FAV_X + RADIO_BTN_FAV_W / 2, RADIO_BTN_FAV_Y + 7,
-                              fav ? "★ 已收藏" : "☆ 收藏", 12, fav ? c_ink : c_dim);
-    }
-
     ui_round_panel(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, 15, c_row, c_line);
     ui_draw_text_centered(RADIO_BTN_PREV_X + RADIO_BTN_PREV_W / 2, RADIO_BTN_PREV_Y + 11, "上一台", 13, c_ink);
     ui_round_panel(RADIO_BTN_NEXT_X, RADIO_BTN_NEXT_Y, RADIO_BTN_NEXT_W, RADIO_BTN_NEXT_H, 15, c_row, c_line);
@@ -13023,17 +13022,17 @@ static void render_radio_page(void)
     {
         uint16_t play_bg = c_mint_soft, play_border = c_mint;
         const char *play_txt = "播放";
-        if (g_radio_phase == 2) { play_bg = c_yellow_soft; play_border = c_yellow; play_txt = "暂停"; }
+        if (g_radio_phase == 2) { play_bg = c_pink_soft; play_border = c_pink; play_txt = "停止"; }
         else if (g_radio_phase == 1) { play_bg = c_blue_soft; play_border = c_blue; play_txt = "连接中"; }
         ui_round_panel(RADIO_BTN_PLAY_X, RADIO_BTN_PLAY_Y, RADIO_BTN_PLAY_W, RADIO_BTN_PLAY_H, 15, play_bg, play_border);
         ui_draw_text_centered(RADIO_BTN_PLAY_X + RADIO_BTN_PLAY_W / 2, RADIO_BTN_PLAY_Y + 13, play_txt, 18, c_ink);
-        int stopped = (g_radio_phase == 0);
-        ui_round_panel(RADIO_BTN_STOP_X, RADIO_BTN_STOP_Y, RADIO_BTN_STOP_W, RADIO_BTN_STOP_H, 15,
-                       stopped ? c_row : c_pink_soft, stopped ? c_line : c_pink);
-        ui_draw_text_centered(RADIO_BTN_STOP_X + RADIO_BTN_STOP_W / 2, RADIO_BTN_STOP_Y + 13, "停止", 18,
-                              stopped ? c_dim : c_ink);
+        int fav = g_radio_fav[g_radio_sel] ? 1 : 0;
+        ui_round_panel(RADIO_BTN_FAVBTN_X, RADIO_BTN_FAVBTN_Y, RADIO_BTN_FAVBTN_W, RADIO_BTN_FAVBTN_H, 15,
+                       fav ? c_yellow_soft : c_row, fav ? c_yellow : c_line);
+        ui_draw_text_centered(RADIO_BTN_FAVBTN_X + RADIO_BTN_FAVBTN_W / 2, RADIO_BTN_FAVBTN_Y + 13,
+                              fav ? "★ 已收藏" : "☆ 收藏", 18, fav ? c_ink : c_dim);
     }
-    ui_draw_text_centered(201, 412, "上一台/下一台换台 · 音量键调音量", 13, c_dim);
+    ui_draw_text_centered(201, 412, "播放/停止切换 · 直播不能暂停", 13, c_dim);
 
     /* 右侧卡片：电台列表 */
     ui_round_panel(404, 92, 372, 366, 24, c_card, c_line);
@@ -16442,6 +16441,18 @@ int main(int argc, char **argv)
                     log_msg("radio touch ignored by guard (x=%d y=%d)", tx, ty);
                     continue;
                 }
+                if (tx >= RADIO_BTN_FAVLIST_X && tx < RADIO_BTN_FAVLIST_X + RADIO_BTN_FAVLIST_W &&
+                    ty >= RADIO_BTN_FAVLIST_Y && ty < RADIO_BTN_FAVLIST_Y + RADIO_BTN_FAVLIST_H) {
+                    if (g_radio_page == RADIO_FAV_PAGE) {
+                        log_msg("radio top shortcut -> category page of current station");
+                        radio_set_page(radio_station_category_page(g_radio_sel));
+                    } else {
+                        log_msg("radio top shortcut -> favorites page");
+                        radio_set_page(RADIO_FAV_PAGE);
+                    }
+                    g_radio_touch_guard_ms = mono_ms() + 250;
+                    continue;
+                }
                 if (ty >= 0 && ty <= 80) {
                     log_msg("radio exit by top bar (x=%d y=%d)", tx, ty);
                     leave_radio_screen("radio-exit");
@@ -16471,13 +16482,6 @@ int main(int argc, char **argv)
                         continue;
                     }
                 }
-                if (tx >= RADIO_BTN_FAV_X && tx < RADIO_BTN_FAV_X + RADIO_BTN_FAV_W &&
-                    ty >= RADIO_BTN_FAV_Y && ty < RADIO_BTN_FAV_Y + RADIO_BTN_FAV_H) {
-                    log_msg("radio touch favorite station=%d (%s)", g_radio_sel, g_radio_stations[g_radio_sel].name);
-                    radio_toggle_favorite(g_radio_sel);
-                    g_radio_touch_guard_ms = mono_ms() + 250;
-                    continue;
-                }
                 if (tx >= RADIO_BTN_PREV_X && tx < RADIO_BTN_PREV_X + RADIO_BTN_PREV_W &&
                     ty >= RADIO_BTN_PREV_Y && ty < RADIO_BTN_PREV_Y + RADIO_BTN_PREV_H) {
                     log_msg("radio touch prev station");
@@ -16499,13 +16503,10 @@ int main(int argc, char **argv)
                     g_radio_touch_guard_ms = mono_ms() + 250;
                     continue;
                 }
-                if (tx >= RADIO_BTN_STOP_X && tx < RADIO_BTN_STOP_X + RADIO_BTN_STOP_W &&
-                    ty >= RADIO_BTN_STOP_Y && ty < RADIO_BTN_STOP_Y + RADIO_BTN_STOP_H) {
-                    if (g_radio_phase != 0 || g_radio_active) {
-                        log_msg("radio touch stop");
-                        radio_stop_if_active("radio-btn");
-                        render_radio_ui();
-                    }
+                if (tx >= RADIO_BTN_FAVBTN_X && tx < RADIO_BTN_FAVBTN_X + RADIO_BTN_FAVBTN_W &&
+                    ty >= RADIO_BTN_FAVBTN_Y && ty < RADIO_BTN_FAVBTN_Y + RADIO_BTN_FAVBTN_H) {
+                    log_msg("radio touch favorite station=%d (%s)", g_radio_sel, g_radio_stations[g_radio_sel].name);
+                    radio_toggle_favorite(g_radio_sel);
                     g_radio_touch_guard_ms = mono_ms() + 250;
                     continue;
                 }
