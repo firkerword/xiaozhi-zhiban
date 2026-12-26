@@ -12179,8 +12179,11 @@ static int enter_alarm(void)
 /* ---------------- 收音机界面（网络电台，主题参考闹钟） ---------------- */
 #define RADIOCTL_PATH "/var/upgrade/radioctl"
 #define RADIO_PAGE_SIZE 12   /* 每页可见 12 个（2 列 × 6 行），超出部分上下滑动滚动 */
-#define RADIO_PAGE_COUNT 6
+#define RADIO_CAT_COUNT 6
+#define RADIO_PAGE_COUNT (RADIO_CAT_COUNT + 1)
+#define RADIO_FAV_PAGE 0
 #define RADIO_STATION_COUNT 116
+#define RADIO_FAV_PATH "/var/upgrade/clock/radio_favs.conf"
 typedef struct {
     const char *name;
     const char *short_name;
@@ -12189,6 +12192,7 @@ typedef struct {
 } radio_station_t;
 
 static const char *g_radio_page_titles[RADIO_PAGE_COUNT] = {
+    "我的收藏",
     "央广·国家台",
     "新闻资讯",
     "音乐广播",
@@ -12196,8 +12200,8 @@ static const char *g_radio_page_titles[RADIO_PAGE_COUNT] = {
     "综合·生活",
     "文艺生活",
 };
-static const int g_radio_page_start[RADIO_PAGE_COUNT] = { 0, 17, 36, 56, 81, 100 };
-static const int g_radio_page_count[RADIO_PAGE_COUNT] = { 17, 19, 20, 25, 19, 16 };
+static const int g_radio_page_start[RADIO_CAT_COUNT] = { 0, 17, 36, 56, 81, 100 };
+static const int g_radio_page_count[RADIO_CAT_COUNT] = { 17, 19, 20, 25, 19, 16 };
 
 static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
     { "中国之声", "中国之声", "新闻综合 · 国家电台", "http://ngcdn001.cnr.cn/live/zgzs/index.m3u8" }, /* 0 */
@@ -12318,6 +12322,10 @@ static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
     { "上海浦东", "上海浦东", "上海浦东广播 FM106.5", "http://live.xmcdn.com/live/1239/64.m3u8" },
 };
 
+#define RADIO_BTN_FAV_X 157
+#define RADIO_BTN_FAV_Y 202
+#define RADIO_BTN_FAV_W 96
+#define RADIO_BTN_FAV_H 26
 #define RADIO_BTN_PREV_X 32
 #define RADIO_BTN_PREV_Y 196
 #define RADIO_BTN_PREV_W 66
@@ -12352,9 +12360,21 @@ static uint64_t g_radio_poll_ms = 0;
 static uint64_t g_radio_touch_guard_ms = 0;
 static char g_radio_msg[64] = "";
 static uint64_t g_radio_msg_until_ms = 0;
+static unsigned char g_radio_fav[RADIO_STATION_COUNT];
+static int g_radio_fav_loaded = 0;
+static int g_radio_fav_list[RADIO_STATION_COUNT];
+static int g_radio_fav_n = 0;
 
 static void render_radio_ui(void);
 static void render_radio_list_direct(void);
+static int radio_page_count_of(int page);
+static int radio_page_station(int page, int slot);
+static int radio_page_slot_of(int page, int idx);
+static int radio_station_category_page(int idx);
+static void radio_fav_rebuild(void);
+static void radio_fav_load(void);
+static void radio_fav_save(void);
+static void radio_toggle_favorite(int idx);
 
 /* 运行 radioctl 子进程并带回标准输出；带超时，避免 smart_player 卡住时拖死界面 */
 static int radioctl_run(char *const argv[], char *out, int out_sz, int timeout_ms)
@@ -12476,7 +12496,7 @@ static const char *radio_phase_text(int phase)
 static int radio_page_max_scroll_px(int page)
 {
     if (page < 0 || page >= RADIO_PAGE_COUNT) return 0;
-    int rows = (g_radio_page_count[page] + 1) / 2;
+    int rows = (radio_page_count_of(page) + 1) / 2;
     int content_h = rows * RADIO_ROW_H - (RADIO_ROW_H - RADIO_PANEL_H);
     int maxp = content_h - RADIO_LIST_H;
     return maxp > 0 ? maxp : 0;
@@ -12507,13 +12527,90 @@ static void radio_start_fling(int dir)
     render_radio_list_direct();
 }
 
-static int radio_page_of_station(int idx)
+static void radio_fav_rebuild(void)
 {
-    for (int pg = 0; pg < RADIO_PAGE_COUNT; pg++) {
-        if (idx >= g_radio_page_start[pg] && idx < g_radio_page_start[pg] + g_radio_page_count[pg])
-            return pg;
+    g_radio_fav_n = 0;
+    for (int i = 0; i < RADIO_STATION_COUNT; i++) {
+        if (g_radio_fav[i]) g_radio_fav_list[g_radio_fav_n++] = i;
     }
-    return 0;
+}
+
+static void radio_fav_load(void)
+{
+    if (g_radio_fav_loaded) return;
+    memset(g_radio_fav, 0, sizeof(g_radio_fav));
+    FILE *f = fopen(RADIO_FAV_PATH, "r");
+    if (f) {
+        char line[64];
+        while (fgets(line, sizeof(line), f)) {
+            int idx = atoi(line);
+            if (idx >= 0 && idx < RADIO_STATION_COUNT) g_radio_fav[idx] = 1;
+        }
+        fclose(f);
+    }
+    g_radio_fav_loaded = 1;
+    radio_fav_rebuild();
+}
+
+static void radio_fav_save(void)
+{
+    char tmp[160];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", RADIO_FAV_PATH);
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        log_msg("radio favorite save failed: %s", tmp);
+        return;
+    }
+    for (int i = 0; i < RADIO_STATION_COUNT; i++) {
+        if (g_radio_fav[i]) fprintf(f, "%d\n", i);
+    }
+    fflush(f);
+    fsync(fileno(f));
+    fclose(f);
+    if (rename(tmp, RADIO_FAV_PATH) != 0) {
+        unlink(tmp);
+        log_msg("radio favorite rename failed: %s", RADIO_FAV_PATH);
+    }
+}
+
+static int radio_page_count_of(int page)
+{
+    if (page == RADIO_FAV_PAGE) return g_radio_fav_n;
+    int cat = page - 1;
+    if (cat < 0 || cat >= RADIO_CAT_COUNT) return 0;
+    return g_radio_page_count[cat];
+}
+
+static int radio_page_station(int page, int slot)
+{
+    if (slot < 0) return -1;
+    if (page == RADIO_FAV_PAGE) {
+        if (slot >= g_radio_fav_n) return -1;
+        return g_radio_fav_list[slot];
+    }
+    int cat = page - 1;
+    if (cat < 0 || cat >= RADIO_CAT_COUNT) return -1;
+    if (slot >= g_radio_page_count[cat]) return -1;
+    int idx = g_radio_page_start[cat] + slot;
+    return idx < RADIO_STATION_COUNT ? idx : -1;
+}
+
+static int radio_page_slot_of(int page, int idx)
+{
+    int n = radio_page_count_of(page);
+    for (int slot = 0; slot < n; slot++) {
+        if (radio_page_station(page, slot) == idx) return slot;
+    }
+    return -1;
+}
+
+static int radio_station_category_page(int idx)
+{
+    for (int pg = 0; pg < RADIO_CAT_COUNT; pg++) {
+        if (idx >= g_radio_page_start[pg] && idx < g_radio_page_start[pg] + g_radio_page_count[pg])
+            return pg + 1;
+    }
+    return 1;
 }
 
 static void radio_focus_station(int idx)
@@ -12521,13 +12618,16 @@ static void radio_focus_station(int idx)
     if (idx < 0) idx = 0;
     if (idx >= RADIO_STATION_COUNT) idx = RADIO_STATION_COUNT - 1;
     g_radio_sel = idx;
-    int pg = radio_page_of_station(idx);
-    if (pg != g_radio_page) {
+    int pg = g_radio_page;
+    int slot = radio_page_slot_of(pg, idx);
+    if (slot < 0) {
+        pg = radio_station_category_page(idx);
         g_radio_page = pg;
         g_radio_scroll_px = 0;
         radio_stop_scroll_anim();
+        slot = radio_page_slot_of(pg, idx);
+        if (slot < 0) slot = 0;
     }
-    int slot = idx - g_radio_page_start[pg];
     int row = slot / 2;
     int item_y = row * RADIO_ROW_H;
     int maxp = radio_page_max_scroll_px(g_radio_page);
@@ -12593,9 +12693,38 @@ static void radio_toggle_play(void)
     }
 }
 
+static void radio_toggle_favorite(int idx)
+{
+    if (idx < 0 || idx >= RADIO_STATION_COUNT) return;
+    radio_fav_load();
+    g_radio_fav[idx] = g_radio_fav[idx] ? 0 : 1;
+    radio_fav_rebuild();
+    radio_fav_save();
+    snprintf(g_radio_msg, sizeof(g_radio_msg), g_radio_fav[idx] ? "已收藏：%s" : "已取消收藏：%s",
+             g_radio_stations[idx].short_name);
+    g_radio_msg_until_ms = mono_ms() + 1600;
+    log_msg("radio favorite station=%d (%s) -> %d total=%d", idx, g_radio_stations[idx].name,
+            (int)g_radio_fav[idx], g_radio_fav_n);
+    if (g_radio_page == RADIO_FAV_PAGE) {
+        int maxp = radio_page_max_scroll_px(g_radio_page);
+        if (g_radio_scroll_px > maxp) g_radio_scroll_px = maxp;
+        if (g_radio_scroll_px < 0) g_radio_scroll_px = 0;
+    }
+    g_radio_ui_ms = 0;
+    render_radio_ui();
+}
+
 static void radio_step_station(int dir)
 {
-    int idx = (g_radio_sel + (dir >= 0 ? 1 : -1) + RADIO_STATION_COUNT) % RADIO_STATION_COUNT;
+    int idx;
+    if (g_radio_page == RADIO_FAV_PAGE && g_radio_fav_n > 0) {
+        int slot = radio_page_slot_of(RADIO_FAV_PAGE, g_radio_sel);
+        if (slot < 0) slot = 0;
+        else slot = (slot + (dir >= 0 ? 1 : -1) + g_radio_fav_n) % g_radio_fav_n;
+        idx = g_radio_fav_list[slot];
+    } else {
+        idx = (g_radio_sel + (dir >= 0 ? 1 : -1) + RADIO_STATION_COUNT) % RADIO_STATION_COUNT;
+    }
     if (g_radio_active || g_radio_phase == 2 || g_radio_phase == 3) {
         radio_station_play(idx);
     } else {
@@ -12615,7 +12744,7 @@ static void radio_set_page(int page)
     g_radio_scroll_px = 0;
     radio_stop_scroll_anim();
     g_radio_ui_ms = 0;
-    log_msg("radio page -> %d (%s) count=%d", page, g_radio_page_titles[page], g_radio_page_count[page]);
+    log_msg("radio page -> %d (%s) count=%d", page, g_radio_page_titles[page], radio_page_count_of(page));
     render_radio_ui();
 }
 
@@ -12675,8 +12804,13 @@ static void draw_radio_list_items(void)
     uint16_t dots[5] = { c_pink, c_mint, c_blue, c_yellow, c_purple };
     uint16_t dot_bg[5] = { c_pink_soft, c_mint_soft, c_blue_soft, c_yellow_soft, RGB565(234, 228, 255) };
 
-    int base = g_radio_page_start[g_radio_page];
-    int pcount = g_radio_page_count[g_radio_page];
+    int pcount = radio_page_count_of(g_radio_page);
+    if (pcount <= 0 && g_radio_page == RADIO_FAV_PAGE) {
+        ui_fill_rect(420, RADIO_LIST_TOP, 352, RADIO_LIST_H, c_row);
+        ui_draw_text_centered(596, RADIO_LIST_TOP + 78, "还没有收藏的电台", 16, RGB565(132, 145, 172));
+        ui_draw_text_centered(596, RADIO_LIST_TOP + 112, "点击左侧 ☆ 收藏", 13, RGB565(160, 170, 190));
+        return;
+    }
     int total_rows = (pcount + 1) / 2;
     g_ls_clip_on = 1;
     g_ls_clip_x0 = 420; g_ls_clip_y0 = RADIO_LIST_TOP;
@@ -12687,7 +12821,8 @@ static void draw_radio_list_items(void)
         for (int col = 0; col < 2; col++) {
             int slot = row * 2 + col;
             if (slot >= pcount) break;
-            int i = base + slot;
+            int i = radio_page_station(g_radio_page, slot);
+            if (i < 0) continue;
             int x = 420 + col * 176;
             int sel = (i == g_radio_sel);
             uint16_t rb = sel ? c_pink : c_line;
@@ -12695,7 +12830,8 @@ static void draw_radio_list_items(void)
             ui_round_panel(x, y, 164, RADIO_PANEL_H, 12, sel ? c_pink_soft : c_row, rb);
             ui_fill_circle(x + 18, y + 19, 8, sel ? c_pink_soft : dot_bg[i % 5]);
             ui_fill_circle(x + 18, y + 19, 4, sel ? c_pink : dots[i % 5]);
-            ui_draw_text_clip(x + 32, y + 9, g_radio_stations[i].name, 15, c_ink, 104);
+            ui_draw_text_clip(x + 32, y + 9, g_radio_stations[i].name, 15, c_ink, 96);
+            if (g_radio_fav[i]) ui_draw_text(x + 132, y + 9, "★", 11, RGB565(238, 168, 20));
             if (sel) {
                 uint16_t scol = c_pink;
                 if (g_radio_phase == 1) scol = c_blue;
@@ -12800,7 +12936,14 @@ static void render_radio_page(void)
         if (ui_text_width(st->short_name, nsz) > 132) nsz = 28;
         ui_draw_text_centered(cx, cy - 24, st->short_name, nsz, c_ink);
     }
-    ui_draw_text_centered(cx, cy + 22, "网络直播", 12, c_dim);
+    {
+        int fav = g_radio_fav[g_radio_sel] ? 1 : 0;
+        uint16_t fbg = fav ? c_yellow_soft : c_row;
+        uint16_t fbd = fav ? c_yellow : c_line;
+        ui_round_panel(RADIO_BTN_FAV_X, RADIO_BTN_FAV_Y, RADIO_BTN_FAV_W, RADIO_BTN_FAV_H, 13, fbg, fbd);
+        ui_draw_text_centered(RADIO_BTN_FAV_X + RADIO_BTN_FAV_W / 2, RADIO_BTN_FAV_Y + 7,
+                              fav ? "★ 已收藏" : "☆ 收藏", 12, fav ? c_ink : c_dim);
+    }
 
     ui_round_panel(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, 15, c_row, c_line);
     ui_draw_text_centered(RADIO_BTN_PREV_X + RADIO_BTN_PREV_W / 2, RADIO_BTN_PREV_Y + 11, "上一台", 13, c_ink);
@@ -12836,15 +12979,15 @@ static void render_radio_page(void)
     uint16_t dot_bg[5] = { c_pink_soft, c_mint_soft, c_blue_soft, c_yellow_soft, RGB565(234, 228, 255) };
     draw_radio_list_items();
     /* 底部滑动提示与页码点 */
-    ui_draw_text_centered(590, 414, "左右切分类 · 上下滚动电台", 11, c_dim);
+    ui_draw_text_centered(590, 414, "左右切分类 · 点 ☆ 收藏电台", 11, c_dim);
     {
         int n = RADIO_PAGE_COUNT;
-        int step = 16;
+        int step = 14;
         int x0 = 590 - (n - 1) * step / 2;
         for (int i = 0; i < n; i++) {
             int dx = x0 + i * step;
             if (i == g_radio_page)
-                ui_fill_round_rect(dx - 8, 433, 16, 6, 3, c_pink);
+                ui_fill_round_rect(dx - 6, 434, 12, 5, 2, c_pink);
             else
                 ui_fill_circle(dx, 436, 3, c_pink_soft);
         }
@@ -12873,6 +13016,7 @@ static int enter_radio(void)
         log_msg("enter RADIO blocked: radio plugin disabled or missing");
         return -1;
     }
+    radio_fav_load();
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     int from_home = (g_state == ST_HOME);
     int from_clock = (g_state == ST_CLOCK);
@@ -12915,7 +13059,7 @@ static int enter_radio(void)
         if (from_home) { write_sysfs_int(BL_POWER, 0); set_key_backlight(1); }
     }
     g_state = ST_RADIO;
-    g_radio_page = radio_page_of_station(g_radio_sel);
+    g_radio_page = radio_station_category_page(g_radio_sel);
     g_radio_scroll_px = 0;
     radio_stop_scroll_anim();
     radio_focus_station(g_radio_sel);
@@ -16242,10 +16386,7 @@ int main(int argc, char **argv)
                     int hit = -1;
                     if (col >= 0 && row >= 0 && within < RADIO_PANEL_H) {
                         int slot = row * 2 + col;
-                        if (slot < g_radio_page_count[g_radio_page]) {
-                            hit = g_radio_page_start[g_radio_page] + slot;
-                            if (hit >= RADIO_STATION_COUNT) hit = -1;
-                        }
+                        hit = radio_page_station(g_radio_page, slot);
                     }
                     if (hit >= 0) {
                         if (hit == g_radio_sel && g_radio_phase == 2) {
@@ -16257,6 +16398,13 @@ int main(int argc, char **argv)
                         g_radio_touch_guard_ms = mono_ms() + 250;
                         continue;
                     }
+                }
+                if (tx >= RADIO_BTN_FAV_X && tx < RADIO_BTN_FAV_X + RADIO_BTN_FAV_W &&
+                    ty >= RADIO_BTN_FAV_Y && ty < RADIO_BTN_FAV_Y + RADIO_BTN_FAV_H) {
+                    log_msg("radio touch favorite station=%d (%s)", g_radio_sel, g_radio_stations[g_radio_sel].name);
+                    radio_toggle_favorite(g_radio_sel);
+                    g_radio_touch_guard_ms = mono_ms() + 250;
+                    continue;
                 }
                 if (tx >= RADIO_BTN_PREV_X && tx < RADIO_BTN_PREV_X + RADIO_BTN_PREV_W &&
                     ty >= RADIO_BTN_PREV_Y && ty < RADIO_BTN_PREV_Y + RADIO_BTN_PREV_H) {
