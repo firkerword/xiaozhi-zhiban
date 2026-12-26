@@ -199,9 +199,9 @@ int main(int argc, char **argv)
                 launcher_log("[launcher] load module: %s", app);
                 unlink(DONE_FILE);
                 write_text_marker(ACTIVE_FILE, app);
-                if (g_watcher_pause) *g_watcher_pause = 1;
+                /* ????(?? wiki ?????)?? watcher ???????
+                 * ???????????????????????????????? */
                 int r = applib_run_module(app);
-                if (g_watcher_pause) *g_watcher_pause = 0;
                 unlink(ACTIVE_FILE);
                 malloc_trim(0);
                 launcher_log("[launcher] module returned: %s ret=%d inited=%d", app, r, is_applib_inited());
