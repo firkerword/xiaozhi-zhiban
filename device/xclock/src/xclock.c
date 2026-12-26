@@ -12425,6 +12425,8 @@ static uint64_t g_radio_play_started_ms = 0;
 static uint64_t g_radio_ui_ms = 0;
 static uint64_t g_radio_anim_ms = 0;
 static uint64_t g_radio_poll_ms = 0;
+static int g_radio_vol_hud_pct = -1;
+static uint64_t g_radio_vol_hud_until_ms = 0;
 static uint64_t g_radio_touch_guard_ms = 0;
 static char g_radio_msg[64] = "";
 static uint64_t g_radio_msg_until_ms = 0;
@@ -13033,6 +13035,22 @@ static void radio_draw_dial_inner(int cx, int cy, uint64_t now)
     radio_dial_colors(&ring_bg, &ring_fg);
     (void)ring_bg;
     ui_fill_circle(cx, cy, 64, RGB565(255, 255, 255));
+    if (g_radio_vol_hud_until_ms && now < g_radio_vol_hud_until_ms) {
+        int pct = g_radio_vol_hud_pct;
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        char vbuf[16];
+        snprintf(vbuf, sizeof(vbuf), "%d%%", pct);
+        ui_draw_text_centered(cx, cy - 42, "音量", 14, RGB565(132, 145, 172));
+        ui_draw_text_centered(cx, cy - 24, vbuf, 38, RGB565(52, 62, 92));
+        int bx = cx - 40, by = cy + 28, bw = 80, bh = 12;
+        ui_fill_round_rect(bx, by, bw, bh, 6, RGB565(232, 238, 247));
+        int fw = (bw * pct + 50) / 100;
+        if (fw < 10) fw = 10;
+        if (fw > bw) fw = bw;
+        ui_fill_round_rect(bx, by, fw, bh, 6, RGB565(255, 128, 170));
+        return;
+    }
     ui_draw_text_centered(cx, cy - 45, radio_phase_text(g_radio_phase), 13, ring_fg);
 
     if (g_radio_phase == 2) {
@@ -13292,6 +13310,8 @@ static int enter_radio(void)
     g_radio_ui_ms = mono_ms();
     g_radio_anim_ms = 0;
     g_radio_poll_ms = 0;
+    g_radio_vol_hud_pct = -1;
+    g_radio_vol_hud_until_ms = 0;
     g_radio_touch_guard_ms = mono_ms() + 250;
     g_abs_tap_armed = 0;
     g_abs_tap_ready = 0;
@@ -16693,12 +16713,12 @@ int main(int argc, char **argv)
                     } else {
                         g_home_volume_cache = nv;
                         int pv = (nv * 100 + 20) / 40;
-                        snprintf(g_radio_msg, sizeof(g_radio_msg), "音量 %d%%", pv);
+                        g_radio_vol_hud_pct = pv;
+                        g_radio_vol_hud_until_ms = mono_ms() + 1600;
+                        render_radio_dial_anim_only();
+                        g_radio_anim_ms = mono_ms();
                         log_msg("radio volume key=%d -> %d (%d%%)", key_code, nv, pv);
                     }
-                    g_radio_msg_until_ms = mono_ms() + 1500;
-                    g_radio_ui_ms = 0;
-                    render_radio_ui();
                     continue;
                 }
                 log_msg("radio exit by key=%d", key_code);
@@ -16715,6 +16735,12 @@ int main(int argc, char **argv)
                 g_radio_msg[0] = '\0';
                 g_radio_msg_until_ms = 0;
                 g_radio_ui_ms = 0;
+            }
+            if (g_radio_vol_hud_until_ms && now >= g_radio_vol_hud_until_ms) {
+                g_radio_vol_hud_until_ms = 0;
+                g_radio_vol_hud_pct = -1;
+                render_radio_dial_anim_only();
+                g_radio_anim_ms = now;
             }
             if (now - g_radio_ui_ms >= 500) {
                 g_radio_ui_ms = now;
