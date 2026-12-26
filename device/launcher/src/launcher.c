@@ -20,11 +20,14 @@
 #include <sys/prctl.h>
 #include <mqueue.h>
 #include <fcntl.h>
+#include <sys/mman.h>
 #include <ucontext.h>
 
 #define CMD_FILE   "/tmp/xclock_launcher_cmd"
 #define DONE_FILE  "/tmp/xclock_launcher_done"
 #define READY_FILE "/tmp/xclock_launcher_ready"
+#define ACTIVE_FILE "/tmp/xclock_launcher_active"
+#define CAP_FILE   "/tmp/xclock_launcher_cap"
 #define LOG_FILE   "/var/upgrade/launcher.log"
 
 extern int applib_init(int argc, char **argv);
@@ -40,7 +43,7 @@ extern int applib_run_module(const char *name);
 extern int malloc_trim(size_t pad);
 
 static volatile sig_atomic_t g_wake_tick = 0;
-static volatile sig_atomic_t g_watcher_pause = 0;
+static volatile sig_atomic_t *g_watcher_pause = NULL;
 
 /* 原厂 launcher 导出的符号：libcommonui.so / 官方模块(setting.so 等)依赖 */
 int check_lock_state(void)
@@ -110,6 +113,14 @@ static void write_marker(const char *path, int value)
     fclose(f);
 }
 
+static void write_text_marker(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fputs(text ? text : "", f);
+    fclose(f);
+}
+
 static void setup_applib(int argc, char **argv)
 {
     int r = -999;
@@ -134,6 +145,14 @@ int main(int argc, char **argv)
         sigaction(SIGABRT, &fa, NULL);
     }
     setup_applib(argc, argv);
+    void *shm = mmap(NULL, sizeof(sig_atomic_t), PROT_READ | PROT_WRITE,
+                     MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    if (shm != MAP_FAILED) {
+        g_watcher_pause = (volatile sig_atomic_t *)shm;
+        *g_watcher_pause = 0;
+    }
+    unlink(ACTIVE_FILE);
+    write_marker(CAP_FILE, getpid());
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));
     sa.sa_handler = on_wake_signal;
@@ -149,7 +168,7 @@ int main(int argc, char **argv)
         memset(dummy, 0, sizeof(dummy));
         for (;;) {
             usleep(100000);
-            if (g_watcher_pause) continue;
+            if (g_watcher_pause && *g_watcher_pause) continue;
             if (q == (mqd_t)-1)
                 q = mq_open("/launcher_mq", O_WRONLY | O_NONBLOCK);
             if (q != (mqd_t)-1)
@@ -179,9 +198,11 @@ int main(int argc, char **argv)
             if (app[0]) {
                 launcher_log("[launcher] load module: %s", app);
                 unlink(DONE_FILE);
-                g_watcher_pause = 1;
+                write_text_marker(ACTIVE_FILE, app);
+                if (g_watcher_pause) *g_watcher_pause = 1;
                 int r = applib_run_module(app);
-                g_watcher_pause = 0;
+                if (g_watcher_pause) *g_watcher_pause = 0;
+                unlink(ACTIVE_FILE);
                 malloc_trim(0);
                 launcher_log("[launcher] module returned: %s ret=%d inited=%d", app, r, is_applib_inited());
                 setup_applib(argc, argv);

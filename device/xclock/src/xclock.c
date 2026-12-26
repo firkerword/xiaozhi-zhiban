@@ -389,6 +389,8 @@ static uint64_t g_home_last_tick_ms = 0;
 static char g_home_msg[96] = "";
 #define LAUNCHER_ALT_READY "/tmp/xclock_launcher_ready"
 #define LAUNCHER_ALT_CMD   "/tmp/xclock_launcher_cmd"
+#define LAUNCHER_ACTIVE_FILE "/tmp/xclock_launcher_active"
+#define LAUNCHER_CAP_FILE    "/tmp/xclock_launcher_cap"
 #define BOOT_ANIM_MARKER   "/tmp/xclock_boot_anim_done"
 #define NET_PROMPT_MP3     "/var/upgrade/net_connected.mp3"
 #define BOOT_ANIM_MIN_MS   3200ull
@@ -9204,6 +9206,23 @@ static void touch_wakeup_trigger(void)
     if (fd >= 0) close(fd);
 }
 
+static void ui_font_release(void);
+
+static void release_fb_and_font(void)
+{
+    if (g_fb_backup) return;
+    if (g_fb) {
+        munmap(g_fb, FB_MAP_BYTES);
+        g_fb = NULL;
+        g_page = NULL;
+    }
+    if (g_fb_fd >= 0) {
+        close(g_fb_fd);
+        g_fb_fd = -1;
+    }
+    ui_font_release();
+}
+
 /* 退出自定义 HOME 并恢复 launcher 运行。
  * 不发送 msg_server 屏保指令、不覆盖帧缓冲：launcher 恢复后先处理唤醒队列并进入
  * 原生 AI 场景（wiki 蓝色字幕框），避免重复 0x2c30 把刚进入的 AI 场景重置成待机眼睛。 */
@@ -9229,6 +9248,8 @@ static void leave_home_to_launcher_ex(const char *reason, int keep_backlight_off
     if (!launcher_alt_mode()) {
         fb_backup_free();
         fb_write_pan_page(g_launcher_fb_page);
+    } else {
+        release_fb_and_font();
     }
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
@@ -10839,8 +10860,26 @@ static int home_manager_launch_app(const char *app)
 
 /* launcher 进程当前是否正在运行某个应用模块（setting.so/browser.so/wechat.so...）。
  * 官方应用退出回到桌面后，xclock 才重新进入自定义 HOME，避免盖住官方界面。 */
+static int launcher_active_mod(char *out, int out_sz)
+{
+    if (out && out_sz > 0) out[0] = '\0';
+    FILE *f = fopen(LAUNCHER_ACTIVE_FILE, "r");
+    if (!f) return 0;
+    char buf[96] = {0};
+    if (fgets(buf, sizeof(buf), f)) {
+        size_t n = strlen(buf);
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+            buf[--n] = '\0';
+    }
+    fclose(f);
+    if (out && out_sz > 0) snprintf(out, out_sz, "%s", buf);
+    return buf[0] ? 1 : 0;
+}
+
 static int home_launcher_app_active(void)
 {
+    if (launcher_alt_mode() && access(LAUNCHER_CAP_FILE, F_OK) == 0)
+        return launcher_active_mod(NULL, 0);
     int pid = find_pid_by_comm("launcher");
     if (pid <= 0) return 0;
     char path[64];
@@ -10865,6 +10904,12 @@ static int home_launcher_app_active(void)
  * wiki 可能在语音结束后仍驻留，不能因此阻止待机时钟。 */
 static int home_launcher_official_active(void)
 {
+    if (launcher_alt_mode() && access(LAUNCHER_CAP_FILE, F_OK) == 0) {
+        char mod[96];
+        if (!launcher_active_mod(mod, sizeof(mod))) return 0;
+        if (strncmp(mod, "wiki", 4) == 0) return 0;
+        return 1;
+    }
     int pid = find_pid_by_comm("launcher");
     if (pid <= 0) return 0;
     char path[64];
@@ -15355,6 +15400,8 @@ int main(int argc, char **argv)
 
         net_prompt_tick(now, sair_active);
         if (g_state == ST_NORMAL) {
+            int official_ui_active = home_enabled() ? home_launcher_official_active() : 0;
+            if (official_ui_active) release_fb_and_font();
             if (g_boot_active) {
                 boot_anim_tick(now);
                 wait_for_events(20);
@@ -15374,7 +15421,7 @@ int main(int argc, char **argv)
             }
             {
                 static uint64_t last_eye_cache_chk = 0;
-                if (now - last_eye_cache_chk >= 1000) {
+                if (!official_ui_active && now - last_eye_cache_chk >= 1000) {
                     last_eye_cache_chk = now;
                     struct stat cst;
                     if (stat(EYE_CACHE_PATH, &cst) != 0 || cst.st_size != (off_t)PAGE_BYTES) {
@@ -15503,7 +15550,6 @@ int main(int argc, char **argv)
 
             /* 官方应用模块(setting/wechat/browser...)在前台时不要进入待机时钟：
              * 否则会 SIGSTOP 正在运行的 launcher，时钟覆盖官方界面且退出后状态错乱。 */
-            int official_ui_active = home_enabled() ? home_launcher_official_active() : 0;
             if (official_ui_active) {
                 g_home_official_seen = 1;
                 g_last_activity_ms = now;
@@ -15572,7 +15618,7 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            wait_for_events(g_home_fast_return ? 10 : 80);
+            wait_for_events(official_ui_active ? 300 : (g_home_fast_return ? 10 : 80));
         } else if (g_state == ST_CLOCK) {
             if (g_web_show_request) {
                 g_web_show_request = 0;

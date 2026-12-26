@@ -100,35 +100,24 @@ last_tune=0
 
 while true; do
     now=$(date +%s)
-    if [ $((now - last_tune)) -ge 15 ]; then
+    if [ $((now - last_tune)) -ge 30 ]; then
         last_tune=$now
         tune_oom
     fi
     read_mem; free=$MEMFREE; cache=$MEMCACHED; avail=$MEMAVAIL
 
-    # 仅按 MemAvailable 判断真实内存压力：Linux 下 free 很低但缓存充足是正常状态，
-    # 不能因 free 低就反复 drop_caches，否则会显著抬高 CPU 负载并拖慢 Web 管理页。
-    if [ -n "$avail" ] && [ -n "$cache" ] \
-       && [ "$avail" -lt 4500 ] && [ "$cache" -gt 1000 ] \
-       && [ $((now - last_reclaim)) -ge 15 ]; then
-        last_reclaim=$now
-        echo 3 > /proc/sys/vm/drop_caches 2>/dev/null
-        read_mem; free2=$MEMFREE; avail2=$MEMAVAIL; cache2=$MEMCACHED
-        log_line "EMERGENCY reclaim free_before=${free}kB free_after=${free2}kB avail_before=${avail}kB avail_after=${avail2}kB cached_before=${cache}kB cached_after=${cache2}kB"
-        if [ -n "$avail2" ] && [ "$avail2" -lt 5000 ]; then
-            log_line "PRESSURE still_low free=${free2}kB avail=${avail2}kB cached=${cache2}kB"
-        fi
-        free=$free2; avail=$avail2; cache=$cache2
-    fi
-
-    # 正常回收仅在可用内存真正偏低时做，冷却 60s。
-    if [ -n "$avail" ] && [ -n "$cache" ] \
-       && [ "$avail" -lt 8000 ] && [ "$cache" -gt 2500 ] \
+    # 不再周期性 drop_caches：本机只有 43MB 可管理内存，清缓存会导致原厂应用每次
+    # 启动都从慢速 NAND 重新读 .so/资源；内核会在真正缺内存时自动回收 clean page。
+    # 仅在可用内存极端告急时兜底清一次，且避开原厂应用前台运行期间。
+    official_active=0
+    [ -f "/tmp/xclock_launcher_active" ] && official_active=1
+    if [ "$official_active" -eq 0 ] && [ -n "$avail" ] && [ -n "$cache" ] \
+       && [ "$avail" -lt 2600 ] && [ "$cache" -gt 1500 ] \
        && [ $((now - last_reclaim)) -ge 60 ]; then
         last_reclaim=$now
         echo 1 > /proc/sys/vm/drop_caches 2>/dev/null
         read_mem; free2=$MEMFREE; avail2=$MEMAVAIL; cache2=$MEMCACHED
-        log_line "RECLAIM drop_caches free_before=${free}kB free_after=${free2}kB avail_before=${avail}kB avail_after=${avail2}kB cached_before=${cache}kB cached_after=${cache2}kB"
+        log_line "EMERGENCY reclaim free_before=${free}kB free_after=${free2}kB avail_before=${avail}kB avail_after=${avail2}kB cached_before=${cache}kB cached_after=${cache2}kB"
         free=$free2; avail=$avail2; cache=$cache2
     fi
 
@@ -141,11 +130,11 @@ while true; do
         alert="NO_LAUNCHER"
     elif [ -z "$wx" ]; then
         alert="NO_WXBRIDGE"
-    elif [ -n "$avail" ] && [ "$avail" -lt 6000 ]; then
+    elif [ -n "$avail" ] && [ "$avail" -lt 4500 ]; then
         alert="LOW_MEM"
     fi
     if [ -n "$alert" ]; then
-        if [ $((now - last_alert)) -ge 30 ]; then
+        if [ $((now - last_alert)) -ge 120 ]; then
             last_alert=$now
             detail=$(rss_summary)
             kdetail=$(kernel_detail)
@@ -158,12 +147,12 @@ while true; do
         log_line "ok free=${free}kB avail=${avail}kB cached=${cache}kB $kdetail launchers=$n pids=${lp:-none} wx=${wx:-none} $detail"
     fi
 
-    # Poll quickly only when available memory is truly tight.
-    if [ -n "$avail" ] && [ "$avail" -lt 4500 ]; then
-        sleep 2
-    elif [ -n "$avail" ] && [ "$avail" -lt 8000 ]; then
+    # 降低轮询频率，减少 shell/awk 反复扫描 /proc 的 CPU 与闪存占用。
+    if [ -n "$avail" ] && [ "$avail" -lt 2600 ]; then
         sleep 5
-    else
+    elif [ -n "$avail" ] && [ "$avail" -lt 5000 ]; then
         sleep 10
+    else
+        sleep 20
     fi
 done
