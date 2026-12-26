@@ -90,6 +90,8 @@ button,input,select,textarea{font-family:inherit}
 .field.disabled{opacity:.42;pointer-events:none}
 .field input,.field select,.input{width:100%;height:38px;background:var(--input-bg);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:0 10px;font-size:13.5px;line-height:1.2;outline:none;min-width:0}
 .field input:focus,.field select:focus,.input:focus{border-color:var(--accent)}
+.field textarea{width:100%;min-height:66px;resize:vertical;background:var(--input-bg);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:8px 10px;font-size:13px;line-height:1.55;outline:none;font-family:inherit}
+.field textarea:focus{border-color:var(--accent)}
 .range{display:flex;align-items:center;gap:10px}
 .range input,.range input[type=range]{flex:1;min-width:0;width:auto;padding:0;border:0;background:transparent;box-shadow:none;height:22px;accent-color:var(--accent)}
 .range output{min-width:48px;text-align:right;font-weight:800;color:var(--txt)}
@@ -233,6 +235,23 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
 .alarm-repeat-wrap .weekday-row{gap:5px}
 .alarm-repeat-wrap .day-chip{height:32px;padding:0 4px;gap:3px;font-size:12px}
 [hidden]{display:none!important}
+
+/* ---------- 插件界面拟物圆润优化 ---------- */
+.plugin-card{border-radius:14px;padding:14px;background:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,.015)),var(--surface);box-shadow:0 10px 26px rgba(0,0,0,.20),inset 0 1px 0 rgba(255,255,255,.08)}
+.plugin-card h3{line-height:1.35}
+.plugin-fold{margin-top:6px;border:1px solid var(--line2);border-radius:10px;padding:9px 11px;background:rgba(255,255,255,.025);box-shadow:inset 0 1px 0 rgba(255,255,255,.04)}
+.plugin-fold>summary{font-size:12.5px;padding:2px 0;gap:8px}
+.plugin-fold>summary::before{content:'';width:8px;height:8px;border-radius:50%;background:var(--mute);font-size:0;display:inline-block;flex:0 0 auto;transition:.15s;transform:none}
+.plugin-fold[open]>summary::before{background:var(--accent);box-shadow:0 0 8px rgba(90,214,255,.55);transform:scale(1.15)}
+.plugin-fold[open]>summary::before{transform:scale(1.15)}
+.btn{border-radius:13px;background-image:linear-gradient(180deg,rgba(255,255,255,.06),rgba(255,255,255,0));box-shadow:0 3px 10px rgba(0,0,0,.16),inset 0 1px 0 rgba(255,255,255,.07)}
+.btn.sm{border-radius:11px}
+.btn.primary{box-shadow:0 8px 20px rgba(66,140,255,.28),inset 0 1px 0 rgba(255,255,255,.25)}
+.pill{border-radius:999px;padding:4px 10px;box-shadow:inset 0 1px 0 rgba(255,255,255,.08)}
+.field input,.field select,.field textarea,.input{border-radius:13px;box-shadow:inset 0 2px 4px rgba(0,0,0,.14)}
+.detail{border-radius:14px}
+html[data-theme="light"] .plugin-card{background:linear-gradient(180deg,#ffffff,#f5f9ff);box-shadow:0 8px 22px rgba(47,80,124,.10),inset 0 1px 0 #fff}
+html[data-theme="light"] .plugin-fold{background:rgba(241,247,255,.72);border-color:var(--line2)}
 </style>
 </head>
 <body>
@@ -427,7 +446,8 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
     alarm:['闹钟提醒','闹钟、倒计时、定时提醒、日程提醒、节日提醒（语音或网页添加/删除/修改）'],
     radio:['收音机','网络电台播放（内置 116 个电台，自定义桌面「收音机」入口）'],
     wake_reply:['唤醒回复','唤醒后播放人声回复或内置消息提示音（5 种固定可选，不随机）'],
-    eyes:['表情包管理','眼睛表情包风格切换（原厂动画 / 凯伦像素眼 / OLED 灵动大眼）']
+    eyes:['表情包管理','眼睛表情包风格切换（原厂动画 / 凯伦像素眼 / OLED 灵动大眼）'],
+    music:['音乐播放器','HA 歌单 + TF 卡本地音乐；支持顺序/随机/列表循环/单曲循环和自定义 TF 音乐文件夹']
   };
   var ALARM_HOLIDAYS = [
     ['春节','CN:chunjie'], ['元宵节','CN:yuanxiao'], ['清明节','CN:qingming'], ['端午节','CN:duanwu'],
@@ -815,7 +835,7 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
     instBox.innerHTML = '<div class="loading">加载已安装插件…</div>';
     repoBox.innerHTML = '<div class="loading">加载插件仓库…</div>';
     if(repoHint) repoHint.textContent = '';
-    var installed = [], eyes = null, svcs = {}, bl = {}, wake = {}, batt = {}, bcfg = {}, usbMode = null, alarmDoc = null, wakeReply = {};
+    var installed = [], eyes = null, svcs = {}, bl = {}, wake = {}, batt = {}, bcfg = {}, usbMode = null, alarmDoc = null, wakeReply = {}, musicFolder = '', musicMode = 'order';
     try{
       var rs = await Promise.all([
         getJson('/api/plugins'),
@@ -827,10 +847,14 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
         getJson('/api/plugin/battery/config').catch(function(){ return {}; }),
         getJson('/api/plugin/usb/mode').catch(function(){ return null; }),
         getJson('/api/plugin/alarm/list').catch(function(){ return null; }),
-        getJson('/api/plugin/wake_reply/config').catch(function(){ return {}; })
+        getJson('/api/plugin/wake_reply/config').catch(function(){ return {}; }),
+        getJson('/api/media/tf_folder').catch(function(){ return {}; }),
+        getJson('/api/media/status').catch(function(){ return {}; })
       ]);
       installed = applyPluginOrder(rs[0].plugins || []); eyes = rs[1];
       svcs = rs[2] || {}; bl = rs[3] || {}; wake = rs[4] || {}; batt = rs[5] || {}; bcfg = rs[6] || {}; usbMode = rs[7] || null; alarmDoc = rs[8] || null; wakeReply = rs[9] || {};
+      musicFolder = (rs[10] && typeof rs[10].text === 'string') ? rs[10].text : '';
+      musicMode = (rs[11] && rs[11].mode) ? rs[11].mode : 'order';
       applyPluginTabs(installed.map(function(p){ return p.name; }));
     }catch(e){ instBox.innerHTML = '<div class="err">读取插件失败：' + esc(e.message) + '</div>'; return; }
     var installedMap = {}; installed.forEach(function(p){ installedMap[p.name] = p; });
@@ -1022,6 +1046,18 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
             '<div class="set-row"><span>满电提示音</span><input id="plgBattFullPrompt" class="switch" type="checkbox"'+(fullPromptOn?' checked':'')+'></div>' +
             '</div></details>';
         }
+        if(p.name === 'music'){
+          var mf = musicFolder || '';
+          var mm = musicMode || 'order';
+          var modeDefs = [['order','顺序播放'],['random','随机播放'],['repeat','列表循环'],['one','单曲循环']];
+          var modeOpts = modeDefs.map(function(x){ return '<option value="' + x[0] + '"' + (x[0] === mm ? ' selected' : '') + '>' + x[1] + '</option>'; }).join('');
+          extra += '<details class="plugin-fold"><summary>音乐设置</summary><div class="detail plugin-settings">' +
+            '<label class="field">播放模式<select id="plgMusicMode">' + modeOpts + '</select></label>' +
+            '<label class="field">TF 卡音乐文件夹<textarea id="plgMusicFolder" rows="2" placeholder="/mnt/udisk/music">' + esc(mf) + '</textarea></label>' +
+            '<div class="actions" style="margin-top:4px"><button class="btn sm primary" id="plgMusicSave" type="button">保存音乐设置</button><button class="btn sm" id="plgMusicReset" type="button">恢复默认文件夹</button><span class="hint" id="plgMusicHint">留空扫描默认目录</span></div>' +
+            '<div class="hint">TF 路径支持 /mnt/ 下任意文件夹或 /var/upgrade/music，每行一个（最多 8 个）；保存后设备音乐界面实时生效。</div>' +
+          '</div></details>';
+        }
         var extraBtns = '';
         if(p.name === 'usb') extraBtns += '<button class="btn sm primary" data-usb-reselect="1" type="button">重选模式</button>';
         if(p.name === 'files') extraBtns += '<button class="btn sm primary" data-open-tab="files" type="button">进入</button>';
@@ -1029,6 +1065,7 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
         var tipText = meta[1] || '设备插件';
         if(p.name === 'eyes') tipText += '。展开「表情风格切换」可切换原厂/凯伦/OLED 等风格，新安装的表情包会自动加入列表。';
         if(p.name === 'radio') tipText += '。停用或卸载后，自定义桌面「收音机」入口会自动隐藏。';
+        if(p.name === 'music') tipText += '。展开「音乐设置」可设置播放模式和 TF 卡自定义音乐文件夹。';
         if(p.name === 'alarm') tipText = '闹钟 / 倒计时 / 定时提醒 / 节日提醒。倒计时支持时、分、秒（最长 7 天）；闹钟重复支持仅一次、每天、工作日、周末，也可点「自定义」勾选星期几；节日提醒会显示距离下一个节日的天数，到节日设定时间提醒。内容语音播报：接入 HA 后到点播报自定义名称；未接入时用内置类型提示音，均不占设备存储。自定义提示音：上传 /var/upgrade/alarm_custom.mp3 或 alarm_custom.wav（WAV 16-bit PCM 或 MP3，建议 16kHz 单声道，≤512KB）后开启开关。语音可添加：设一个明天早上7点的闹钟/倒计时10分钟/提醒我下午3点喝水。';
         if(p.name === 'wakecfg') tipText = '唤醒词设置：主唤醒词用小写拼音和空格（默认 zhi ban zhi ban / 阈值 0.28）；自定义唤醒词英文逗号分隔（如 xiao zhi xiao zhi,ni hao xiao zhi），阈值数量一一对应（如 0.34,0.36），每项 0~1；修改后需重启设备生效；填错可点恢复默认。';
         if(p.name === 'wake_reply') tipText = '唤醒回复：可选人声回复或消息提示音；提示音内置 5 种固定音效，不随机，可试听并切换。卸载插件后自动回退人声回复。';
@@ -1373,6 +1410,29 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
           loadPlugins();
         } else toast('保存失败：' + ((r && r.error) || '未知错误'));
       }catch(e){ btnBusy(btn, false, '保存'); toast('保存失败：' + e.message); }
+    });
+    bind('plgMusicSave', async function(){
+      var btn = $('plgMusicSave'), ta = $('plgMusicFolder'), sel = $('plgMusicMode'), hint = $('plgMusicHint');
+      if(!ta || !sel) return;
+      btnBusy(btn, true, '保存中…');
+      try{
+        var r1 = await getJson('/api/media/tf_folder', jsonOpts('POST', {text: ta.value || ''}));
+        if(r1 && r1.ok === false) throw new Error(r1.error || '文件夹保存失败');
+        if(r1 && typeof r1.text === 'string') ta.value = r1.text;
+        var r2 = await getJson('/api/media/command', jsonOpts('POST', {cmd:'media_mode', mode: sel.value}));
+        if(r2 && r2.ok === false) throw new Error(r2.error || '播放模式保存失败');
+        if(hint) hint.textContent = '已保存 · ' + sel.options[sel.selectedIndex].text + (ta.value ? ' · 自定义文件夹' : ' · 默认文件夹');
+        toast('音乐设置已保存');
+      }catch(e){
+        if(hint) hint.textContent = '保存失败：' + e.message;
+        toast('保存失败：' + e.message);
+      }finally{ btnBusy(btn, false, '保存音乐设置'); }
+    });
+    bind('plgMusicReset', async function(){
+      var ta = $('plgMusicFolder');
+      if(ta) ta.value = '';
+      var btn = $('plgMusicSave');
+      if(btn) btn.click();
     });
     bind('plgWakeSave', async function(){
       var b = $('plgWakeSave');

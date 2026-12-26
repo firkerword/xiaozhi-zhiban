@@ -78,6 +78,7 @@ static char g_media_title[128] = "";
 static char g_media_id[48] = "";
 static char g_media_path[256] = "";
 static int g_media_is_song = 0;
+static volatile int g_media_ended = 0;   /* 自然播完=1，用户停止/切歌/超时=0 */
 static char g_pending_media_title[128] = "";
 static int g_has_pending_media_title = 0;
 
@@ -107,10 +108,11 @@ static void media_write_status(int playing, int paused, int song, int pos, int d
     media_json_escape(g_media_id, eid, sizeof(eid));
     int n = snprintf(buf, sizeof(buf),
                      "{\"ok\":true,\"playing\":%s,\"paused\":%s,\"song\":%s,"
-                     "\"title\":\"%s\",\"id\":\"%s\",\"pos\":%d,\"duration\":%d}\n",
+                     "\"title\":\"%s\",\"id\":\"%s\",\"pos\":%d,\"duration\":%d,\"ended\":%s}\n",
                      playing ? "true" : "false", paused ? "true" : "false",
                      song ? "true" : "false", etitle, eid,
-                     pos < 0 ? 0 : pos, duration < 0 ? 0 : duration);
+                     pos < 0 ? 0 : pos, duration < 0 ? 0 : duration,
+                     (playing || paused) ? "false" : (g_media_ended ? "true" : "false"));
     if (n <= 0) return;
     if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
     snprintf(tmp, sizeof(tmp), "/tmp/sair_media.json.tmp");
@@ -192,6 +194,7 @@ static void *media_play_thread(void *arg)
     int prev_cur = -1;
     int stagnant = 0;
     int total_s = 0;
+    int natural_end = 0;
     int max_iters = ctx->max_seconds > 0 ? ctx->max_seconds * 2 : 60;
     for (int i = 0; i < max_iters; i++)
     {
@@ -210,8 +213,10 @@ static void *media_play_thread(void *arg)
         media_write_status(1, g_media_paused, g_media_is_song, cur_ms / 1000, total_s);
         stagnant = (!g_media_paused && cur_ms == prev_cur) ? stagnant + 1 : 0;
         prev_cur = cur_ms;
-        if (!g_media_paused && stagnant >= 3 && (cur_ms > 0 || i >= 10))
+        if (!g_media_paused && stagnant >= 3 && (cur_ms > 0 || i >= 10)) {
+            natural_end = 1;
             break;
+        }
     }
     pthread_mutex_lock(&g_media_ctrl_mu);
     if (g_media_mp == ctx->mp)
@@ -220,9 +225,10 @@ static void *media_play_thread(void *arg)
     s_f_close(ctx->mp); /* 内含 stop_service, music_player 进程随之退出 */
     g_media_playing = 0;
     g_media_paused = 0;
+    g_media_ended = natural_end;
     pthread_mutex_unlock(&g_media_ctrl_mu);
     media_write_status(0, 0, g_media_is_song, 0, total_s);
-    PLOG_I("PW", "音频播完: %s", ctx->path);
+    PLOG_I("PW", "音频播完: %s (ended=%d)", ctx->path, natural_end);
     free(ctx->path);
     free(ctx);
     return NULL;
@@ -241,6 +247,7 @@ int platform_media_play_file_ex(const char *path, int max_seconds)
             usleep(100 * 1000);
     }
     g_media_stop = 0;
+    g_media_ended = 0;
     if (mp_api_resolve() != 0)
         return -1;
 

@@ -2868,11 +2868,206 @@ static int handle_post_assistant_activate(int fd, const char *body, const char *
     return send_json(fd, 200, "{\"code\":0,\"msg\":\"ok\"}");
 }
 
+
+/* ===== 音乐播放模式 / TF 自定义文件夹（HA 控制台与设备 xclock 共用配置文件） ===== */
+#define XWEBD_MUSIC_MODE_PATH   "/var/upgrade/clock/music_mode.conf"
+#define XWEBD_MUSIC_FOLDER_PATH "/var/upgrade/clock/music_folder.conf"
+
+static int xwebd_read_text(const char *path, char *buf, int cap) {
+    if (!buf || cap <= 0) return -1;
+    buf[0] = '\0';
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) return -1;
+    int n = (int)read(fd, buf, (size_t)(cap - 1));
+    close(fd);
+    if (n < 0) n = 0;
+    buf[n] = '\0';
+    while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ' || buf[n - 1] == '\t'))
+        buf[--n] = '\0';
+    return n;
+}
+
+static int xwebd_write_text_atomic(const char *path, const char *text) {
+    char tmp[256];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t len = text ? strlen(text) : 0;
+    ssize_t w = len ? write(fd, text, len) : 0;
+    close(fd);
+    if (w != (ssize_t)len) { unlink(tmp); return -1; }
+    if (rename(tmp, path) != 0) { unlink(tmp); return -1; }
+    return 0;
+}
+
+static const char *xwebd_music_mode_canon(const char *s) {
+    if (!s) return NULL;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!strcmp(s, "order")) return "order";
+    if (!strcmp(s, "random")) return "random";
+    if (!strcmp(s, "repeat")) return "repeat";
+    if (!strcmp(s, "one")) return "one";
+    return NULL;
+}
+
+static const char *xwebd_music_mode_read(void) {
+    char b[32];
+    if (xwebd_read_text(XWEBD_MUSIC_MODE_PATH, b, sizeof(b)) <= 0) return "order";
+    const char *m = xwebd_music_mode_canon(b);
+    return m ? m : "order";
+}
+
+static int xwebd_trim_copy(const char *s, size_t len, char *out, int cap) {
+    while (len > 0 && (*s == ' ' || *s == '\t')) { s++; len--; }
+    while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r')) len--;
+    if (len >= (size_t)cap) return -1;
+    memcpy(out, s, len);
+    out[len] = '\0';
+    return (int)len;
+}
+
+static int xwebd_folder_line_valid(const char *p) {
+    if (!p || p[0] != '/') return 0;
+    if (strstr(p, "..")) return 0;
+    size_t n = strlen(p);
+    if (n >= 160) return 0;
+    if (strncmp(p, "/mnt/", 5) == 0) return 1;
+    if (strcmp(p, "/var/upgrade/music") == 0 || strncmp(p, "/var/upgrade/music/", 19) == 0) return 1;
+    return 0;
+}
+
+static int xwebd_music_folder_normalize(const char *raw, char *out, int cap, char *err, int errsz) {
+    if (err && errsz > 0) err[0] = '\0';
+    if (!out || cap < 2) return -1;
+    out[0] = '\0';
+    int o = 0, count = 0;
+    const char *p = raw ? raw : "";
+    while (*p) {
+        const char *e = p;
+        while (*e && *e != '\n' && *e != '\r' && *e != ';') e++;
+        char line[200];
+        int len = xwebd_trim_copy(p, (size_t)(e - p), line, sizeof(line));
+        if (len < 0) {
+            if (err) snprintf(err, (size_t)errsz, "文件夹路径过长");
+            return -1;
+        }
+        if (len > 0) {
+            size_t ll = strlen(line);
+            while (ll > 1 && line[ll - 1] == '/') line[--ll] = '\0';
+            if (!xwebd_folder_line_valid(line)) {
+                if (err) snprintf(err, (size_t)errsz, "路径需以 /mnt/ 或 /var/upgrade/music 开头，且不能包含 ..");
+                return -1;
+            }
+            if (count >= 8) {
+                if (err) snprintf(err, (size_t)errsz, "最多设置 8 个文件夹");
+                return -1;
+            }
+            if (o + (int)strlen(line) + (o > 0 ? 2 : 1) >= cap) {
+                if (err) snprintf(err, (size_t)errsz, "路径总长度过长");
+                return -1;
+            }
+            if (o > 0) out[o++] = '\n';
+            memcpy(out + o, line, strlen(line));
+            o += (int)strlen(line);
+            out[o] = '\0';
+            count++;
+        }
+        p = e;
+        while (*p == '\n' || *p == '\r' || *p == ';') p++;
+    }
+    return 0;
+}
+
+static int xwebd_json_text_field(const char *json, const char *key, char *out, int cap) {
+    char pat[64];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return -1;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n') p++;
+    if (*p != '"') return -1;
+    p++;
+    int o = 0;
+    while (*p && *p != '"') {
+        unsigned char c = (unsigned char)*p++;
+        if (c == '\\' && *p) {
+            char e = *p++;
+            if (e == 'n') c = '\n';
+            else if (e == 'r') c = '\r';
+            else if (e == 't') c = '\t';
+            else if (e == 'b') c = '\b';
+            else if (e == 'f') c = '\f';
+            else if (e == 'u') {
+                int cp = 0;
+                for (int k = 0; k < 4 && *p; k++) {
+                    char h = *p++;
+                    int v = (h >= '0' && h <= '9') ? h - '0' : (h >= 'a' && h <= 'f') ? h - 'a' + 10 : (h >= 'A' && h <= 'F') ? h - 'A' + 10 : 0;
+                    cp = (cp << 4) | v;
+                }
+                if (cp >= 0x800) {
+                    if (o + 3 < cap) {
+                        out[o++] = (char)(0xE0 | (cp >> 12));
+                        out[o++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+                        out[o++] = (char)(0x80 | (cp & 0x3F));
+                    }
+                } else if (cp >= 0x80) {
+                    if (o + 2 < cap) {
+                        out[o++] = (char)(0xC0 | (cp >> 6));
+                        out[o++] = (char)(0x80 | (cp & 0x3F));
+                    }
+                } else c = (char)cp;
+                continue;
+            } else c = (unsigned char)e;
+        }
+        if (o + 1 < cap) out[o++] = (char)c;
+    }
+    out[o] = '\0';
+    return 0;
+}
+
+static int handle_get_media_tf_folder(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    char text[1400];
+    if (xwebd_read_text(XWEBD_MUSIC_FOLDER_PATH, text, sizeof(text)) < 0) text[0] = '\0';
+    char esc[2800];
+    json_escape(text, esc, sizeof(esc));
+    char out[3200];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"text\":\"%s\"}", esc);
+    return send_json(fd, 200, out);
+}
+
+static int handle_post_media_tf_folder(int fd, const char *body, const char *query) {
+    (void)query;
+    if (!body || !*body) return send_error(fd, 400, "Empty request body");
+    char raw[1400] = "";
+    if (xwebd_json_text_field(body, "text", raw, sizeof(raw)) != 0)
+        return send_error(fd, 400, "Missing text");
+    char norm[1200], err[160];
+    if (xwebd_music_folder_normalize(raw, norm, sizeof(norm), err, sizeof(err)) != 0)
+        return send_error(fd, 400, err[0] ? err : "Invalid folder");
+    int rc = 0;
+    if (norm[0]) {
+        char withnl[1204];
+        snprintf(withnl, sizeof(withnl), "%s\n", norm);
+        rc = xwebd_write_text_atomic(XWEBD_MUSIC_FOLDER_PATH, withnl);
+    } else {
+        unlink(XWEBD_MUSIC_FOLDER_PATH);
+    }
+    if (rc != 0) return send_error(fd, 500, "Failed to save folder");
+    XLOG_I(TAG, "TF 音乐文件夹已更新 (%d 个)", norm[0] ? 1 : 0);
+    char esc[2800];
+    json_escape(norm, esc, sizeof(esc));
+    char out[3200];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"text\":\"%s\"}", esc);
+    return send_json(fd, 200, out);
+}
+
 /* ===== 媒体播放控制（HA 控制台设备播放器使用） ===== */
 static int handle_get_media_status(int fd, const char *body, const char *query) {
     (void)body; (void)query;
     char buf[1024];
     int n = 0;
+    const char *mode = xwebd_music_mode_read();
     int h = open("/tmp/sair_media.json", O_RDONLY);
     if (h >= 0) {
         n = (int)read(h, buf, sizeof(buf) - 1);
@@ -2881,11 +3076,21 @@ static int handle_get_media_status(int fd, const char *body, const char *query) 
     if (n > 0) {
         buf[n] = '\0';
         while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) buf[--n] = '\0';
-        if (n > 2 && buf[0] == '{')
+        if (n > 2 && buf[0] == '{') {
+            if (buf[n - 1] == '}') {
+                char out[1280];
+                int m = snprintf(out, sizeof(out), "%.*s,\"mode\":\"%s\"}", n - 1, buf, mode);
+                if (m > 0 && m < (int)sizeof(out))
+                    return send_response(fd, 200, "application/json", out, m);
+            }
             return send_response(fd, 200, "application/json", buf, n);
+        }
     }
-    const char *idle = "{\"ok\":true,\"playing\":false,\"paused\":false,\"song\":false,\"title\":\"\",\"id\":\"\",\"pos\":0,\"duration\":0}";
-    return send_response(fd, 200, "application/json", (char *)idle, (int)strlen(idle));
+    char idle[320];
+    snprintf(idle, sizeof(idle),
+             "{\"ok\":true,\"playing\":false,\"paused\":false,\"song\":false,\"title\":\"\",\"id\":\"\",\"pos\":0,\"duration\":0,\"ended\":false,\"mode\":\"%s\"}",
+             mode);
+    return send_response(fd, 200, "application/json", idle, (int)strlen(idle));
 }
 
 static int handle_post_media_command(int fd, const char *body, const char *query) {
@@ -2894,6 +3099,21 @@ static int handle_post_media_command(int fd, const char *body, const char *query
     char cmd[32] = "";
     if (parse_json_str(body, "cmd", cmd, sizeof(cmd)) != 0 || !cmd[0])
         return send_error(fd, 400, "Missing cmd");
+    if (strcmp(cmd, "media_mode") == 0) {
+        char mode_in[24] = "";
+        if (parse_json_str(body, "mode", mode_in, sizeof(mode_in)) != 0 || !mode_in[0])
+            return send_error(fd, 400, "Missing mode");
+        const char *canon = xwebd_music_mode_canon(mode_in);
+        if (!canon) return send_error(fd, 400, "Invalid mode");
+        char line[32];
+        snprintf(line, sizeof(line), "%s\n", canon);
+        if (xwebd_write_text_atomic(XWEBD_MUSIC_MODE_PATH, line) != 0)
+            return send_error(fd, 500, "Failed to save mode");
+        XLOG_I(TAG, "音乐播放模式: %s", canon);
+        char out[64];
+        snprintf(out, sizeof(out), "{\"ok\":true,\"mode\":\"%s\"}", canon);
+        return send_json(fd, 200, out);
+    }
     char cmd_json[1024];
     int len = -1;
     if (strcmp(cmd, "media_toggle") == 0 || strcmp(cmd, "media_stop") == 0) {
@@ -3162,6 +3382,8 @@ static const route_t g_routes[] = {
     {"POST",   "/api/assistant/activate",     handle_post_assistant_activate},
     {"GET",    "/api/media/status",           handle_get_media_status},
     {"POST",   "/api/media/command",          handle_post_media_command},
+    {"GET",    "/api/media/tf_folder",        handle_get_media_tf_folder},
+    {"POST",   "/api/media/tf_folder",        handle_post_media_tf_folder},
     {"POST",   "/api/assistant/uninstall",   handle_post_assistant_uninstall},
     {"POST",   "/api/assistant/logs/clear",  handle_post_assistant_logs_clear},
     {"POST",   "/api/self-update",           handle_post_self_update},
