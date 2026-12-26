@@ -12994,18 +12994,17 @@ static void radio_station_freq_text(const radio_station_t *st, char *out, int ou
     snprintf(out, out_sz, "网络直播");
 }
 
-static void radio_draw_nav_button(int x, int y, int w, int h, int dir, const char *label)
+static void radio_draw_nav_button(int x, int y, int w, int h, int dir)
 {
     ui_round_panel(x, y, w, h, 18, RGB565(222, 238, 255), RGB565(96, 168, 250));
-    int acx = x + w / 2, acy = y + 23;
-    for (int dy = -10; dy <= 10; dy++) {
+    int acx = x + w / 2, acy = y + h / 2;
+    for (int dy = -13; dy <= 13; dy++) {
         int ady = dy < 0 ? -dy : dy;
-        int ww = 20 - (ady * 20) / 10;
+        int ww = 26 - (ady * 26) / 13;
         if (ww <= 0) continue;
-        int bx = (dir < 0) ? (acx + 10 - ww) : (acx - 10);
+        int bx = (dir < 0) ? (acx + 13 - ww) : (acx - 13);
         ui_fill_rect(bx, acy + dy, ww, 1, RGB565(58, 138, 238));
     }
-    ui_draw_text_centered(x + w / 2, y + 40, label, 14, RGB565(34, 50, 84));
 }
 
 static void radio_dial_colors(uint16_t *ring_bg, uint16_t *ring_fg)
@@ -13179,8 +13178,8 @@ static void render_radio_page(void)
         ui_fill_circle(cx, cy, 64, c_card);
         radio_draw_dial_inner(cx, cy, mono_ms());
     }
-    radio_draw_nav_button(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, -1, "上一台");
-    radio_draw_nav_button(RADIO_BTN_NEXT_X, RADIO_BTN_NEXT_Y, RADIO_BTN_NEXT_W, RADIO_BTN_NEXT_H, 1, "下一台");
+    radio_draw_nav_button(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, -1);
+    radio_draw_nav_button(RADIO_BTN_NEXT_X, RADIO_BTN_NEXT_Y, RADIO_BTN_NEXT_W, RADIO_BTN_NEXT_H, 1);
 
     {
         uint16_t play_bg = c_mint_soft, play_border = c_mint;
