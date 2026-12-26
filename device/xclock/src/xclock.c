@@ -9220,7 +9220,6 @@ static void release_fb_and_font(void)
         close(g_fb_fd);
         g_fb_fd = -1;
     }
-    ui_font_release();
 }
 
 /* 退出自定义 HOME 并恢复 launcher 运行。
@@ -10643,23 +10642,18 @@ static int xwplug_local_call(const char *plugin, const char *path, char *resp, i
     return ok ? 0 : -1;
 }
 
-static void render_home_page(void)
+/* 只刷新顶栏左侧的时间/天气区域：HOME 每秒走时不再整页重绘，避免滑动切页被卡住 */
+static void render_home_clock_weather(void)
 {
     if (!g_page) return;
-    /* 柔和淡紫蓝渐变背景 */
-    for (int y = 0; y < LS_H; y++) {
-        int r = 228 + (244 - 228) * y / (LS_H - 1);
-        int g = 232 + (238 - 232) * y / (LS_H - 1);
-        int b = 250;
-        ui_fill_rect(0, y, LS_W, 1, RGB565(r, g, b));
-    }
-    ui_fill_circle(74, 438, 150, RGB565(222, 236, 252));
-    ui_fill_circle(730, 436, 150, RGB565(232, 238, 252));
-    ui_fill_circle(570, 46, 70, RGB565(238, 232, 250));
-
     uint16_t c_ink = RGB565(34, 50, 84);
     uint16_t c_dim = RGB565(92, 104, 136);
-
+    /* 背景渐变局部重绘（x=20..500 不覆盖右上装饰圆与电池/WiFi） */
+    for (int y = 0; y < 84; y++) {
+        int r = 228 + (244 - 228) * y / (LS_H - 1);
+        int g = 232 + (238 - 232) * y / (LS_H - 1);
+        ui_fill_rect(20, y, 480, 1, RGB565(r, g, 250));
+    }
     time_t tt = time(NULL);
     time_t local = (time_t)((long long)tt + (long long)g_cfg.utc_offset * 3600);
     struct tm tmv;
@@ -10668,7 +10662,6 @@ static void render_home_page(void)
     snprintf(timebuf, sizeof(timebuf), "%02d:%02d:%02d", tmv.tm_hour, tmv.tm_min, tmv.tm_sec);
     ui_draw_text_centered(400, 19, timebuf, 34, c_ink);
 
-    /* 天气：与电池/WiFi 同一行，统一字体大小 */
     char city[48] = "", cond[32] = "", temp[24] = "", hum[16] = "";
     int wvalid = 0, wcode = -1;
     pthread_mutex_lock(&g_weather_mutex);
@@ -10692,6 +10685,35 @@ static void render_home_page(void)
     } else {
         ui_draw_text(86, 26, "正在获取天气…", 16, c_dim);
     }
+}
+
+static void render_home_time_only(void)
+{
+    if (!g_fb) return;
+    int page = (g_clock_front >= 0) ? g_clock_front : 0;
+    fb_select_page(page);
+    render_home_clock_weather();
+    g_home_last_tick_ms = mono_ms();
+}
+
+static void render_home_page(void)
+{
+    if (!g_page) return;
+    /* 柔和淡紫蓝渐变背景 */
+    for (int y = 0; y < LS_H; y++) {
+        int r = 228 + (244 - 228) * y / (LS_H - 1);
+        int g = 232 + (238 - 232) * y / (LS_H - 1);
+        int b = 250;
+        ui_fill_rect(0, y, LS_W, 1, RGB565(r, g, b));
+    }
+    ui_fill_circle(74, 438, 150, RGB565(222, 236, 252));
+    ui_fill_circle(730, 436, 150, RGB565(232, 238, 252));
+    ui_fill_circle(570, 46, 70, RGB565(238, 232, 250));
+
+    uint16_t c_ink = RGB565(34, 50, 84);
+    uint16_t c_dim = RGB565(92, 104, 136);
+
+    render_home_clock_weather();
 
     /* 右上状态栏：WiFi + 电池 + 电量，统一高度与字号 */
     int wifi = read_wifi_connected();
@@ -15956,15 +15978,19 @@ int main(int argc, char **argv)
                             pct, charging, g_pwr_low, g_pwr_critical, eb);
                 }
                 int secChanged = !low_power_now && second != g_home_render_sec;
-                if (minute != g_home_render_min || secChanged ||
-                    dateKey != g_home_render_date ||
-                    pct != g_home_render_pct || wifi != g_home_render_wifi) {
+                int need_full = (minute != g_home_render_min ||
+                                 dateKey != g_home_render_date ||
+                                 pct != g_home_render_pct || wifi != g_home_render_wifi);
+                if (need_full) {
                     g_home_render_min = minute;
                     g_home_render_sec = second;
                     g_home_render_date = dateKey;
                     g_home_render_pct = pct;
                     g_home_render_wifi = wifi;
                     render_home_ui();
+                } else if (secChanged) {
+                    g_home_render_sec = second;
+                    render_home_time_only();
                 } else {
                     g_home_render_sec = second;
                 }
