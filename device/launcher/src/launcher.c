@@ -20,6 +20,7 @@
 #include <sys/prctl.h>
 #include <mqueue.h>
 #include <fcntl.h>
+#include <ucontext.h>
 
 #define CMD_FILE   "/tmp/xclock_launcher_cmd"
 #define DONE_FILE  "/tmp/xclock_launcher_done"
@@ -38,6 +39,12 @@ extern int unregister_srv_dispatcher(const char *name);
 extern int applib_run_module(const char *name);
 
 static volatile sig_atomic_t g_wake_tick = 0;
+
+/* 原厂 launcher 导出的符号：libcommonui.so / 官方模块(setting.so 等)依赖 */
+int check_lock_state(void)
+{
+    return access("/mnt/udisk/disable_device.log", R_OK | W_OK) == 0 ? 1 : 0;
+}
 
 static void on_wake_signal(int sig)
 {
@@ -70,6 +77,29 @@ static void launcher_log(const char *fmt, ...)
     fclose(f);
 }
 
+static void on_fatal_signal(int sig, siginfo_t *si, void *uctx)
+{
+    ucontext_t *uc = (ucontext_t *)uctx;
+    FILE *f = fopen(LOG_FILE, "a");
+    if (f) {
+        fprintf(f, "[launcher] FATAL sig=%d addr=%p pc=%08lx lr=%08lx sp=%08lx\n",
+                sig, si ? si->si_addr : NULL,
+                uc ? (unsigned long)uc->uc_mcontext.arm_pc : 0UL,
+                uc ? (unsigned long)uc->uc_mcontext.arm_lr : 0UL,
+                uc ? (unsigned long)uc->uc_mcontext.arm_sp : 0UL);
+        fclose(f);
+    }
+    FILE *m = fopen("/proc/self/maps", "r");
+    f = fopen(LOG_FILE, "a");
+    if (m && f) {
+        char line[256];
+        while (fgets(line, sizeof(line), m)) fputs(line, f);
+    }
+    if (m) fclose(m);
+    if (f) fclose(f);
+    _exit(128 + sig);
+}
+
 static void write_marker(const char *path, int value)
 {
     FILE *f = fopen(path, "w");
@@ -80,8 +110,10 @@ static void write_marker(const char *path, int value)
 
 static void setup_applib(int argc, char **argv)
 {
+    int r = -999;
     if (!is_applib_inited())
-        applib_init(argc, argv);
+        r = applib_init(argc, argv);
+    launcher_log("[launcher] applib init r=%d inited=%d argc=%d argv0=%s", r, is_applib_inited(), argc, argv && argv[0] ? argv[0] : "(null)");
     register_sys_dispatcher(sys_disp);
     register_srv_dispatcher(srv_disp);
 }
@@ -89,6 +121,16 @@ static void setup_applib(int argc, char **argv)
 int main(int argc, char **argv)
 {
     signal(SIGPIPE, SIG_IGN);
+    {
+        struct sigaction fa;
+        memset(&fa, 0, sizeof(fa));
+        fa.sa_sigaction = on_fatal_signal;
+        sigemptyset(&fa.sa_mask);
+        fa.sa_flags = SA_SIGINFO;
+        sigaction(SIGSEGV, &fa, NULL);
+        sigaction(SIGBUS, &fa, NULL);
+        sigaction(SIGABRT, &fa, NULL);
+    }
     setup_applib(argc, argv);
     struct sigaction sa;
     memset(&sa, 0, sizeof(sa));

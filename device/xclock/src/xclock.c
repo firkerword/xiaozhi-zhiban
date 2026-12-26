@@ -372,6 +372,15 @@ static int g_alarm_from_home = 0;
 static int g_alarm_from_clock = 0;
 static int g_settings_from_home = 0;
 static uint64_t g_startup_ms = 0;
+static uint64_t g_boot_quiet_until_ms = 0; /* 开机阶段过滤原厂 sair 瞬态触发 */
+static int g_boot_active = 0;
+static uint64_t g_boot_start_ms = 0;
+static uint64_t g_boot_done_ms = 0;
+static uint64_t g_boot_last_frame_ms = 0;
+static int g_boot_front = -1;
+static int g_net_prompt_done = 0;
+static uint64_t g_net_prompt_check_ms = 0;
+static int g_net_prompt_tries = 0;
 static uint64_t g_home_last_activity_ms = 0;
 static uint64_t g_home_guard_ms = 0;
 static uint64_t g_home_msg_until_ms = 0;
@@ -380,6 +389,11 @@ static uint64_t g_home_last_tick_ms = 0;
 static char g_home_msg[96] = "";
 #define LAUNCHER_ALT_READY "/tmp/xclock_launcher_ready"
 #define LAUNCHER_ALT_CMD   "/tmp/xclock_launcher_cmd"
+#define BOOT_ANIM_MARKER   "/tmp/xclock_boot_anim_done"
+#define BOOT_ANIM_MIN_MS   3200ull
+#define BOOT_ANIM_MAX_MS   6500ull
+#define BOOT_ANIM_HARD_MS  10000ull
+#define PROMPT_HELPER_PATH "/var/upgrade/batt_prompt"
 static int launcher_alt_mode(void) { return access(LAUNCHER_ALT_READY, F_OK) == 0; }
 static void launcher_alt_launch(const char *app)
 {
@@ -10848,6 +10862,32 @@ static int home_launcher_app_active(void)
     return active;
 }
 
+/* 仅统计用户手工打开的原厂界面模块(setting/wechat/browser 等)，不含语音 wiki 场景。
+ * wiki 可能在语音结束后仍驻留，不能因此阻止待机时钟。 */
+static int home_launcher_official_active(void)
+{
+    int pid = find_pid_by_comm("launcher");
+    if (pid <= 0) return 0;
+    char path[64];
+    snprintf(path, sizeof(path), "/proc/%d/maps", pid);
+    FILE *fp = fopen(path, "r");
+    if (!fp) return 0;
+    char line[512];
+    int active = 0;
+    while (fgets(line, sizeof(line), fp)) {
+        char *p = strstr(line, "/usr/lib/");
+        if (!p) continue;
+        if (!strstr(p, ".so")) continue;
+        char *base = strrchr(p, '/');
+        base = base ? base + 1 : p;
+        if (strncmp(base, "lib", 3) == 0) continue;
+        if (strncmp(base, "wiki.so", 7) == 0) continue;
+        active = 1; break;
+    }
+    fclose(fp);
+    return active;
+}
+
 static void home_launch_official(const char *app)
 {
     log_msg("home launch official app: %s", app);
@@ -10947,6 +10987,253 @@ static void home_launch_official(const char *app)
     set_backlight_on();
 }
 
+/* ---------------- 开机自绘动画 + 联网提示音 ---------------- */
+static int sair_voice_confirmed(uint64_t now, int sair_active)
+{
+    if (!sair_active) return 0;
+    if (g_sim_wake) return 1;
+    if (now < g_boot_quiet_until_ms) {
+        uint64_t dur = (g_sair_active_since_ms && now > g_sair_active_since_ms)
+                     ? now - g_sair_active_since_ms : 0;
+        return dur >= 650;
+    }
+    return 1;
+}
+
+static void boot_anim_render(uint64_t now, int progress)
+{
+    if (!g_fb) return;
+    int back = (g_boot_front >= 0) ? (g_boot_front ^ 1) : 0;
+    fb_select_page(back);
+    uint64_t el = (now >= g_boot_start_ms) ? (now - g_boot_start_ms) : 0;
+
+    fill_vertical(RGB565(5, 11, 32), RGB565(7, 27, 46));
+
+    for (int i = 0; i < 46; i++) {
+        uint32_t s = 0x9e3779b9u * (uint32_t)(i + 1) + 0x13579bdfu;
+        int x = (int)((s >> 16) % LS_W);
+        s = s * 1664525u + 1013904223u;
+        int y = 8 + (int)((s >> 16) % 360);
+        int ph = ((int)(el / 55) + i * 13) & 63;
+        int tw = isin_turn(ph);
+        int a = 70 + (tw + 1000) * 150 / 2000;
+        blend_ls_px(x, y, RGB565(190, 228, 255), a);
+        if (a > 185) {
+            blend_ls_px(x + 1, y, RGB565(190, 228, 255), a / 3);
+            blend_ls_px(x - 1, y, RGB565(190, 228, 255), a / 3);
+            blend_ls_px(x, y + 1, RGB565(190, 228, 255), a / 3);
+            blend_ls_px(x, y - 1, RGB565(190, 228, 255), a / 3);
+        }
+    }
+    draw_ribbon(398, 15, 2, (int)((el / 170) % 64), 7, RGB565(58, 168, 226), 38, 6, 1);
+
+    int open = 255;
+    if (el < 140) open = 0;
+    else if (el < 640) {
+        int t = (int)((el - 140) * 255 / 500);
+        open = t * t * (3 * 255 - 2 * t) / (255 * 255);
+    }
+    if (el > 1900 && el < 2060) {
+        int b = (int)((el - 1900) * 255 / 160);
+        int tri = b < 128 ? b : 255 - b;
+        open = open * tri / 128;
+    }
+    if (open < 0) open = 0;
+    if (open > 255) open = 255;
+
+    int look = isin_turn((int)((el / 480) & 63)) * 14 / 1000;
+    int ey = 198, ew = 120, eh = 18 + 120 * open / 255;
+    int cxl = 400 - 83 + look, cxr = 400 + 83 + look;
+    int pulse = (isin_turn((int)((el / 260) & 63)) + 1000) / 2;
+    uint16_t eye_col = rgb_mix565(RGB565(64, 196, 232), RGB565(142, 248, 255), 140 + pulse * 80 / 1000);
+
+    ui_fill_round_rect(400 - 190, ey - 96, 380, 192, 78, RGB565(9, 26, 48));
+    int er = eh > 70 ? 44 : eh / 2;
+    if (er < 2) er = 2;
+    ui_fill_round_rect(cxl - ew / 2, ey - eh / 2, ew, eh, er, eye_col);
+    ui_fill_round_rect(cxr - ew / 2, ey - eh / 2, ew, eh, er, eye_col);
+    if (open > 140) {
+        int hy = ey - eh / 2 + 28;
+        ui_fill_circle(cxl - 18, hy, 11, RGB565(228, 250, 255));
+        ui_fill_circle(cxr - 18, hy, 11, RGB565(228, 250, 255));
+        ui_fill_circle(cxl - 18, hy, 5, RGB565(255, 255, 255));
+        ui_fill_circle(cxr - 18, hy, 5, RGB565(255, 255, 255));
+    }
+    ui_fill_circle(cxl - 64, ey + 50, 9, RGB565(74, 54, 96));
+    ui_fill_circle(cxr + 64, ey + 50, 9, RGB565(74, 54, 96));
+
+    ui_draw_text_centered(400, 316, "小智智伴", 28, RGB565(222, 242, 255));
+    ui_draw_text_centered(400, 354, "正在启动", 15, RGB565(120, 162, 192));
+
+    int bx = 300, by = 408, bw = 200, bh = 8;
+    ui_fill_round_rect(bx, by, bw, bh, 4, RGB565(22, 48, 70));
+    if (progress < 0) progress = 0;
+    if (progress > 255) progress = 255;
+    int pw = 16 + (bw - 16) * progress / 255;
+    if (pw > bh) ui_fill_round_rect(bx, by, pw, bh, 4, RGB565(90, 220, 245));
+
+    fb_write_pan_page(back);
+    g_boot_front = back;
+    g_clock_front = back;
+}
+
+static void boot_anim_begin(void)
+{
+    if (!home_enabled()) return;
+    if (access(BOOT_ANIM_MARKER, F_OK) == 0) return;
+    if (fb_open() != 0) return;
+    fb_backup_free();
+    g_boot_active = 1;
+    g_boot_start_ms = mono_ms();
+    g_boot_done_ms = 0;
+    g_boot_last_frame_ms = g_boot_start_ms;
+    g_boot_front = fb_read_pan_page();
+    if (g_boot_front < 0) g_boot_front = 0;
+    g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
+    if (g_saved_brightness <= 0) g_saved_brightness = 400;
+    write_sysfs_int(BL_BRIGHTNESS, power_effective_bright(g_saved_brightness));
+    write_sysfs_int(BL_POWER, 0);
+    set_key_backlight(1);
+    g_clock_front = g_boot_front;
+    boot_anim_render(g_boot_start_ms, 0);
+    log_msg("boot animation start");
+}
+
+static void boot_anim_tick(uint64_t now)
+{
+    if (!g_boot_active) return;
+    uint64_t el = now >= g_boot_start_ms ? now - g_boot_start_ms : 0;
+    int lpid = find_pid_by_comm("launcher");
+    int launcher_ready = (lpid > 0 && launcher_alt_mode() && !home_launcher_app_active());
+    int inputs_ready = (g_in_count >= 1);
+    int wifi_up = read_wifi_connected();
+
+    if (el >= BOOT_ANIM_HARD_MS) {
+        g_boot_active = 0;
+        int mfd = open(BOOT_ANIM_MARKER, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (mfd >= 0) close(mfd);
+        g_boot_done_ms = now;
+        g_last_activity_ms = now;
+        g_home_official_seen = 0;
+        log_msg("boot animation timeout (%llums): launcher_ready=%d inputs=%d wifi=%d",
+                (unsigned long long)el, launcher_ready, g_in_count, wifi_up);
+        return;
+    }
+
+    int ready = (el >= BOOT_ANIM_MIN_MS && inputs_ready && launcher_ready &&
+                 (wifi_up || el >= BOOT_ANIM_MAX_MS));
+    int progress;
+    if (el >= BOOT_ANIM_MIN_MS)
+        progress = 210 + (int)((el - BOOT_ANIM_MIN_MS) * 40 / (BOOT_ANIM_MAX_MS - BOOT_ANIM_MIN_MS));
+    else
+        progress = (int)(el * 210 / BOOT_ANIM_MIN_MS);
+    if (progress > 235) progress = 235;
+    if (ready) progress = 255;
+    if (ready || now - g_boot_last_frame_ms >= 50) {
+        g_boot_last_frame_ms = now;
+        boot_anim_render(now, progress);
+    }
+    if (ready) {
+        g_boot_active = 0;
+        int mfd = open(BOOT_ANIM_MARKER, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (mfd >= 0) close(mfd);
+        g_boot_done_ms = now;
+        g_last_activity_ms = now;
+        g_home_official_seen = 0;
+        g_voice_end_ms = 0;
+        g_tap_pending = 0;
+        g_abs_tap_ready = 0;
+        g_abs_tap_armed = 0;
+        g_abs_active = 0;
+        g_abs_fired = 0;
+        g_key_input = 0;
+        g_last_key_code = 0;
+        int hr = enter_home("boot");
+        log_msg("boot animation done in %llums (wifi=%d launcher=%d inputs=%d) -> enter_home=%d",
+                (unsigned long long)el, wifi_up, lpid, g_in_count, hr);
+        if (hr != 0) {
+            g_state = ST_NORMAL;
+            g_last_activity_ms = now;
+        }
+    }
+}
+
+static void boot_pick_prompt_audio(int *is_file, char *out, size_t outsz)
+{
+    if (is_file) *is_file = 0;
+    if (!out || outsz == 0) return;
+    out[0] = '\0';
+    int tone = 1;
+    FILE *f = fopen("/var/upgrade/xwplug_wake_reply.conf", "r");
+    if (f) {
+        char line[128];
+        while (fgets(line, sizeof(line), f)) {
+            if (strncmp(line, "tone=", 5) == 0) tone = atoi(line + 5);
+        }
+        fclose(f);
+    }
+    if (tone < 1 || tone > 5) tone = 1;
+    for (int i = 0; i < 5; i++) {
+        int t = (tone - 1 + i) % 5 + 1;
+        snprintf(out, outsz, "/var/upgrade/wake_tones/tone_%d.mp3", t);
+        if (access(out, R_OK) == 0) return;
+    }
+    snprintf(out, outsz, "/usr/local/resource/key_tones/keytone1.wav");
+    if (is_file) *is_file = 1;
+}
+
+static int spawn_prompt_helper(int is_file, const char *path)
+{
+    if (access(PROMPT_HELPER_PATH, X_OK) != 0) return -1;
+    pid_t p = fork();
+    if (p < 0) return -1;
+    if (p == 0) {
+        pid_t q = fork();
+        if (q == 0) {
+            for (int fd = 3; fd < 128; fd++) close(fd);
+            int n = open("/dev/null", O_RDWR);
+            if (n >= 0) {
+                dup2(n, 0);
+                dup2(n, 1);
+                dup2(n, 2);
+                if (n > 2) close(n);
+            }
+            execl(PROMPT_HELPER_PATH, "batt_prompt", is_file ? "file" : "mp3", path, (char *)NULL);
+            _exit(127);
+        }
+        _exit(q < 0 ? 1 : 0);
+    }
+    int st = 0;
+    while (waitpid(p, &st, 0) < 0 && errno == EINTR) {}
+    return 0;
+}
+
+static void net_prompt_tick(uint64_t now, int sair_active)
+{
+    if (g_net_prompt_done || g_boot_active || g_boot_done_ms == 0) return;
+    if (now - g_boot_done_ms < 800 || now < g_net_prompt_check_ms) return;
+    g_net_prompt_check_ms = now + 400;
+    if (g_state != ST_HOME && g_state != ST_NORMAL) return;
+    if (g_state == ST_NORMAL && home_launcher_app_active()) return;
+    if (!g_sair_idle || sair_active || g_voice_end_ms) return;
+    if (!read_wifi_connected()) return;
+    int is_file = 0;
+    char path[160];
+    boot_pick_prompt_audio(&is_file, path, sizeof(path));
+    if (!path[0] || access(path, R_OK) != 0) {
+        g_net_prompt_done = 1;
+        log_msg("net prompt: no existing tone file");
+        return;
+    }
+    if (spawn_prompt_helper(is_file, path) == 0) {
+        g_net_prompt_done = 1;
+        log_msg("net connected -> play prompt %s", path);
+    } else if (++g_net_prompt_tries >= 3) {
+        g_net_prompt_done = 1;
+        log_msg("net prompt: helper unavailable: %s", PROMPT_HELPER_PATH);
+    }
+}
+
 static void home_handle_tap(int tx, int ty)
 {
     g_home_last_activity_ms = mono_ms();
@@ -10966,6 +11253,7 @@ static void home_handle_tap(int tx, int ty)
     const home_tile_t *t = &g_home_tiles[g_home_page & 1][vis[idx]];
     switch (t->icon) {
     case 0:
+        g_boot_quiet_until_ms = 0;
         log_msg("home tap find-xiaozhi -> trigger assistant wake (keep HOME until sair active)");
         touch_wakeup_trigger();
         break;
@@ -14600,6 +14888,7 @@ int main(int argc, char **argv)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     g_startup_ms = mono_ms();
+    g_boot_quiet_until_ms = g_startup_ms + 12000;
     log_msg("xclock starting (pid=%d)", (int)getpid());
     home_weather_start();
     load_config();
@@ -14620,18 +14909,22 @@ int main(int argc, char **argv)
                 }
             }
         }
-        if (read_file_int(BL_POWER, 0) != 0) {
-            g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
-            if (g_saved_brightness <= 0) g_saved_brightness = 400;
-            fb_show_page0();
-            write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
-            write_sysfs_int(BL_POWER, 0);
-            set_key_backlight(1);
-            log_msg("recover: restored backlight and fb page0");
+        {
+            int boot_pending = (home_enabled() && access(BOOT_ANIM_MARKER, F_OK) != 0);
+            if (read_file_int(BL_POWER, 0) != 0) {
+                g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
+                if (g_saved_brightness <= 0) g_saved_brightness = 400;
+                if (!boot_pending) fb_show_page0();
+                write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
+                write_sysfs_int(BL_POWER, 0);
+                set_key_backlight(1);
+                log_msg("recover: restored backlight%s", boot_pending ? " (boot animation pending)" : " and fb page0");
+            }
         }
     }
 
     if (read_file_int(BL_POWER, 0) == 0) set_key_backlight(1);
+    boot_anim_begin();
     open_input_devices();
     if (g_in_count == 0) log_msg("warning: no input devices opened");
     web_server_start();
@@ -14904,8 +15197,14 @@ int main(int argc, char **argv)
             }
         }
 
+        net_prompt_tick(now, sair_active);
         if (g_state == ST_NORMAL) {
-            if (launcher_alt_mode() && sair_active && !g_sleep_active) {
+            if (g_boot_active) {
+                boot_anim_tick(now);
+                wait_for_events(20);
+                continue;
+            }
+            if (launcher_alt_mode() && sair_voice_confirmed(now, sair_active) && !g_sleep_active) {
                 static uint64_t s_wiki_kick_ms = 0;
                 if (!home_launcher_app_active() && now - s_wiki_kick_ms >= 1000) {
                     s_wiki_kick_ms = now;
@@ -15046,6 +15345,18 @@ int main(int argc, char **argv)
                 }
             }
 
+            /* 官方应用模块(setting/wechat/browser...)在前台时不要进入待机时钟：
+             * 否则会 SIGSTOP 正在运行的 launcher，时钟覆盖官方界面且退出后状态错乱。 */
+            int official_ui_active = home_enabled() ? home_launcher_official_active() : 0;
+            if (official_ui_active) {
+                g_home_official_seen = 1;
+                g_last_activity_ms = now;
+                /* 保持 msg_server 屏幕计时器不过期，避免原厂应用使用中被外部息屏打断 */
+                if (now - g_last_screen_timer_reset_ms >= 10000) {
+                    g_last_screen_timer_reset_ms = now;
+                    msg_server_send_cmd(0x2c2e);
+                }
+            }
             if (g_cfg.enabled && g_sair_idle && !sair_active && !g_alarm_resume_pending) {
                 /* 语音结束优先回到时钟(默认 2s 后), 其余无操作达到 IDLE_SEC 自动进入;
                  * 必须在自定义 HOME 自动进入之前判断, 否则语音结束会被 HOME 分支
@@ -15056,7 +15367,7 @@ int main(int argc, char **argv)
                 int voice_end_due = (g_voice_end_ms != 0 &&
                     now - g_voice_end_ms >= voice_end_wait);
                 if (voice_end_due ||
-                    now - g_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
+                    (!official_ui_active && now - g_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull)) {
                     int r = enter_clock(voice_end_due ? "voice-end" : "idle");
                     if (r == 0) {
                         g_voice_end_ms = 0;
@@ -15224,7 +15535,7 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
-            if (sair_active || g_sim_wake) {
+            if (sair_voice_confirmed(now, sair_active) || g_sim_wake) {
                 const char *why = sair_active ? "voice" : "signal";
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
@@ -15329,7 +15640,7 @@ int main(int argc, char **argv)
                 if (enter_clock("web-show") != 0) home_set_msg("进入时钟失败");
                 else { load_config(); continue; }
             }
-            if (sair_active) {
+            if (sair_voice_confirmed(now, sair_active)) {
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 g_home_last_activity_ms = now;
@@ -15400,6 +15711,7 @@ int main(int argc, char **argv)
                         log_msg("home volume key=%d -> %d (%d%%)", key_code, nv, pv);
                     }
                 } else if (key_input && key_code == GOODIX_KEY_WAKE) {
+                    g_boot_quiet_until_ms = 0;
                     log_msg("home wake key=%d -> trigger assistant wake (keep HOME until sair active)", key_code);
                     touch_wakeup_trigger();
                 } else if (key_input) {
@@ -16085,7 +16397,7 @@ int main(int argc, char **argv)
                 }
                 continue;
             }
-            if (sair_active || g_sim_wake) {
+            if (sair_voice_confirmed(now, sair_active) || g_sim_wake) {
                 const char *why = sair_active ? "voice" : "signal";
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
@@ -16122,7 +16434,7 @@ int main(int argc, char **argv)
                 }
                 continue;
             }
-            if (sair_active || g_sim_wake) {
+            if (sair_voice_confirmed(now, sair_active) || g_sim_wake) {
                 g_sim_wake = 0;
                 g_voice_end_ms = 0;
                 leave_clock_to_voice_wake("voice-in-settings");

@@ -30,7 +30,7 @@ Windows：双击 tool.bat（自动检测/安装 Python），或 python tool.py
 Linux/macOS：python3 tool.py
 ```
 
-菜单按新手操作顺序排列：**1. 一键刷机**（首次安装/完整重装，新手推荐）、**2. 一键更新**（无线热升级，无需重启）、**3. 异常修复**（语音唤醒没反应 / 固件反复重启一键诊断修复）、**4. 设备检查/诊断**（连接/版本/空间/唤醒授权与唤醒词只读检查）、**5. 设置设备 IP**、**6. 帮助**、**0. 退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`、`python tool.py repair --host <设备IP>`。
+菜单按新手操作顺序排列：**1. 一键刷机**（仅首次安装/完整重装/恢复原厂用）、**2. 一键更新**（无线更新，不用刷机；xclock/sair/xwebd 热更新，launcher 更新后重启一次生效）、**3. 异常修复**（语音唤醒没反应 / 固件反复重启一键诊断修复）、**4. 设备检查/诊断**（连接/版本/空间/唤醒授权与唤醒词只读检查）、**5. 设置设备 IP**、**6. 帮助**、**0. 退出**。也支持命令行直达：`python tool.py update --host <设备IP>`、`python tool.py check --host <设备IP>`、`python tool.py repair --host <设备IP>`。
 
 原有脚本仍可单独使用：
 
@@ -65,14 +65,22 @@ python tool.py repair --host <设备IP> --mode reboot        # 固件反复重�
 
 ## 升级更新
 
-详细步骤、接口命令、回滚与发布清单见 [`docs/UPGRADE.md`](docs/UPGRADE.md)。日常升级推荐一条命令完成（无需重启）：
+**日常升级不需要电脑刷机，也不需要重新刷固件**，优先用设备网页一键更新：
+
+1. 打开设备控制台 `http://<设备IP>:8080/` →「系统」页 → 点「检查更新」→「更新全部」；
+2. 或打开时钟风格中心 `http://<设备IP>:8090/` →「时钟内核更新」→「更新时钟内核」。
+3. 更新内容：xwebd、sair、xclock（含 launcher、收音机插件、网页等）、内置插件；按需从 GitHub 下载，不覆盖个人配置。
+4. 生效方式：xclock 立即重启生效；sair 热更新不换 PID；xwebd 更新后自动重启设备；launcher 内容有变化时会一并替换并弹窗提示，重启设备一次后生效（不重启不影响当前使用）。
+5. **只有首次安装、完整重装/清理旧改造或恢复原厂时**才需要电脑 USB「1. 一键刷机」。
+
+也可以电脑端无线一键更新（同样不用刷机）：
 
 ```text
 python upgrade.py --host <设备IP>
 # 或双击 upgrade.bat；先检查差异可加 --dry-run
 ```
 
-脚本会自动处理：退出休眠 → 等待 sair Idle → 按 MD5 只上传变更 → 重启 xclock → sair 热更新（PID 不变）→ 最后替换并重启 xwebd → 校验并清理备份 → 恢复休眠开关。首次安装或重装启动项/菜单插件仍使用 `install.py`。
+脚本会自动处理：退出休眠 → 等待 sair Idle → 按 MD5 只上传变更 → xclock 更新重启 → launcher 更新（下次重启生效）→ sair 热更新（PID 不变）→ 最后替换并重启 xwebd → 校验并清理备份 → 恢复休眠开关。详细步骤、接口命令、回滚与发布清单见 [`docs/UPGRADE.md`](docs/UPGRADE.md)。
 
 其他速览：
 

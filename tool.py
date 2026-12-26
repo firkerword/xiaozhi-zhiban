@@ -543,7 +543,8 @@ def interactive_install():
             return
         save_host(host)
 
-    print("\n即将执行一键刷机（原厂化清理后再刷）：")
+    print("\n即将执行一键刷机（原厂化清理后再刷；仅首次安装/完整重装/恢复原厂需要）：")
+    print("  - 日常升级 xclock/launcher/插件请改用 2「一键更新」或设备网页「系统→检查更新」，无需刷机")
     print("  - 卸载旧插件绑定挂载、停止旧辅助服务、清空 /var/upgrade 旧改造/旧插件/旧配置/旧日志")
     print("  - 不创建备份；旧歌曲、微聊记录、旧小智/MCP 配置会被清除，刷完后按教程重新绑定和设置")
     print("  - 只清空 /var/upgrade 用户改造分区，不会重写原厂只读系统/内核")
@@ -570,15 +571,17 @@ def interactive_install():
 
 
 def interactive_update():
-    print("\n[更新] 无线热升级（无需重启设备）")
-    print("流程：退出休眠 -> 等待空闲 -> 仅上传有变化的组件 -> sair 热更新 -> 重启 xwebd -> 恢复休眠。\n")
+    print("\n[更新] 无线一键更新（无需电脑刷机、无需重新刷固件）")
+    print("流程：退出休眠 -> 等待空闲 -> 仅上传有变化的组件 -> xclock/launcher 更新 -> sair 热更新 -> 重启 xwebd -> 恢复休眠。")
+    print("说明：xclock/sair/xwebd 热更新；launcher 更新后下次重启设备生效（不重启也能继续用）。")
+    print("日常也可直接在设备网页 http://<设备IP>:8080/ →「系统」→「检查更新 / 更新全部」完成更新。\n")
     host = resolve_host()
     if not host:
         print("已取消：没有可用的设备 IP。")
         return
     print("目标设备: %s" % host)
     print("  1. 仅检查差异（dry-run，不修改设备）")
-    print("  2. 立即热升级（无线升级，不重启设备）")
+    print("  2. 立即无线更新（不刷机；launcher 更新后重启生效）")
     print("  0. 返回主菜单")
     try:
         sel = input("请选择 [2]: ").strip()
@@ -595,6 +598,7 @@ def interactive_update():
     rc = run_child("upgrade.py", extra)
     if rc == 0:
         print("\n[一键工具] 更新流程完成。")
+        print("提示：如上方日志出现「launcher 已更新」，请在方便时重启一次设备（约 20-40 秒恢复）使其生效；不重启不影响当前使用。")
     else:
         print("\n[一键工具] 更新未完成（退出码 %s），请查看上方日志。" % rc)
 
@@ -678,8 +682,12 @@ def print_help():
      设备之前装过其他类似插件也没关系：会被清掉再刷标准组件，不会重写原厂只读系统/内核；
      旧歌曲/微聊/旧配置会被清除，刷完按教程重新绑定；如必须保留数据可命令行加 --keep-data。
 
-  2. 一键更新（无线热升级）
-     不用重启设备，只上传有变化的核心组件。先选择“仅检查差异”可只读对比。
+  2. 一键更新（无线更新，不用刷机）
+     只上传有变化的核心组件：xclock / launcher / sair / xwebd / 插件等。
+     xclock、sair、xwebd 在线热更新；launcher 更新后重启设备一次生效（不重启也能继续用）。
+     先选择“仅检查差异”可只读对比。
+     也可以在设备网页 http://<设备IP>:8080/ →「系统」→「检查更新 / 更新全部」一键完成；
+     只有首次安装、完整重装或恢复原厂时才需要选 1「一键刷机」。
 
   3. 异常修复
      - 1 语音唤醒没反应（asr_engine_init失败/DUI 授权）：检查并补齐 saveprofile、

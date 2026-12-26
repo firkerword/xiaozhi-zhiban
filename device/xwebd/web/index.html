@@ -1727,8 +1727,10 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
       if(!resp.ok) throw new Error(f.path + ' 下载失败 HTTP ' + resp.status);
       await uploadRaw(f.remote, await resp.arrayBuffer());
     }
-    await getJson('/api/clock/update', jsonOpts('POST', {}));
+    var ar = await getJson('/api/clock/update', jsonOpts('POST', {}));
+    if(!ar || ar.ok === false) throw new Error((ar && ar.error) || '应用更新失败');
     try{ await uploadRaw('plugins/xclock.json', JSON.stringify(mf, null, 2), 'application/json'); }catch(e){}
+    return ar;
   }
 
 
@@ -2488,7 +2490,7 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
     if(allBtn){ allBtn.disabled = state.updateChecking || state.updateBusy || !needCount; allBtn.textContent = state.updateBusy ? '更新中…' : (needCount ? '更新全部 (' + needCount + ')' : '更新全部'); }
     if(!chk){
       hint.textContent = state.updateChecking ? '正在检测…' : (state.updateError ? '检测失败' : '尚未检测');
-      sum.textContent = state.updateError ? ('检测失败：' + state.updateError + '（请在插件页设置 GitHub 代理后重试）') : '检测 xwebd、sair、xclock 版本；GitHub 代理与插件页共用。';
+      sum.textContent = state.updateError ? ('检测失败：' + state.updateError + '（请在插件页设置 GitHub 代理后重试）') : '检测 xwebd、sair、xclock（含 launcher）版本；GitHub 代理与插件页共用。';
       list.innerHTML = state.updateChecking ? '<div class="loading">正在检查更新…</div>' : '';
       return;
     }
@@ -2546,8 +2548,16 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
     var mf = c.manifest;
     if(!mf) mf = await getJson(repoUrl('xclock/manifest.json') + '?ts=' + Date.now());
     if(!mf || !mf.files || !mf.files.length) throw new Error('时钟更新清单为空');
-    await doXclockUpdate(mf, null);
+    var ar = await doXclockUpdate(mf, null);
     await new Promise(function(r){ setTimeout(r, 2500); });
+    return ar || {};
+  }
+  async function rebootAfterLauncherUpdate(){
+    if(!confirm('launcher 已更新，需要重启设备后生效。\n\n是否立即重启设备？（约 20-40 秒后恢复；不重启则下次开机生效）')) return;
+    try{
+      await getJson('/api/reboot', jsonOpts('POST', {}));
+      toast('已发送重启指令，设备约 20-40 秒后恢复');
+    }catch(e){ toast('重启失败：' + e.message); }
   }
   async function updatePluginComponent(c, btn){
     var mf = await getJson(repoUrl(c.manifestPath) + '?ts=' + Date.now());
@@ -2598,18 +2608,20 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
     (chk.components || []).forEach(function(x){ if(x.id === id) c = x; });
     if(!c) return;
     if(!c.needsUpdate){ toast(c.name + ' 已是最新'); return; }
-    var msg = '确定更新 ' + c.name + '？' + (c.type === 'xwebd' ? '\n\n更新完成后设备会自动重启。' : '');
+    var msg = '确定更新 ' + c.name + '？' + (c.type === 'xwebd' ? '\n\n更新完成后设备会自动重启。' : (c.type === 'xclock' ? '\n\nxclock 会短暂重启；若包含 launcher 更新，需重启设备后生效。' : ''));
     if(!confirm(msg)) return;
     state.updateBusy = true; renderUpdatePanel();
+    var needReboot = false;
     try{
       await loadPluginProxyCfg();
       toast('更新中：' + c.name);
       if(c.type === 'xwebd'){ await updateXwebdComponent(); return; }
       if(c.type === 'sair') await updateSairComponent(c);
-      else if(c.type === 'xclock') await updateXclockComponent(c);
+      else if(c.type === 'xclock'){ var xr = await updateXclockComponent(c); if(xr && xr.reboot_required) needReboot = true; }
       state.updateBusy = false;
       await runUpdateCheck({silent:true});
-      toast('更新完成：' + c.name);
+      toast('更新完成：' + c.name + (needReboot ? '（launcher 已更新，重启后生效）' : ''));
+      if(needReboot) await rebootAfterLauncherUpdate();
     }catch(e){
       state.updateBusy = false; renderUpdatePanel();
       toast('更新失败：' + c.name + '：' + e.message);
@@ -2625,9 +2637,10 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
     list.sort(function(a,b){ return (a.type === 'xwebd' ? 1 : 0) - (b.type === 'xwebd' ? 1 : 0); });
     var names = list.map(function(c){ return c.name; }).join('、');
     var hasXwebd = list.some(function(c){ return c.type === 'xwebd'; });
-    if(!confirm('确定更新以下系统组件？\n' + names + (hasXwebd ? '\n\nxwebd 更新完成后设备会自动重启。' : ''))) return;
+    var hasXclock = list.some(function(c){ return c.type === 'xclock'; });
+    if(!confirm('确定更新以下系统组件？\n' + names + (hasXwebd ? '\n\nxwebd 更新完成后设备会自动重启。' : (hasXclock ? '\n\nxclock 会短暂重启；若包含 launcher 更新，需重启设备后生效。' : '')))) return;
     state.updateBusy = true; renderUpdatePanel();
-    var okCount = 0, errs = [];
+    var okCount = 0, errs = [], needReboot = false;
     for(var i=0;i<list.length;i++){
       var c = list[i];
       try{
@@ -2635,7 +2648,7 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
         await loadPluginProxyCfg();
         if(c.type === 'xwebd'){ await updateXwebdComponent(); okCount++; break; }
         else if(c.type === 'sair') await updateSairComponent(c);
-        else if(c.type === 'xclock') await updateXclockComponent(c);
+        else if(c.type === 'xclock'){ var xr = await updateXclockComponent(c); if(xr && xr.reboot_required) needReboot = true; }
         okCount++;
       }catch(e){ errs.push(c.name + '：' + e.message); }
     }
@@ -2643,7 +2656,8 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
     if(!hasXwebd){
       await runUpdateCheck({silent:true});
       if(errs.length) toast('部分更新失败：' + errs.join('；'));
-      else toast('更新完成：' + okCount + ' 项');
+      else toast('更新完成：' + okCount + ' 项' + (needReboot ? '（launcher 已更新，重启后生效）' : ''));
+      if(needReboot) await rebootAfterLauncherUpdate();
     }else if(errs.length){
       renderUpdatePanel();
       toast('部分更新失败：' + errs.join('；'));
@@ -2704,6 +2718,7 @@ html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
         '</div>' +
         '<div class="card" id="sysUpdateCard"><div class="card-head"><h2>系统更新</h2><div class="actions"><span class="hint" id="updateHint">尚未检测</span><select id="updateProxyMode" title="GitHub 下载线路（插件页与系统更新共用）" style="height:30px;max-width:112px;background:var(--input-solid);border:1px solid var(--line);border-radius:8px;color:var(--txt);font-size:12px;padding:0 6px"><option value="direct">直连 GitHub</option><option value="ghproxy">ghproxy.net</option><option value="ghproxy_com">gh-proxy.com</option><option value="ghfast">ghfast.top</option></select><button class="btn sm" id="btnNetTest" type="button">网络检测</button><span class="hint nowrap" id="netTestVal"></span><label class="hint nowrap" style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;font-weight:400"><input class="switch" id="updateAutoAll" type="checkbox">自动检测并更新</label><button class="btn sm" id="btnUpdateCheck" type="button">检查更新</button><button class="btn sm primary" id="btnUpdateAll" type="button">更新全部</button></div></div>' +
           '<div class="hint" id="updateSummary" style="margin-bottom:8px"></div>' +
+          '<div class="hint" style="margin-bottom:8px;line-height:1.8">一键更新说明：在设备控制台点「检查更新」→「更新全部」即可，无需电脑刷机；xwebd 更新会自动重启设备，xclock 更新立即生效，若同时更新了 launcher 会提示重启一次后生效。首次安装/恢复原厂仍用电脑「一键刷机」。</div>' +
           '<div id="updateList"></div>' +
         '</div>' +
         '<div class="card"><div class="card-head"><h2>设备维护</h2><span class="hint">危险操作需确认</span></div>' +

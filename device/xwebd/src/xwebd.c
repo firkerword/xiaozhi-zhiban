@@ -675,6 +675,33 @@ static int is_valid_elf_file(const char *path, long min_size) {
             magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F');
 }
 
+static int files_identical(const char *a, const char *b) {
+    struct stat sa, sb;
+    if (stat(a, &sa) != 0 || stat(b, &sb) != 0) return 0;
+    if (sa.st_size != sb.st_size) return 0;
+    FILE *fa = fopen(a, "rb");
+    FILE *fb = fopen(b, "rb");
+    if (!fa || !fb) {
+        if (fa) fclose(fa);
+        if (fb) fclose(fb);
+        return 0;
+    }
+    unsigned char ba[2048], bb[2048];
+    int same = 1;
+    for (;;) {
+        size_t na = fread(ba, 1, sizeof(ba), fa);
+        size_t nb = fread(bb, 1, sizeof(bb), fb);
+        if (na != nb || (na && memcmp(ba, bb, na) != 0)) { same = 0; break; }
+        if (na < sizeof(ba)) {
+            if (ferror(fa) || ferror(fb)) same = 0;
+            break;
+        }
+    }
+    fclose(fa);
+    fclose(fb);
+    return same;
+}
+
 static int read_meta_version(const char *path, char *out, int out_size) {
     char buf[4096];
     int n = read_file_string(path, buf, sizeof(buf));
@@ -2997,8 +3024,36 @@ static int handle_post_clock_update(int fd, const char *body, const char *query)
         chmod(sup_new, 0755);
         rename(sup_new, sup_dst);
     }
-    XLOG_I(TAG, "xclock 更新: 二进制已替换, 通知 xclock 重启");
+    /* 可选：随 xclock 更新一起下发 replacement launcher；内容相同不重复替换/不提示重启 */
+    int launcher_updated = 0;
+    const char *lnp  = XWEBD_BASE_DIR "/launcher.new";
+    const char *ldst = XWEBD_BASE_DIR "/launcher";
+    const char *lbak = XWEBD_BASE_DIR "/launcher.bak";
+    if (access(lnp, F_OK) == 0) {
+        if (!is_valid_elf_file(lnp, 4000)) {
+            XLOG_W(TAG, "launcher.new 非法 ELF，已忽略");
+            unlink(lnp);
+        } else if (!launcher_updated && files_identical(lnp, ldst)) {
+            unlink(lnp);
+        } else {
+            chmod(lnp, 0755);
+            unlink(lbak);
+            if (rename(ldst, lbak) != 0 && errno != ENOENT) {
+                XLOG_E(TAG, "launcher 备份失败: %s", strerror(errno));
+            } else if (rename(lnp, ldst) != 0) {
+                if (access(lbak, F_OK) == 0) rename(lbak, ldst);
+                XLOG_E(TAG, "launcher 替换失败: %s", strerror(errno));
+            } else {
+                chmod(ldst, 0755);
+                launcher_updated = 1;
+                XLOG_I(TAG, "launcher 已更新: 新版本将在下次重启后生效");
+            }
+        }
+    }
+    XLOG_I(TAG, "xclock 更新: 二进制已替换, 通知 xclock 重启%s", launcher_updated ? " (launcher 已更新, 需重启)" : "");
     system("kill -TERM $(pidof xclock) 2>/dev/null");
+    if (launcher_updated)
+        return send_json(fd, 200, "{\"ok\":true,\"method\":\"xclock_update\",\"launcher_updated\":true,\"reboot_required\":true}");
     return send_json(fd, 200, "{\"ok\":true,\"method\":\"xclock_update\"}");
 }
 

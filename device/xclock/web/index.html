@@ -374,13 +374,13 @@
   <section class="settings" id="clockUpdateSection">
   <div class="sec-head">
     <h2>时钟内核更新</h2>
-    <span class="sec-intro">在线获取最新 xclock 内核，重启时钟后生效</span>
+    <span class="sec-intro">在线获取最新 xclock 内核与 launcher，重启时钟后生效</span>
     <div class="sec-tools">
       <button class="help-btn" type="button" aria-expanded="false" title="查看说明">?</button>
       <button class="collapse-btn" type="button" aria-expanded="true"><span class="chev">▾</span><span class="lbl">收起设置</span></button>
     </div>
   </div>
-  <div class="sec-help">从 GitHub 仓库获取最新 xclock 内核与控制工具；更新会短暂重启时钟进程，设备不会重启，也不会覆盖 xclock.conf 配置。若下载失败请检查插件页的 GitHub 代理设置。</div>
+  <div class="sec-help">从 GitHub 仓库获取最新 xclock 内核、launcher、收音机插件与控制工具；更新会短暂重启时钟进程，不覆盖 xclock.conf 配置。launcher 内容有变化时会一并替换，并需要重启设备一次后生效（会弹窗询问是否立即重启）。若下载失败请检查插件页的 GitHub 代理设置。</div>
   <div class="sec-body">
         <div class="meta" id="clockUpdateMeta">正在读取更新信息…</div>
     <div class="settings-actions">
@@ -1069,7 +1069,7 @@ async function uploadToXwebd(rel, body, ctype){
 }
 async function updateClockKernel(){
   if(busy || !clockUpdateMf) return;
-  if(!confirm('确定在线更新「' + (clockUpdateMf.name || '待机时钟') + '」？更新时时钟会短暂重启，设备不会重启。')) return;
+  if(!confirm('确定在线更新「' + (clockUpdateMf.name || '待机时钟') + '」？xclock 会短暂重启；若包含 launcher 更新，需要重启设备后生效。')) return;
   const btn = $('btnClockUpdate'), st = $('clockUpdateState');
   busy = true; btn.disabled = true;
   try{
@@ -1090,6 +1090,20 @@ async function updateClockKernel(){
     try{ aj = at ? JSON.parse(at) : {}; }catch(e){ aj = {error:at}; }
     if(!ar.ok || aj.error) throw new Error(aj.error || ('应用更新失败 HTTP ' + ar.status));
     try{ await uploadToXwebd('plugins/xclock.json', JSON.stringify(clockUpdateMf, null, 2), 'application/json'); }catch(e){}
+    if(aj.launcher_updated || aj.reboot_required){
+      toast('xclock 已更新；launcher 已更新，需要重启设备后生效');
+      if(st) st.textContent = 'launcher 已更新，需要重启设备后生效';
+      setTimeout(function(){
+        if(confirm('xclock 已更新，launcher 已更新需要重启设备后生效。\n\n是否立即重启设备？（约 20-40 秒后恢复；不重启则下次开机生效）')){
+          fetch(XWEBD_BASE + '/api/reboot', {method:'POST', headers:{'Content-Type':'application/json'}, body:'{}'})
+            .then(function(){ toast('已发送重启指令，设备约 20-40 秒后恢复'); })
+            .catch(function(e){ toast('重启失败：' + e.message, true); });
+        } else {
+          location.reload();
+        }
+      }, 2200);
+      return;
+    }
     toast('待机时钟已更新，正在重启…');
     if(st) st.textContent = '已更新，等待时钟重启并刷新页面…';
     setTimeout(function(){ location.reload(); }, 3000);

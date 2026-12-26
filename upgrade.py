@@ -2,11 +2,14 @@
 # -*- coding: utf-8 -*-
 """小智·智伴无线一键热升级脚本
 
-只升级仓库中变更的组件（按 MD5 跳过相同文件），无需重启设备：
+只升级仓库中变更的组件（按 MD5 跳过相同文件），无需电脑刷机；xclock/sair/xwebd 热更新，launcher 更新后下次重启生效：
   xclock（二进制 + web 页面/预览图）
+  launcher（replacement launcher，替换后下次重启生效）
   sair（上传 sair_new 后热更新，PID 不变）
   xwebd（最后替换并自动重启，插件自动拉起）
 以及可选的小型资源（wakecfg、电量提示音、时长限制提示音）。
+
+日常设备端也可直接在 Web 控制台「系统 → 检查更新 / 更新全部」或 :8090「时钟内核更新」完成同样的在线更新。
 
 用法：
   python upgrade.py --host 192.168.1.143
@@ -150,7 +153,8 @@ def main():
     p_sair = ROOT / "device" / "assistant" / "prebuilt" / "sair"
     p_xclock = ROOT / "device" / "xclock" / "prebuilt" / "xclock"
     p_xclock_web = ROOT / "device" / "xclock" / "web" / "index.html"
-    for p in (p_xwebd, p_sair, p_xclock, p_xclock_web):
+    p_launcher = ROOT / "device" / "launcher" / "prebuilt" / "launcher"
+    for p in (p_xwebd, p_sair, p_xclock, p_xclock_web, p_launcher):
         if not p.exists():
             log("安装包不完整，缺少: %s" % p.relative_to(ROOT))
             return 2
@@ -168,6 +172,7 @@ def main():
 
     restore_sleep = None
     changed_any = False
+    launcher_updated = False
     try:
         # 1) 检查休眠模式：休眠时 sair/launcher 被暂停，先临时退出休眠
         try:
@@ -308,6 +313,28 @@ def main():
                 raise RuntimeError("xclock 重启后未能访问 :%d/api/status，请检查 clock.log" % args.clock_port)
             log("xclock 已升级并重启")
             changed_any = True
+
+        # ---------------- 5b) replacement launcher（下次重启生效） ----------------
+        launcher_remote = UPGRADE + "/launcher"
+        need_launcher = args.force or (tr.md5(launcher_remote) != md5_file(p_launcher))
+        if not need_launcher:
+            log("跳过未变化: device/launcher/prebuilt/launcher")
+        elif args.dry_run:
+            log("将更新: device/launcher/prebuilt/launcher -> %s（下次重启后生效）" % launcher_remote)
+            changed_any = True
+        else:
+            log("更新 launcher（上传 -> 备份 -> 替换，重启后生效）...")
+            http_upload(host, args.http_port, p_launcher, "launcher.new")
+            tr.run("chmod 755 /var/upgrade/launcher.new")
+            lmd5 = md5_file(p_launcher)
+            if tr.md5("/var/upgrade/launcher.new") != lmd5:
+                raise RuntimeError("launcher.new 上传校验失败")
+            tr.run("cp -f /var/upgrade/launcher /var/upgrade/launcher.bak 2>/dev/null; "
+                   "mv -f /var/upgrade/launcher.new /var/upgrade/launcher && "
+                   "chmod 755 /var/upgrade/launcher")
+            launcher_updated = True
+            changed_any = True
+            log("launcher 已更新（下次重启设备后生效；当前桌面/官方应用仍由旧进程使用）")
 
         # ---------------- 6) sair 热更新 ----------------
         sair_remote = UPGRADE + "/sair"
@@ -698,6 +725,8 @@ def main():
         else:
             log("升级完成%s。设备页面：http://%s:%d/  时钟：http://%s:%d/" % (
                 "" if changed_any else "（无变化）", host, args.http_port, host, args.clock_port))
+            if launcher_updated:
+                log("提示：launcher 已更新，请择机重启设备（约 20-40 秒恢复）后生效；不重启不影响当前使用。")
             if not args.no_open:
                 auto_open_control_page(host, args.http_port, no_open=args.no_open, wait_reboot=False)
         return 0
