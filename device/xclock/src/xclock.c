@@ -12393,22 +12393,22 @@ static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
 #define RADIO_BTN_FAVLIST_Y 20
 #define RADIO_BTN_FAVLIST_W 186
 #define RADIO_BTN_FAVLIST_H 42
-#define RADIO_BTN_PREV_X 32
-#define RADIO_BTN_PREV_Y 196
-#define RADIO_BTN_PREV_W 66
-#define RADIO_BTN_PREV_H 38
-#define RADIO_BTN_NEXT_X 312
-#define RADIO_BTN_NEXT_Y 196
-#define RADIO_BTN_NEXT_W 66
-#define RADIO_BTN_NEXT_H 38
-#define RADIO_BTN_PLAY_X 44
-#define RADIO_BTN_PLAY_Y 346
-#define RADIO_BTN_PLAY_W 154
-#define RADIO_BTN_PLAY_H 48
+#define RADIO_BTN_PREV_X 30
+#define RADIO_BTN_PREV_Y 200
+#define RADIO_BTN_PREV_W 76
+#define RADIO_BTN_PREV_H 68
+#define RADIO_BTN_NEXT_X 304
+#define RADIO_BTN_NEXT_Y 200
+#define RADIO_BTN_NEXT_W 76
+#define RADIO_BTN_NEXT_H 68
+#define RADIO_BTN_PLAY_X 40
+#define RADIO_BTN_PLAY_Y 330
+#define RADIO_BTN_PLAY_W 158
+#define RADIO_BTN_PLAY_H 56
 #define RADIO_BTN_FAVBTN_X 212
-#define RADIO_BTN_FAVBTN_Y 346
-#define RADIO_BTN_FAVBTN_W 154
-#define RADIO_BTN_FAVBTN_H 48
+#define RADIO_BTN_FAVBTN_Y 330
+#define RADIO_BTN_FAVBTN_W 158
+#define RADIO_BTN_FAVBTN_H 56
 
 static int g_radio_from_screen_off = 0;
 static int g_radio_from_home = 0;
@@ -12991,6 +12991,20 @@ static void radio_station_freq_text(const radio_station_t *st, char *out, int ou
     snprintf(out, out_sz, "网络直播");
 }
 
+static void radio_draw_nav_button(int x, int y, int w, int h, int dir, const char *label)
+{
+    ui_round_panel(x, y, w, h, 18, RGB565(222, 238, 255), RGB565(96, 168, 250));
+    int acx = x + w / 2, acy = y + 23;
+    for (int dy = -10; dy <= 10; dy++) {
+        int ady = dy < 0 ? -dy : dy;
+        int ww = 20 - (ady * 20) / 10;
+        if (ww <= 0) continue;
+        int bx = (dir < 0) ? (acx + 10 - ww) : (acx - 10);
+        ui_fill_rect(bx, acy + dy, ww, 1, RGB565(58, 138, 238));
+    }
+    ui_draw_text_centered(x + w / 2, y + 40, label, 14, RGB565(34, 50, 84));
+}
+
 static void render_radio_page(void)
 {
     if (!g_page) return;
@@ -13045,51 +13059,49 @@ static void render_radio_page(void)
 
     const radio_station_t *st = &g_radio_stations[g_radio_sel];
 
-    /* 左侧卡片：电台转盘与播放控制 */
+    /* 左侧卡片：电台信息、转盘、大号换台按钮与播放/收藏控制 */
     ui_round_panel(24, 92, 362, 366, 24, c_card, c_line);
-    int cx = 205, cy = 186;
+    int cx = 205, cy = 236;
+    ui_draw_text_centered(cx, 104, st->name, 23, c_ink);
+    ui_draw_text_centered(cx, 132, st->sub, 12, c_dim);
+
     uint16_t ring_bg = c_blue_soft, ring_fg = c_blue;
     if (g_radio_phase == 2) { ring_bg = c_pink_soft; ring_fg = c_pink; }
     else if (g_radio_phase == 3) { ring_bg = c_yellow_soft; ring_fg = c_yellow; }
     else if (g_radio_phase == 1) { ring_bg = c_blue_soft; ring_fg = c_blue; }
     else if (g_radio_phase == 4) { ring_bg = c_hot_bg; ring_fg = c_hot; }
 
-    ui_fill_circle(cx, cy, 92, ring_bg);
-    ui_fill_circle(cx, cy, 84, ring_fg);
-    ui_fill_circle(cx, cy, 76, c_card);
-    ui_draw_text_centered(cx, cy - 52, radio_phase_text(g_radio_phase), 15, ring_fg);
+    ui_fill_circle(cx, cy, 78, ring_bg);
+    ui_fill_circle(cx, cy, 71, ring_fg);
+    ui_fill_circle(cx, cy, 64, c_card);
+    ui_draw_text_centered(cx, cy - 45, radio_phase_text(g_radio_phase), 14, ring_fg);
     {
         int nsz = 34;
-        if (ui_text_width(st->short_name, nsz) > 132) nsz = 28;
-        ui_draw_text_centered(cx, cy - 24, st->short_name, nsz, c_ink);
+        if (ui_text_width(st->short_name, nsz) > 108) nsz = 27;
+        ui_draw_text_centered(cx, cy - 22, st->short_name, nsz, c_ink);
     }
     {
         char ftxt[24];
         radio_station_freq_text(st, ftxt, sizeof(ftxt));
-        ui_draw_text_centered(cx, cy + 22, ftxt, 12, c_dim);
+        ui_draw_text_centered(cx, cy + 20, ftxt, 12, c_dim);
     }
-    ui_round_panel(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, 15, c_row, c_line);
-    ui_draw_text_centered(RADIO_BTN_PREV_X + RADIO_BTN_PREV_W / 2, RADIO_BTN_PREV_Y + 11, "上一台", 13, c_ink);
-    ui_round_panel(RADIO_BTN_NEXT_X, RADIO_BTN_NEXT_Y, RADIO_BTN_NEXT_W, RADIO_BTN_NEXT_H, 15, c_row, c_line);
-    ui_draw_text_centered(RADIO_BTN_NEXT_X + RADIO_BTN_NEXT_W / 2, RADIO_BTN_NEXT_Y + 11, "下一台", 13, c_ink);
-
-    ui_draw_text_centered(cx, 286, st->name, 23, c_ink);
-    ui_draw_text_centered(cx, 318, st->sub, 13, c_dim);
+    radio_draw_nav_button(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, -1, "上一台");
+    radio_draw_nav_button(RADIO_BTN_NEXT_X, RADIO_BTN_NEXT_Y, RADIO_BTN_NEXT_W, RADIO_BTN_NEXT_H, 1, "下一台");
 
     {
         uint16_t play_bg = c_mint_soft, play_border = c_mint;
         const char *play_txt = "播放";
         if (g_radio_phase == 2) { play_bg = c_pink_soft; play_border = c_pink; play_txt = "停止"; }
         else if (g_radio_phase == 1) { play_bg = c_blue_soft; play_border = c_blue; play_txt = "连接中"; }
-        ui_round_panel(RADIO_BTN_PLAY_X, RADIO_BTN_PLAY_Y, RADIO_BTN_PLAY_W, RADIO_BTN_PLAY_H, 15, play_bg, play_border);
-        ui_draw_text_centered(RADIO_BTN_PLAY_X + RADIO_BTN_PLAY_W / 2, RADIO_BTN_PLAY_Y + 13, play_txt, 18, c_ink);
+        ui_round_panel(RADIO_BTN_PLAY_X, RADIO_BTN_PLAY_Y, RADIO_BTN_PLAY_W, RADIO_BTN_PLAY_H, 17, play_bg, play_border);
+        ui_draw_text_centered(RADIO_BTN_PLAY_X + RADIO_BTN_PLAY_W / 2, RADIO_BTN_PLAY_Y + 16, play_txt, 19, c_ink);
         int fav = g_radio_fav[g_radio_sel] ? 1 : 0;
-        ui_round_panel(RADIO_BTN_FAVBTN_X, RADIO_BTN_FAVBTN_Y, RADIO_BTN_FAVBTN_W, RADIO_BTN_FAVBTN_H, 15,
+        ui_round_panel(RADIO_BTN_FAVBTN_X, RADIO_BTN_FAVBTN_Y, RADIO_BTN_FAVBTN_W, RADIO_BTN_FAVBTN_H, 17,
                        fav ? c_yellow_soft : c_row, fav ? c_yellow : c_line);
-        ui_draw_text_centered(RADIO_BTN_FAVBTN_X + RADIO_BTN_FAVBTN_W / 2, RADIO_BTN_FAVBTN_Y + 13,
-                              fav ? "★ 已收藏" : "☆ 收藏", 18, fav ? c_ink : c_dim);
+        ui_draw_text_centered(RADIO_BTN_FAVBTN_X + RADIO_BTN_FAVBTN_W / 2, RADIO_BTN_FAVBTN_Y + 16,
+                              fav ? "★ 已收藏" : "☆ 收藏", 19, fav ? c_ink : c_dim);
     }
-    ui_draw_text_centered(201, 412, "播放/停止切换 · 直播不能暂停", 13, c_dim);
+    ui_draw_text_centered(cx, 400, "上一台/下一台换台 · 音量键调音量", 12, c_dim);
 
     /* 右侧卡片：电台列表 */
     ui_round_panel(404, 92, 372, 366, 24, c_card, c_line);
