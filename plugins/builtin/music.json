@@ -1,0 +1,11 @@
+{
+  "id": "music",
+  "name": "音乐播放器",
+  "version": "1.0.1",
+  "type": "xwplug",
+  "description": "TF 卡本地音乐与当前歌曲播放控制（上一首/下一首/暂停/停止/进度/音量/歌词同步，动态黑胶唱片与均衡器；自定义桌面「音乐」入口；停用或卸载后入口自动隐藏）",
+  "plugin_name": "music",
+  "plugin_binary": "builtin/xwplug-music",
+  "plugin_size": 5560,
+  "plugin_sha256": "6575b7538a3c2aa92dbb97863840d1d4a787cd23c46503b98f4cbf88a0f4a489"
+}

@@ -22,6 +22,7 @@
 #include <time.h>
 #include <poll.h>
 #include <dirent.h>
+#include "xclock_gbk.h"
 #include <ctype.h>
 #include <sys/stat.h>
 #include <sys/ioctl.h>
@@ -305,6 +306,7 @@ typedef enum {
     ST_SCREEN_OFF,
     ST_ALARM,
     ST_RADIO,
+    ST_MUSIC,
     ST_HOME
 } state_t;
 
@@ -416,9 +418,28 @@ static int g_home_render_sec = -1;
 static int g_home_page = 0;
 static int g_home_swipe_dir = 0;
 static int g_home_swipe_vert = 0;
+/* 桌面图标自定义顺序 + 长按拖动排序（立即持久化，无需重启 xclock） */
+#define HOME_ORDER_PATH "/var/upgrade/clock/home_order.conf"
+static int g_home_order[2][16];
+static int g_home_order_n[2] = { 0, 0 };
+static int g_home_order_loaded = 0;
+static int g_home_press_pending = 0;
+static int g_home_press_slot = -1;
+static uint64_t g_home_press_ms = 0;
+static int g_home_press_x = 0, g_home_press_y = 0;
+static int g_home_drag_active = 0;
+static int g_home_drag_src_page = -1;
+static int g_home_drag_src_slot = -1;
+static int g_home_drag_src_icon = -1;
+static int g_home_drag_dst = -1;
+static int g_home_drag_edge_dir = 0;
+static uint64_t g_home_drag_edge_ms = 0;
+static uint64_t g_home_drag_edge_cooldown_ms = 0;
+static uint64_t g_home_drag_last_render_ms = 0;
 static int g_clock_swipe_dir = 0;
 static int g_alarm_swipe_dir = 0;
 static int g_radio_swipe_dir = 0;
+static int g_music_swipe_back = 0;
 static int g_radio_swipe_from_list = 0;
 static int g_radio_swipe_vert = 0;
 static int g_radio_scroll_px = 0;
@@ -463,6 +484,9 @@ static int enter_alarm(void);
 static int enter_radio(void);
 static void leave_radio_screen(const char *reason);
 static void radio_stop_if_active(const char *reason);
+static int enter_music(void);
+static void leave_music_screen(const char *reason);
+static void music_stop_playback(const char *reason);
 static void enter_settings(void);
 static int home_volume_read(void);
 static int home_volume_write(int vol);
@@ -1321,7 +1345,7 @@ static void touch_check_left_swipe(uint64_t now_ms)
                     g_touch_start_x, g_touch_start_y, g_touch_x, g_touch_y, dx, dy,
                     (unsigned long long)dur);
         }
-        if (g_state == ST_HOME && horiz) {
+        if (g_state == ST_HOME && horiz && !g_home_drag_active) {
             g_home_swipe_dir = (dx < 0) ? 1 : -1;
             g_home_swipe_vert = 0;
             log_msg("home swipe dx=%d dy=%d dur=%llums -> dir=%d",
@@ -1363,6 +1387,11 @@ static void touch_check_left_swipe(uint64_t now_ms)
                 log_msg("radio swipe right dx=%d dy=%d dur=%llums -> back",
                         dx, dy, (unsigned long long)dur);
             }
+        }
+        if (g_state == ST_MUSIC && horiz && dx > 0) {
+            g_music_swipe_back = 1;
+            log_msg("music swipe right dx=%d dy=%d dur=%llums -> back",
+                    dx, dy, (unsigned long long)dur);
         }
     }
     g_touch_start_x = -1;
@@ -9323,9 +9352,10 @@ static void wake_from_external_backlight(void)
 static void cleanup_on_exit(void)
 {
     radio_stop_if_active("exit");
+    music_stop_playback("exit");
     xwake_voice_hold(0);
     sleep_mode_leave("exit");
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_HOME) {
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_MUSIC || g_state == ST_HOME) {
         fb_backup_restore_free();
         if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
@@ -9335,7 +9365,7 @@ static void cleanup_on_exit(void)
         set_backlight_on();
         grab_inputs(0);
     }
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_HOME || g_state == ST_NORMAL)
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_MUSIC || g_state == ST_HOME || g_state == ST_NORMAL)
         set_key_backlight(1);
     if (g_fb) { munmap(g_fb, FB_MAP_BYTES); g_fb = NULL; }
     if (g_fb_fd >= 0) { close(g_fb_fd); g_fb_fd = -1; }
@@ -10211,6 +10241,13 @@ static void home_draw_icon(int kind, int cx, int cy, uint16_t bg)
         home_fill_circle_aa(cx + 9, cy - 7, 19, bg);
         home_fill_circle_aa(cx + 14, cy + 8, 2.5f, w);
         home_fill_circle_aa(cx + 8, cy + 14, 1.8f, w);
+    } else if (kind == 17) { /* 音乐：双音符 */
+        home_fill_round_aa(cx - 16, cy - 17, 4, 27, 2, w);
+        home_fill_round_aa(cx + 6, cy - 21, 4, 27, 2, w);
+        home_fill_round_aa(cx - 16, cy - 17, 26, 5, 2, w);
+        home_fill_round_aa(cx - 16, cy - 10, 26, 4, 2, w);
+        home_fill_circle_aa(cx - 17, cy + 10, 7, w);
+        home_fill_circle_aa(cx + 5, cy + 6, 7, w);
     }
 }
 
@@ -10577,8 +10614,8 @@ static const home_tile_t g_home_tiles[2][8] = {
         { "画板", 4, RGB565(118, 146, 255), RGB565(86, 104, 238), NULL, 1 },
         { "便签", 5, RGB565(255, 206, 86), RGB565(246, 168, 46), NULL, 1 },
         { "伙伴", 6, RGB565(255, 166, 96), RGB565(248, 124, 62), NULL, 1 },
-        { "学习", 15, RGB565(104, 148, 255), RGB565(64, 108, 236), NULL, 0 },
-        { "通话", 11, RGB565(92, 176, 255), RGB565(48, 140, 240), NULL, 0 }
+        { "音乐", 17, RGB565(255, 176, 84), RGB565(232, 104, 72), "music", 0 },
+        { "通话", 11, RGB565(92, 176, 255), RGB565(48, 140, 240), NULL, 1 }
     }
 };
 
@@ -10594,17 +10631,383 @@ static int home_plugin_installed(const char *plugin)
     return 1;
 }
 
-static int home_visible_tiles(int page, int out_idx[8])
+static const home_tile_t *home_tile_lookup(int icon)
+{
+    for (int pg = 0; pg < 2; pg++) {
+        for (int i = 0; i < 8; i++) {
+            if (g_home_tiles[pg][i].label[0] && g_home_tiles[pg][i].icon == icon)
+                return &g_home_tiles[pg][i];
+        }
+    }
+    return NULL;
+}
+
+static int home_icon_default_page(int icon)
+{
+    for (int pg = 0; pg < 2; pg++) {
+        for (int i = 0; i < 8; i++) {
+            if (g_home_tiles[pg][i].label[0] && g_home_tiles[pg][i].icon == icon)
+                return pg;
+        }
+    }
+    return -1;
+}
+
+static int home_order_has(int pg, int icon)
+{
+    for (int i = 0; i < g_home_order_n[pg]; i++)
+        if (g_home_order[pg][i] == icon) return 1;
+    return 0;
+}
+
+static void home_order_append(int pg, int icon)
+{
+    if (pg < 0 || pg > 1) return;
+    if (g_home_order_n[pg] >= 16) return;
+    if (home_order_has(0, icon) || home_order_has(1, icon)) return;
+    g_home_order[pg][g_home_order_n[pg]++] = icon;
+}
+
+static int home_order_remove(int pg, int icon)
+{
+    for (int i = 0; i < g_home_order_n[pg]; i++) {
+        if (g_home_order[pg][i] == icon) {
+            for (int k = i; k + 1 < g_home_order_n[pg]; k++)
+                g_home_order[pg][k] = g_home_order[pg][k + 1];
+            g_home_order_n[pg]--;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int home_visible_icons_all(int page, int out_icons[16]);
+static void home_order_save(void);
+
+static void home_order_load(void)
+{
+    for (int pg = 0; pg < 2; pg++) {
+        g_home_order_n[pg] = 0;
+        for (int i = 0; i < 8; i++) {
+            if (g_home_tiles[pg][i].label[0] && g_home_tiles[pg][i].icon >= 0)
+                g_home_order[pg][g_home_order_n[pg]++] = g_home_tiles[pg][i].icon;
+        }
+    }
+    FILE *f = fopen(HOME_ORDER_PATH, "r");
+    if (f) {
+        char line[320];
+        int loaded[2][16], loaded_n[2] = { 0, 0 };
+        while (fgets(line, sizeof(line), f)) {
+            char *p = line;
+            while (*p == ' ' || *p == '\t') p++;
+            if (*p != '0' && *p != '1') continue;
+            int pg = *p - '0';
+            p++;
+            while (*p && loaded_n[pg] < 16) {
+                if (*p == ',') { p++; continue; }
+                if (*p >= '0' && *p <= '9') {
+                    int v = 0;
+                    while (*p >= '0' && *p <= '9') { v = v * 10 + (*p - '0'); p++; }
+                    if (home_tile_lookup(v) != NULL) {
+                        int seen = 0;
+                        for (int p2 = 0; p2 < 2; p2++)
+                            for (int k = 0; k < loaded_n[p2]; k++) if (loaded[p2][k] == v) seen = 1;
+                        if (!seen) loaded[pg][loaded_n[pg]++] = v;
+                    }
+                } else break;
+            }
+        }
+        fclose(f);
+        if (loaded_n[0] + loaded_n[1] > 0) {
+            for (int pg = 0; pg < 2; pg++) {
+                g_home_order_n[pg] = 0;
+                for (int i = 0; i < 8; i++) {
+                    if (g_home_tiles[pg][i].label[0] && g_home_tiles[pg][i].icon >= 0)
+                        g_home_order[pg][g_home_order_n[pg]++] = g_home_tiles[pg][i].icon;
+                }
+            }
+            /* 用保存的顺序覆盖，并把未出现的默认入口补回原页 */
+            for (int pg = 0; pg < 2; pg++) g_home_order_n[pg] = 0;
+            for (int pg = 0; pg < 2; pg++) {
+                for (int k = 0; k < loaded_n[pg] && g_home_order_n[pg] < 16; k++)
+                    g_home_order[pg][g_home_order_n[pg]++] = loaded[pg][k];
+            }
+            for (int pg = 0; pg < 2; pg++) {
+                for (int i = 0; i < 8; i++) {
+                    int icon = g_home_tiles[pg][i].icon;
+                    if (!g_home_tiles[pg][i].label[0] || icon < 0) continue;
+                    if (!home_order_has(0, icon) && !home_order_has(1, icon))
+                        home_order_append(pg, icon);
+                }
+            }
+        }
+    }
+    g_home_order_loaded = 1;
+    /* 载入后自动修正每页超过 8 个可见入口的旧顺序，把溢出项补到另一页，避免入口消失 */
+    {
+        int fixed = 0;
+        for (int guard = 0; guard < 16; guard++) {
+            int moved = 0;
+            for (int pg = 0; pg < 2 && !moved; pg++) {
+                int all[16];
+                int vn = home_visible_icons_all(pg, all);
+                if (vn <= 8) continue;
+                int overflow_icon = all[vn - 1];
+                home_order_remove(pg, overflow_icon);
+                home_order_append(pg ^ 1, overflow_icon);
+                log_msg("home order rebalance: icon %d page %d -> %d", overflow_icon, pg, pg ^ 1);
+                moved = 1;
+                fixed = 1;
+            }
+            if (!moved) break;
+        }
+        if (fixed) home_order_save();
+    }
+    log_msg("home order loaded: page0=%d page1=%d", g_home_order_n[0], g_home_order_n[1]);
+}
+
+static void home_order_save(void)
+{
+    char tmp[128];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", HOME_ORDER_PATH);
+    FILE *f = fopen(tmp, "w");
+    if (!f) {
+        log_msg("home order save failed: open tmp");
+        return;
+    }
+    for (int pg = 0; pg < 2; pg++) {
+        fprintf(f, "%d", pg);
+        for (int i = 0; i < g_home_order_n[pg]; i++) fprintf(f, ",%d", g_home_order[pg][i]);
+        fputc('\n', f);
+    }
+    fclose(f);
+    if (rename(tmp, HOME_ORDER_PATH) != 0) {
+        unlink(tmp);
+        log_msg("home order save failed: rename");
+        return;
+    }
+    log_msg("home order saved: page0=%d page1=%d", g_home_order_n[0], g_home_order_n[1]);
+}
+
+/* 当前页全部可见图标（最多 16 个，用于溢出检测与重新平衡） */
+static int home_visible_icons_all(int page, int out_icons[16])
 {
     int n = 0;
     page &= 1;
-    for (int i = 0; i < 8; i++) {
-        const home_tile_t *t = &g_home_tiles[page][i];
-        if (!t->label[0] || t->icon < 0 || t->hidden) continue;
+    if (!g_home_order_loaded) home_order_load();
+    for (int k = 0; k < g_home_order_n[page] && n < 16; k++) {
+        int icon = g_home_order[page][k];
+        const home_tile_t *t = home_tile_lookup(icon);
+        if (!t || !t->label[0] || t->icon < 0 || t->hidden) continue;
         if (!home_plugin_installed(t->plugin)) continue;
-        out_idx[n++] = i;
+        out_icons[n++] = icon;
     }
     return n;
+}
+
+/* 输出当前页前 8 个可见图标的 icon 编号（页面只显示 4×2 个位置） */
+static int home_visible_tiles(int page, int out_icons[8])
+{
+    int all[16];
+    int n = home_visible_icons_all(page, all);
+    if (n > 8) n = 8;
+    for (int i = 0; i < n; i++) out_icons[i] = all[i];
+    return n;
+}
+
+static int home_slot_from_xy(int tx, int ty)
+{
+    static const int cols[4] = { 127, 309, 491, 673 };
+    static const int rows[2] = { 162, 328 };
+    int col = -1, row = -1;
+    for (int c = 0; c < 4; c++)
+        if (tx >= cols[c] - 58 && tx <= cols[c] + 58) col = c;
+    for (int r = 0; r < 2; r++)
+        if (ty >= rows[r] - 62 && ty <= rows[r] + 88) row = r;
+    if (col < 0 || row < 0) return -1;
+    int idx = row * 4 + col;
+    int vis[8];
+    int vn = home_visible_tiles(g_home_page, vis);
+    if (idx < 0 || idx >= vn) return -1;
+    return idx;
+}
+
+static int home_drag_cell_from_xy(int tx, int ty)
+{
+    static const int cols[4] = { 127, 309, 491, 673 };
+    static const int rows[2] = { 162, 328 };
+    int col = -1, row = -1;
+    for (int c = 0; c < 4; c++)
+        if (tx >= cols[c] - 66 && tx <= cols[c] + 66) col = c;
+    for (int r = 0; r < 2; r++)
+        if (ty >= rows[r] - 70 && ty <= rows[r] + 96) row = r;
+    if (col < 0 || row < 0) return -1;
+    return row * 4 + col;
+}
+
+/* 把 icon 从 src_page 移到 dst_page 的 dst_slot（按可见位置插入，目标页超过 8 个时溢出项挤到另一页） */
+static void home_move_icon(int src_page, int icon, int dst_page, int dst_slot)
+{
+    if (!home_order_remove(src_page, icon)) return;
+    int vis[8];
+    int vn = home_visible_tiles(dst_page, vis);
+    if (dst_slot < 0) dst_slot = vn;
+    if (dst_slot > vn) dst_slot = vn;
+    int insert_idx = g_home_order_n[dst_page];
+    if (dst_slot < vn) {
+        int target_icon = vis[dst_slot];
+        for (int i = 0; i < g_home_order_n[dst_page]; i++) {
+            if (g_home_order[dst_page][i] == target_icon) { insert_idx = i; break; }
+        }
+    }
+    if (g_home_order_n[dst_page] >= 16) {
+        /* 极端情况：目标页已满 16 个令牌，放回源页末尾 */
+        home_order_append(src_page, icon);
+        return;
+    }
+    for (int k = g_home_order_n[dst_page]; k > insert_idx; k--)
+        g_home_order[dst_page][k] = g_home_order[dst_page][k - 1];
+    g_home_order[dst_page][insert_idx] = icon;
+    g_home_order_n[dst_page]++;
+
+    /* 每页最多显示 8 个；超出时把末尾可见图标顺延到另一页末尾（两页都检查，避免任何图标消失） */
+    for (int guard = 0; guard < 16; guard++) {
+        int moved = 0;
+        for (int pg = 0; pg < 2 && !moved; pg++) {
+            int all[16];
+            int vn2 = home_visible_icons_all(pg, all);
+            if (vn2 <= 8) continue;
+            int overflow_icon = all[vn2 - 1];
+            home_order_remove(pg, overflow_icon);
+            home_order_append(pg ^ 1, overflow_icon);
+            log_msg("home page overflow: icon %d page %d -> %d", overflow_icon, pg, pg ^ 1);
+            moved = 1;
+        }
+        if (!moved) break;
+    }
+    log_msg("home move icon=%d page %d -> %d slot=%d", icon, src_page, dst_page, dst_slot);
+    home_order_save();
+}
+
+static void home_drag_reset(void)
+{
+    g_home_drag_active = 0;
+    g_home_drag_src_page = -1;
+    g_home_drag_src_slot = -1;
+    g_home_drag_src_icon = -1;
+    g_home_drag_dst = -1;
+    g_home_drag_edge_dir = 0;
+    g_home_drag_edge_ms = 0;
+    g_home_drag_edge_cooldown_ms = 0;
+    g_home_press_pending = 0;
+    g_home_press_slot = -1;
+}
+
+static void home_drag_tick(uint64_t now)
+{
+    int pressed = (g_touch_down || g_abs_active);
+    if (!pressed) {
+        if (g_home_drag_active) {
+            int dst_page = g_home_page & 1;
+            if (g_home_drag_src_icon >= 0 && g_home_drag_dst >= 0) {
+                if (!(g_home_drag_src_page == dst_page && g_home_drag_dst == g_home_drag_src_slot))
+                    home_move_icon(g_home_drag_src_page, g_home_drag_src_icon, dst_page, g_home_drag_dst);
+            }
+            log_msg("home drag end icon=%d src_page=%d dst_page=%d dst_slot=%d",
+                    g_home_drag_src_icon, g_home_drag_src_page, dst_page, g_home_drag_dst);
+            home_drag_reset();
+            g_tap_pending = 0;
+            g_abs_tap_ready = 0;
+            g_home_swipe_dir = 0;
+            g_home_swipe_vert = 0;
+            g_home_guard_ms = now + 260;
+            render_home_ui();
+        } else {
+            g_home_press_pending = 0;
+            g_home_press_slot = -1;
+        }
+        return;
+    }
+    if (g_home_drag_active) {
+        g_home_last_activity_ms = now;
+        /* 拖到屏幕左右边缘停留约 0.55s 自动翻页，继续拖动（跨页拖动） */
+        int edge = 0;
+        if (g_touch_x <= 26 && g_touch_y > 78) edge = -1;
+        else if (g_touch_x >= LS_W - 27 && g_touch_y > 78) edge = 1;
+        if (edge != 0 && now >= g_home_drag_edge_cooldown_ms &&
+            ((edge < 0 && g_home_page > 0) || (edge > 0 && g_home_page < 1))) {
+            if (g_home_drag_edge_dir != edge) {
+                g_home_drag_edge_dir = edge;
+                g_home_drag_edge_ms = now;
+            } else if (now - g_home_drag_edge_ms >= 550) {
+                g_home_page += edge;
+                g_home_drag_edge_dir = 0;
+                g_home_drag_edge_ms = 0;
+                g_home_drag_edge_cooldown_ms = now + 750;
+                g_home_drag_dst = -1;
+                g_home_drag_last_render_ms = 0;
+                log_msg("home drag edge flip -> page=%d", g_home_page);
+                render_home_ui();
+                return;
+            }
+        } else {
+            g_home_drag_edge_dir = 0;
+            g_home_drag_edge_ms = 0;
+        }
+        int cell = home_drag_cell_from_xy(g_touch_x, g_touch_y);
+        int dst = (cell >= 0) ? cell : g_home_drag_dst;
+        if (dst != g_home_drag_dst || now - g_home_drag_last_render_ms >= 80) {
+            g_home_drag_dst = dst;
+            g_home_drag_last_render_ms = now;
+            render_home_ui();
+        }
+        return;
+    }
+    if (g_home_press_pending) {
+        if (abs(g_touch_x - g_home_press_x) > 44 || abs(g_touch_y - g_home_press_y) > 44) {
+            g_home_press_pending = 0;
+            g_home_press_slot = -1;
+            return;
+        }
+        if (now - g_home_press_ms >= 380) {
+            int slot = home_slot_from_xy(g_home_press_x, g_home_press_y);
+            int vis[8];
+            int vn = home_visible_tiles(g_home_page, vis);
+            if (slot < 0 || slot != g_home_press_slot || slot >= vn) {
+                g_home_press_pending = 0;
+                g_home_press_slot = -1;
+                return;
+            }
+            g_home_drag_active = 1;
+            g_home_drag_src_page = g_home_page & 1;
+            g_home_drag_src_slot = slot;
+            g_home_drag_src_icon = vis[slot];
+            g_home_drag_dst = slot;
+            g_home_drag_edge_dir = 0;
+            g_home_drag_edge_ms = 0;
+            g_home_drag_edge_cooldown_ms = 0;
+            g_home_drag_last_render_ms = now;
+            g_home_press_pending = 0;
+            g_tap_pending = 0;
+            g_abs_tap_ready = 0;
+            g_home_swipe_dir = 0;
+            g_home_swipe_vert = 0;
+            log_msg("home drag start page=%d slot=%d icon=%d x=%d y=%d",
+                    g_home_drag_src_page, slot, g_home_drag_src_icon, g_touch_x, g_touch_y);
+            render_home_ui();
+        }
+        return;
+    }
+    if (g_abs_active) {
+        int slot = home_slot_from_xy(g_touch_x, g_touch_y);
+        if (slot >= 0) {
+            g_home_press_pending = 1;
+            g_home_press_slot = slot;
+            g_home_press_ms = now;
+            g_home_press_x = g_touch_x;
+            g_home_press_y = g_touch_y;
+        }
+    }
 }
 
 static int xwplug_local_call(const char *plugin, const char *path, char *resp, int resp_sz)
@@ -10741,7 +11144,8 @@ static void render_home_page(void)
     int vis[8];
     int vn = home_visible_tiles(g_home_page, vis);
     for (int i = 0; i < vn; i++) {
-        const home_tile_t *t = &g_home_tiles[g_home_page & 1][vis[i]];
+        const home_tile_t *t = home_tile_lookup(vis[i]);
+        if (!t) continue;
         int cx = cols[i % 4], cy = rows[i / 4];
         home_draw_tile(cx, cy, t->label, t->icon, t->top, t->bot);
     }
@@ -10755,6 +11159,40 @@ static void render_home_page(void)
             home_fill_circle_aa(dx, 456, 4.0f, RGB565(188, 196, 222));
     }
 
+    if (g_home_drag_active) {
+        /* 拖动排序：目标格四角高亮 + 跟随手指的浮动图标 + 底部提示 */
+        static const int dcols[4] = { 127, 309, 491, 673 };
+        static const int drows[2] = { 162, 328 };
+        if (g_home_drag_dst >= 0 && g_home_drag_dst < 8) {
+            int tcx = dcols[g_home_drag_dst % 4], tcy = drows[g_home_drag_dst / 4];
+            uint16_t hc = RGB565(64, 136, 244);
+            int x0 = tcx - 62, y0 = tcy - 62, x1 = tcx + 62, y1 = tcy + 62;
+            for (int k = 0; k < 20; k++) {
+                ui_fill_rect(x0, y0 + k, 5, 1, hc);
+                ui_fill_rect(x0 + k, y0, 1, 5, hc);
+                ui_fill_rect(x1 - 5, y1 - k, 5, 1, hc);
+                ui_fill_rect(x1 - k, y1 - 5, 1, 5, hc);
+                ui_fill_rect(x0, y1 - k, 5, 1, hc);
+                ui_fill_rect(x0 + k, y1 - 5, 1, 5, hc);
+                ui_fill_rect(x1 - 5, y0 + k, 5, 1, hc);
+                ui_fill_rect(x1 - k, y0, 1, 5, hc);
+            }
+        }
+        const home_tile_t *dt = home_tile_lookup(g_home_drag_src_icon);
+        if (dt) {
+            int fx = g_touch_x, fy = g_touch_y - 26;
+            if (fx < 70) fx = 70;
+            if (fx > LS_W - 70) fx = LS_W - 70;
+            if (fy < 72) fy = 72;
+            if (fy > LS_H - 96) fy = LS_H - 96;
+            home_draw_tile(fx, fy, dt->label, dt->icon, dt->top, dt->bot);
+        }
+        int tw = 360;
+        int bx = 400 - tw / 2, by = 430;
+        home_fill_round_aa(bx, by, tw, 28, 14, RGB565(140, 170, 230));
+        home_fill_round_aa(bx + 2, by + 2, tw - 4, 24, 12, RGB565(255, 255, 255));
+        ui_draw_text_centered(400, by + 5, "拖到边缘停留可翻页 · 松手保存", 14, RGB565(38, 64, 112));
+    }
     if (g_home_msg[0] && mono_ms() < g_home_msg_until_ms) {
         int mw = ui_text_width(g_home_msg, 16);
         int bx2 = 400 - mw / 2 - 18;
@@ -11309,19 +11747,13 @@ static void home_handle_tap(int tx, int ty)
 {
     g_home_last_activity_ms = mono_ms();
     log_msg("home tap x=%d y=%d page=%d", tx, ty, g_home_page);
-    static const int cols[4] = { 127, 309, 491, 673 };
-    static const int rows[2] = { 162, 328 };
-    int col = -1, row = -1;
-    for (int c = 0; c < 4; c++)
-        if (tx >= cols[c] - 58 && tx <= cols[c] + 58) col = c;
-    for (int r = 0; r < 2; r++)
-        if (ty >= rows[r] - 62 && ty <= rows[r] + 88) row = r;
-    if (col < 0 || row < 0) return;
-    int idx = row * 4 + col;
+    int idx = home_slot_from_xy(tx, ty);
+    if (idx < 0) return;
     int vis[8];
     int vn = home_visible_tiles(g_home_page, vis);
-    if (idx < 0 || idx >= vn) return;
-    const home_tile_t *t = &g_home_tiles[g_home_page & 1][vis[idx]];
+    if (idx >= vn) return;
+    const home_tile_t *t = home_tile_lookup(vis[idx]);
+    if (!t) return;
     switch (t->icon) {
     case 0:
         g_boot_quiet_until_ms = 0;
@@ -11353,6 +11785,11 @@ static void home_handle_tap(int tx, int ty)
         break;
     }
     case 15: home_launch_official("learn"); break;
+    case 17: {
+        int mr = enter_music();
+        if (mr != 0) home_set_msg("进入音乐失败");
+        break;
+    }
     case 16:
         log_msg("home tap sleep -> manual sleep mode");
         leave_home_to_launcher_ex("home-sleep", 1);
@@ -12503,7 +12940,13 @@ static int radioctl_run(char *const argv[], char *out, int out_sz, int timeout_m
         if (w < 0 && errno == ECHILD) { exited = 1; status = 0; break; }
         if (mono_ms() >= deadline) {
             kill(pid, SIGKILL);
-            waitpid(pid, &status, 0);
+            /* ?????????????? RPC????????????? xclock ??? */
+            for (int wi = 0; wi < 15; wi++) {
+                pid_t ww = waitpid(pid, &status, WNOHANG);
+                if (ww == pid) { exited = 1; break; }
+                if (ww < 0 && errno == ECHILD) { exited = 1; status = 0; break; }
+                usleep(20000);
+            }
             break;
         }
         usleep(10000);
@@ -13390,6 +13833,1426 @@ static void leave_radio_screen(const char *reason)
     g_state = ST_NORMAL;
     g_last_activity_ms = mono_ms();
     log_msg("leave RADIO (%s) -> WAKE (was SCREEN_OFF)", reason);
+}
+
+/* ---------------- 音乐播放器界面（TF 本地音乐 / 控制当前播放） ----------------
+ * 视觉风格：深色夜幕黑胶唱片 + 霓虹均衡器 + 滚动歌词（与浅色粉白收音机明显区分）。
+ * 播放由 sair 的 music_player 通道完成（/tmp/sair_cmd.json + /tmp/sair_media.json）。 */
+#define MUSIC_SAIR_CMD_FILE    "/tmp/sair_cmd.json"
+#define MUSIC_SAIR_STATUS_FILE "/tmp/sair_media.json"
+#define MUSIC_MAX_TRACKS       128
+#define MUSIC_MAX_LRC          80
+#define MUSIC_ROW_H            38
+#define MUSIC_LIST_Y           150
+#define MUSIC_ROWS_PER_PAGE    6
+#define MUSIC_BTN_PREV_X       67
+#define MUSIC_BTN_PREV_Y       384
+#define MUSIC_BTN_PREV_W       50
+#define MUSIC_BTN_PREV_H       48
+#define MUSIC_BTN_PLAY_X       135
+#define MUSIC_BTN_PLAY_Y       376
+#define MUSIC_BTN_PLAY_W       72
+#define MUSIC_BTN_PLAY_H       64
+#define MUSIC_BTN_NEXT_X       225
+#define MUSIC_BTN_NEXT_Y       384
+#define MUSIC_BTN_NEXT_W       50
+#define MUSIC_BTN_NEXT_H       48
+#define MUSIC_BTN_STOP_X       293
+#define MUSIC_BTN_STOP_Y       384
+#define MUSIC_BTN_STOP_W       50
+#define MUSIC_BTN_STOP_H       48
+#define MUSIC_BTN_MODE_X       636
+#define MUSIC_BTN_MODE_Y       18
+#define MUSIC_BTN_MODE_W       136
+#define MUSIC_BTN_MODE_H       42
+#define MUSIC_SEEK_X           52
+#define MUSIC_SEEK_Y           344
+#define MUSIC_SEEK_W           306
+#define MUSIC_SEEK_H           8
+#define MUSIC_PLAYLIST_PREV_X  44
+#define MUSIC_PLAYLIST_PREV_Y  408
+#define MUSIC_PLAYLIST_PREV_W  104
+#define MUSIC_PLAYLIST_PREV_H  32
+#define MUSIC_PLAYLIST_NEXT_X  652
+#define MUSIC_PLAYLIST_NEXT_Y  408
+#define MUSIC_PLAYLIST_NEXT_W  104
+#define MUSIC_PLAYLIST_NEXT_H  32
+
+typedef struct {
+    char path[256];
+    char title[96];
+    char artist[64];
+} music_track_t;
+
+static music_track_t g_music_tracks[MUSIC_MAX_TRACKS];
+static int g_music_track_n = 0;
+static int g_music_sel = 0;
+static int g_music_page = 0;
+static int g_music_view = 0;           /* 0=播放/歌词 1=歌单 */
+static int g_music_playing = 0;
+static int g_music_paused = 0;
+static int g_music_pos = 0;
+static int g_music_dur = 0;
+static int g_music_was_playing = 0;
+static int g_music_local_active = 0;   /* 本轮播放由本界面发起，用于自然播完自动下一首 */
+static int g_music_external = 0;       /* 当前是外部歌曲（语音/HA 点歌），不套用本地歌词 */
+static int g_music_status_song = 0;
+static char g_music_title[128] = "";
+static char g_music_msg[64] = "";
+static uint64_t g_music_msg_until_ms = 0;
+static uint64_t g_music_ui_ms = 0;
+static uint64_t g_music_anim_ms = 0;
+static uint64_t g_music_poll_ms = 0;
+static uint64_t g_music_last_activity_ms = 0;
+static uint64_t g_music_touch_guard_ms = 0;
+static uint64_t g_music_no_autonext_until_ms = 0;
+static uint64_t g_music_vol_hud_until_ms = 0;
+static int g_music_vol_hud_pct = -1;
+static int g_music_dimmed = 0;
+static int g_music_from_screen_off = 0;
+static int g_music_from_home = 0;
+static int g_music_from_clock = 0;
+static int g_music_lyric_idx = -2;
+static int g_music_lyric_n = 0;
+static void music_load_lyrics(int idx);
+static int g_music_lyric_times[MUSIC_MAX_LRC];
+static char g_music_lyrics[MUSIC_MAX_LRC][120];
+
+static int music_plugin_ready(void)
+{
+    return home_plugin_installed("music") && access("/var/upgrade/sair", X_OK) == 0;
+}
+
+static void music_json_escape_str(const char *src, char *dst, int cap)
+{
+    int o = 0;
+    if (!dst || cap <= 0) return;
+    if (!src) src = "";
+    for (const unsigned char *p = (const unsigned char *)src; *p && o < cap - 6; p++) {
+        if (*p == '"' || *p == '\\') { dst[o++] = '\\'; dst[o++] = (char)*p; }
+        else if (*p == '\n' || *p == '\r' || *p == '\t') { dst[o++] = ' '; }
+        else if (*p >= 0x20) dst[o++] = (char)*p;
+    }
+    dst[o] = '\0';
+}
+
+static int music_sair_send(const char *json)
+{
+    int pid = find_sair_pid();
+    if (pid <= 0) return -1;
+    char tmp[64];
+    snprintf(tmp, sizeof(tmp), "%s.tmp", MUSIC_SAIR_CMD_FILE);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return -1;
+    size_t len = strlen(json);
+    ssize_t wr = write(fd, json, len);
+    close(fd);
+    if (wr != (ssize_t)len) { unlink(tmp); return -1; }
+    if (rename(tmp, MUSIC_SAIR_CMD_FILE) != 0) { unlink(tmp); return -1; }
+    kill(pid, SIGUSR1);
+    return 0;
+}
+
+static int music_sair_simple(const char *cmd)
+{
+    char j[96];
+    snprintf(j, sizeof(j), "{\"cmd\":\"%s\"}", cmd);
+    return music_sair_send(j);
+}
+
+static int music_play_index(int idx, int wrap)
+{
+    if (g_music_track_n <= 0) {
+        snprintf(g_music_msg, sizeof(g_music_msg), "TF卡未发现音乐文件");
+        g_music_msg_until_ms = mono_ms() + 2200;
+        g_music_ui_ms = 0;
+        return -1;
+    }
+    if (wrap) {
+        while (idx < 0) idx += g_music_track_n;
+        idx %= g_music_track_n;
+    }
+    if (idx < 0 || idx >= g_music_track_n) idx = 0;
+    g_music_sel = idx;
+    g_music_lyric_idx = -2;
+    music_load_lyrics(idx);
+    music_track_t *tr = &g_music_tracks[idx];
+    char epath[512], etitle[256];
+    music_json_escape_str(tr->path, epath, sizeof(epath));
+    music_json_escape_str(tr->title, etitle, sizeof(etitle));
+    char cmd[1024];
+    snprintf(cmd, sizeof(cmd), "{\"cmd\":\"play_local\",\"path\":\"%s\",\"title\":\"%s\"}", epath, etitle);
+    int rc = music_sair_send(cmd);
+    if (rc != 0) {
+        snprintf(g_music_msg, sizeof(g_music_msg), "播放服务不可用");
+        g_music_msg_until_ms = mono_ms() + 2000;
+        log_msg("music play_local failed: sair not running (%s)", tr->path);
+        g_music_ui_ms = 0;
+        return -1;
+    }
+    snprintf(g_music_title, sizeof(g_music_title), "%s", tr->title);
+    g_music_playing = 1;
+    g_music_paused = 0;
+    g_music_pos = 0;
+    g_music_dur = 0;
+    g_music_status_song = 1;
+    g_music_external = 0;
+    g_music_was_playing = 0;
+    g_music_local_active = 1;
+    g_music_no_autonext_until_ms = 0;
+    g_music_poll_ms = mono_ms() + 500;
+    g_music_ui_ms = 0;
+    log_msg("music play #%d/%d: %s (%s)", idx + 1, g_music_track_n, tr->title, tr->path);
+    return 0;
+}
+
+static void music_toggle_play(void)
+{
+    uint64_t now = mono_ms();
+    if (g_music_playing || g_music_paused) {
+        if (music_sair_simple("media_toggle") != 0) {
+            snprintf(g_music_msg, sizeof(g_music_msg), "播放服务不可用");
+            g_music_msg_until_ms = now + 1800;
+        } else {
+            g_music_paused = !g_music_paused;
+            g_music_no_autonext_until_ms = 0;
+            log_msg("music toggle -> paused=%d", g_music_paused);
+        }
+    } else if (g_music_track_n > 0) {
+        music_play_index(g_music_sel, 1);
+    } else if (g_music_title[0] && music_sair_simple("media_toggle") == 0) {
+        /* 无本地曲目但设备上有外部歌曲：尝试恢复播放 */
+        g_music_no_autonext_until_ms = 0;
+    } else {
+        snprintf(g_music_msg, sizeof(g_music_msg), "TF卡未发现音乐文件");
+        g_music_msg_until_ms = now + 2000;
+    }
+    g_music_ui_ms = 0;
+}
+
+static void music_step(int dir)
+{
+    if (g_music_track_n <= 0) {
+        snprintf(g_music_msg, sizeof(g_music_msg), "TF卡未发现音乐文件");
+        g_music_msg_until_ms = mono_ms() + 2000;
+        g_music_ui_ms = 0;
+        return;
+    }
+    int idx = g_music_sel + (dir >= 0 ? 1 : -1);
+    music_play_index(idx, 1);
+}
+
+static void music_stop_current(void)
+{
+    music_sair_simple("media_stop");
+    g_music_playing = 0;
+    g_music_paused = 0;
+    g_music_pos = 0;
+    g_music_local_active = 0;
+    g_music_was_playing = 0;
+    g_music_no_autonext_until_ms = mono_ms() + 2500;
+    g_music_poll_ms = mono_ms() + 650;
+    g_music_ui_ms = 0;
+    log_msg("music stop by user");
+}
+
+static void music_seek_to(int pos)
+{
+    if (pos < 0) pos = 0;
+    if (g_music_dur > 0 && pos > g_music_dur) pos = g_music_dur;
+    char j[96];
+    snprintf(j, sizeof(j), "{\"cmd\":\"media_seek\",\"pos\":%d}", pos);
+    if (music_sair_send(j) == 0) {
+        g_music_pos = pos;
+        g_music_ui_ms = 0;
+        log_msg("music seek -> %d/%d", pos, g_music_dur);
+    }
+}
+
+static int music_json_bool(const char *json, const char *key)
+{
+    char pat[48];
+    snprintf(pat, sizeof(pat), "\"%s\"", key);
+    const char *p = strstr(json, pat);
+    if (!p) return 0;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == ':' || *p == '\r' || *p == '\n') p++;
+    return strncmp(p, "true", 4) == 0 ? 1 : 0;
+}
+
+static int music_text_match(const char *a, const char *b)
+{
+    if (!a || !b) return 0;
+    while (*a == ' ' || *a == '\t') a++;
+    while (*b == ' ' || *b == '\t') b++;
+    return strcmp(a, b) == 0;
+}
+
+static void music_poll_status(void)
+{
+    FILE *f = fopen(MUSIC_SAIR_STATUS_FILE, "r");
+    if (!f) return;
+    char buf[1024];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return;
+    buf[n] = '\0';
+    int playing = music_json_bool(buf, "playing");
+    int paused = music_json_bool(buf, "paused");
+    int song = music_json_bool(buf, "song");
+    char title[128] = "", id[64] = "";
+    wx_json_str(buf, "title", title, sizeof(title));
+    wx_json_str(buf, "id", id, sizeof(id));
+    double pos = 0, dur = 0;
+    wx_json_num(buf, "pos", &pos);
+    wx_json_num(buf, "duration", &dur);
+    int npos = (int)(pos + 0.5);
+    int ndur = (int)(dur + 0.5);
+    uint64_t now = mono_ms();
+
+    /* 状态文件会保留上一首已停止歌曲的标题：当前无播放且不是本界面发起的播放时忽略，避免误显示 */
+    if (!playing && !paused && !g_music_local_active) {
+        title[0] = '\0';
+        id[0] = '\0';
+        song = 0;
+        npos = 0;
+        ndur = 0;
+    }
+
+    /* 播放中进度变化只走局部动画刷新，不触发整屏重绘/翻页，避免闪烁 */
+    int playing_state_same = (playing == g_music_playing) && (paused == g_music_paused);
+    int changed = (!playing_state_same) || (song != g_music_status_song) ||
+                  (strcmp(title, g_music_title) != 0) ||
+                  (!playing && !paused && ((npos != g_music_pos) || (ndur != g_music_dur)));
+    g_music_playing = playing;
+    g_music_paused = paused;
+    g_music_status_song = song;
+    g_music_pos = npos;
+    g_music_dur = ndur;
+    if (title[0] && strcmp(title, g_music_title) != 0) {
+        snprintf(g_music_title, sizeof(g_music_title), "%s", title);
+        /* 如果是本地曲目，恢复选中项和歌词；否则标记为外部歌曲 */
+        int matched = 0;
+        for (int i = 0; i < g_music_track_n; i++) {
+            if (music_text_match(g_music_tracks[i].title, title)) {
+                g_music_sel = i;
+                matched = 1;
+                break;
+            }
+        }
+        if (matched) {
+            g_music_external = 0;
+            if (g_music_view == 0) music_load_lyrics(g_music_sel);
+        } else if (title[0] && id[0]) {
+            g_music_external = 1;
+        }
+    }
+    if (!title[0] && !playing && !g_music_local_active) {
+        g_music_title[0] = '\0';
+    }
+
+    /* 本地曲目自然播完：自动下一首（用户手动停止/退出界面不触发） */
+    if (g_music_local_active && g_music_was_playing && !playing && !paused &&
+        now >= g_music_no_autonext_until_ms && g_music_track_n > 0) {
+        g_music_was_playing = 0;
+        g_music_local_active = 0;
+        log_msg("music track ended -> next");
+        music_play_index(g_music_sel + 1, 1);
+        return;
+    }
+    if (playing) g_music_was_playing = 1;
+    else if (!paused) g_music_was_playing = 0;
+
+    if (changed) g_music_ui_ms = 0;
+}
+
+/* ---- 文本编码 / ID3 / LRC 元数据（TF 卡中文歌曲名与歌词支持 UTF-8 / GBK / UTF-16） ---- */
+static int music_utf8_valid(const unsigned char *s, int n)
+{
+    int i = 0;
+    while (i < n) {
+        unsigned char c = s[i];
+        if (c < 0x80) { i++; continue; }
+        int need;
+        if ((c & 0xE0) == 0xC0) { if (c < 0xC2) return 0; need = 1; }
+        else if ((c & 0xF0) == 0xE0) { need = 2; }
+        else if ((c & 0xF8) == 0xF0) { need = 3; }
+        else return 0;
+        if (i + need >= n) return 0;
+        for (int k = 1; k <= need; k++) {
+            if ((s[i + k] & 0xC0) != 0x80) return 0;
+        }
+        i += need + 1;
+    }
+    return 1;
+}
+
+static int music_utf8_put(char *out, int cap, int pos, uint32_t cp)
+{
+    if (cp == 0 || cp > 0x10FFFF) return pos;
+    if (cp < 0x80) {
+        if (pos + 1 < cap) out[pos++] = (char)cp;
+    } else if (cp < 0x800) {
+        if (pos + 2 < cap) {
+            out[pos++] = (char)(0xC0 | (cp >> 6));
+            out[pos++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else if (cp < 0x10000) {
+        if (pos + 3 < cap) {
+            out[pos++] = (char)(0xE0 | (cp >> 12));
+            out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[pos++] = (char)(0x80 | (cp & 0x3F));
+        }
+    } else {
+        if (pos + 4 < cap) {
+            out[pos++] = (char)(0xF0 | (cp >> 18));
+            out[pos++] = (char)(0x80 | ((cp >> 12) & 0x3F));
+            out[pos++] = (char)(0x80 | ((cp >> 6) & 0x3F));
+            out[pos++] = (char)(0x80 | (cp & 0x3F));
+        }
+    }
+    return pos;
+}
+
+static int music_gbk_decode(const unsigned char *in, int len, char *out, int cap)
+{
+    int o = 0;
+    for (int i = 0; i < len && o < cap - 1; ) {
+        unsigned char c = in[i];
+        if (c == 0) break;
+        if (c < 0x80) {
+            out[o++] = (char)c;
+            i++;
+        } else if (c >= XCLOCK_GBK_LEAD_MIN && c <= XCLOCK_GBK_LEAD_MAX && i + 1 < len) {
+            unsigned char t = in[i + 1];
+            if (t >= XCLOCK_GBK_TRAIL_MIN && t <= XCLOCK_GBK_TRAIL_MAX) {
+                int idx = (c - XCLOCK_GBK_LEAD_MIN) * XCLOCK_GBK_STRIDE + (t - XCLOCK_GBK_TRAIL_MIN);
+                uint16_t cp = g_xclock_gbk_table[idx];
+                if (cp) {
+                    o = music_utf8_put(out, cap, o, cp);
+                    i += 2;
+                    continue;
+                }
+            }
+            if (o < cap - 1) out[o++] = '?';
+            i++;
+        } else {
+            if (o < cap - 1) out[o++] = '?';
+            i++;
+        }
+    }
+    out[o] = '\0';
+    return o;
+}
+
+static int music_decode_text(const unsigned char *in, int len, int enc, char *out, int cap)
+{
+    if (!out || cap <= 0) return 0;
+    out[0] = '\0';
+    if (!in || len <= 0) return 0;
+    /* 去掉尾部 0 填充 */
+    while (len > 0 && (in[len - 1] == 0 || in[len - 1] == ' ' || in[len - 1] == '\r' || in[len - 1] == '\n')) len--;
+    if (len <= 0) return 0;
+    if (enc == 1 || enc == 2) {
+        int be = (enc == 2);
+        int off = 0;
+        if (enc == 1 && len >= 2) {
+            if (in[0] == 0xFF && in[1] == 0xFE) { be = 0; off = 2; }
+            else if (in[0] == 0xFE && in[1] == 0xFF) { be = 1; off = 2; }
+        }
+        int o = 0;
+        for (int i = off; i + 1 < len && o < cap - 1; i += 2) {
+            uint32_t w = be ? ((in[i] << 8) | in[i + 1]) : ((in[i + 1] << 8) | in[i]);
+            if (w == 0) break;
+            if (w >= 0xD800 && w <= 0xDBFF && i + 3 < len) {
+                uint32_t w2 = be ? ((in[i + 2] << 8) | in[i + 3]) : ((in[i + 3] << 8) | in[i + 2]);
+                if (w2 >= 0xDC00 && w2 <= 0xDFFF) {
+                    w = 0x10000 + ((w - 0xD800) << 10) + (w2 - 0xDC00);
+                    i += 2;
+                }
+            }
+            o = music_utf8_put(out, cap, o, w);
+        }
+        out[o] = '\0';
+        return o;
+    }
+    if (music_utf8_valid(in, len)) {
+        int n = len < cap - 1 ? len : cap - 1;
+        memcpy(out, in, (size_t)n);
+        out[n] = '\0';
+        return n;
+    }
+    return music_gbk_decode(in, len, out, cap);
+}
+
+static int music_sidecar_lrc_read(const char *mp3path, char *out, int cap)
+{
+    if (!mp3path || !out || cap <= 1) return 0;
+    out[0] = '\0';
+    char lrc[256];
+    snprintf(lrc, sizeof(lrc), "%s", mp3path);
+    char *dot = strrchr(lrc, '.');
+    if (!dot) return 0;
+    snprintf(dot, sizeof(lrc) - (size_t)(dot - lrc), ".lrc");
+    FILE *f = fopen(lrc, "rb");
+    if (!f) {
+        char *dot2 = strrchr(lrc, '.');
+        if (dot2) snprintf(dot2, sizeof(lrc) - (size_t)(dot2 - lrc), ".LRC");
+        f = fopen(lrc, "rb");
+    }
+    if (!f) return 0;
+    unsigned char raw[32768];
+    size_t n = fread(raw, 1, sizeof(raw), f);
+    fclose(f);
+    if (n == 0) return 0;
+    int off = 0;
+    if (n >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF) off = 3;
+    int len = (int)n - off;
+    if (music_utf8_valid(raw + off, len)) {
+        int cp = len < cap - 1 ? len : cap - 1;
+        memcpy(out, raw + off, (size_t)cp);
+        out[cp] = '\0';
+        return cp;
+    }
+    return music_gbk_decode(raw + off, len, out, cap);
+}
+
+static void music_read_lrc_header(const char *mp3path, char *title, int tcap, char *artist, int acap)
+{
+    char *buf = (char *)malloc(32768);
+    if (!buf) return;
+    if (music_sidecar_lrc_read(mp3path, buf, 32768) > 0) {
+        char *p = buf;
+        for (int lines = 0; lines < 30 && *p; lines++) {
+            char *nl = strchr(p, '\n');
+            if (nl) *nl = '\0';
+            size_t l = strlen(p);
+            while (l > 0 && (p[l - 1] == '\r' || p[l - 1] == ' ')) p[--l] = '\0';
+            if (strncmp(p, "[ti:", 4) == 0) {
+                char *e = strchr(p + 4, ']');
+                if (e && (!title[0])) {
+                    *e = '\0';
+                    if (p[4]) snprintf(title, (size_t)tcap, "%s", p + 4);
+                }
+            } else if (strncmp(p, "[ar:", 4) == 0) {
+                char *e = strchr(p + 4, ']');
+                if (e && (!artist[0])) {
+                    *e = '\0';
+                    if (p[4]) snprintf(artist, (size_t)acap, "%s", p + 4);
+                }
+            }
+            if (title[0] && artist[0]) break;
+            if (!nl) break;
+            p = nl + 1;
+        }
+    }
+    free(buf);
+}
+
+static void music_read_id3(const char *path, char *title, int tcap, char *artist, int acap)
+{
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    unsigned char hdr[10];
+    if (fread(hdr, 1, 10, f) == 10 && hdr[0] == 'I' && hdr[1] == 'D' && hdr[2] == '3' && hdr[3] >= 3) {
+        int ver = hdr[3];
+        int flags = hdr[5];
+        int size = ((hdr[6] & 0x7F) << 21) | ((hdr[7] & 0x7F) << 14) | ((hdr[8] & 0x7F) << 7) | (hdr[9] & 0x7F);
+        if (size > 0 && size < 1024 * 1024) {
+            int rlen = size > 65536 ? 65536 : size;
+            unsigned char *buf = (unsigned char *)malloc((size_t)rlen);
+            if (buf) {
+                int got = (int)fread(buf, 1, (size_t)rlen, f);
+                int pos = 0;
+                if (ver == 3 && got > 4 && (flags & 0x80)) pos += 4; /* extended header 粗略跳过 */
+                while (pos + 10 <= got) {
+                    if (buf[pos] == 0) break;
+                    char id[5];
+                    memcpy(id, buf + pos, 4);
+                    id[4] = '\0';
+                    int ok = 1;
+                    for (int k = 0; k < 4; k++) if (!isupper((unsigned char)id[k]) && !isdigit((unsigned char)id[k])) ok = 0;
+                    if (!ok) break;
+                    int fsz;
+                    if (ver >= 4)
+                        fsz = ((buf[pos + 4] & 0x7F) << 21) | ((buf[pos + 5] & 0x7F) << 14) | ((buf[pos + 6] & 0x7F) << 7) | (buf[pos + 7] & 0x7F);
+                    else
+                        fsz = (buf[pos + 4] << 24) | (buf[pos + 5] << 16) | (buf[pos + 6] << 8) | buf[pos + 7];
+                    if (fsz <= 1 || pos + 10 + fsz > got) break;
+                    unsigned char *data = buf + pos + 10;
+                    int enc = data[0];
+                    if (strcmp(id, "TIT2") == 0 && !title[0]) {
+                        music_decode_text(data + 1, fsz - 1, enc, title, tcap);
+                    } else if (strcmp(id, "TPE1") == 0 && !artist[0]) {
+                        music_decode_text(data + 1, fsz - 1, enc, artist, acap);
+                    }
+                    if (title[0] && artist[0]) break;
+                    pos += 10 + fsz;
+                }
+                free(buf);
+            }
+        }
+    }
+    /* ID3v1 兜底（最后 128 字节 TAG） */
+    if (!title[0] || !artist[0]) {
+        if (fseek(f, -128, SEEK_END) == 0) {
+            unsigned char tag[128];
+            if (fread(tag, 1, 128, f) == 128 && memcmp(tag, "TAG", 3) == 0) {
+                if (!title[0]) music_decode_text(tag + 3, 30, 0, title, tcap);
+                if (!artist[0]) music_decode_text(tag + 33, 30, 0, artist, acap);
+            }
+        }
+    }
+    fclose(f);
+}
+
+static void music_fill_meta(const char *full, music_track_t *tr)
+{
+    char title[96] = "";
+    char artist[64] = "";
+    music_read_id3(full, title, sizeof(title), artist, sizeof(artist));
+    music_read_lrc_header(full, title, sizeof(title), artist, sizeof(artist));
+    if (!title[0]) {
+        const char *base = strrchr(full, '/');
+        base = base ? base + 1 : full;
+        snprintf(title, sizeof(title), "%s", base);
+        char *dot = strrchr(title, '.');
+        if (dot) *dot = '\0';
+        /* 去掉常见编号前缀：01. / 01 - / 01_ */
+        char *p = title;
+        int digits = 0;
+        while (*p && isdigit((unsigned char)*p)) { p++; digits++; }
+        if (digits > 0 && (*p == '.' || *p == '-' || *p == '_' || *p == ' ')) {
+            while (*p == '.' || *p == '-' || *p == '_' || *p == ' ') p++;
+            if (*p) snprintf(title, sizeof(title), "%s", p);
+        }
+        if (!title[0]) snprintf(title, sizeof(title), "未知歌曲");
+    }
+    snprintf(tr->title, sizeof(tr->title), "%s", title);
+    snprintf(tr->artist, sizeof(tr->artist), "%s", artist);
+}
+
+static int music_ext_ok(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot) return 0;
+    dot++;
+    return strcasecmp(dot, "mp3") == 0 || strcasecmp(dot, "wav") == 0 ||
+           strcasecmp(dot, "flac") == 0 || strcasecmp(dot, "m4a") == 0 ||
+           strcasecmp(dot, "aac") == 0 || strcasecmp(dot, "ogg") == 0 ||
+           strcasecmp(dot, "opus") == 0;
+}
+
+static void music_scan_dir(const char *dir, int depth)
+{
+    if (g_music_track_n >= MUSIC_MAX_TRACKS || depth > 2) return;
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && g_music_track_n < MUSIC_MAX_TRACKS) {
+        if (e->d_name[0] == '.') continue;
+        char full[256];
+        snprintf(full, sizeof(full), "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(full, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 2) music_scan_dir(full, depth + 1);
+            continue;
+        }
+        if (!S_ISREG(st.st_mode) || !music_ext_ok(e->d_name)) continue;
+        music_track_t *tr = &g_music_tracks[g_music_track_n];
+        snprintf(tr->path, sizeof(tr->path), "%s", full);
+        music_fill_meta(full, tr);
+        g_music_track_n++;
+    }
+    closedir(d);
+}
+
+static void music_scan_tracks(void)
+{
+    g_music_track_n = 0;
+    const char *dirs[] = { "/mnt/udisk", "/mnt/card", "/mnt/external", "/mnt/sdcard", "/var/upgrade/music", NULL };
+    for (int i = 0; dirs[i]; i++) music_scan_dir(dirs[i], 0);
+    if (g_music_track_n > 0) g_music_sel = 0;
+    log_msg("music scan: %d tracks", g_music_track_n);
+}
+
+static void music_lrc_add(int t_ms, const char *txt)
+{
+    if (g_music_lyric_n >= MUSIC_MAX_LRC) return;
+    while (*txt == ' ' || *txt == '\t') txt++;
+    int n = (int)strlen(txt);
+    while (n > 0 && (txt[n - 1] == '\n' || txt[n - 1] == '\r' || txt[n - 1] == ' ' || txt[n - 1] == '\t')) n--;
+    if (n <= 0) return;
+    int idx = g_music_lyric_n;
+    g_music_lyric_times[idx] = t_ms;
+    if (n > (int)sizeof(g_music_lyrics[0]) - 1) n = (int)sizeof(g_music_lyrics[0]) - 1;
+    memcpy(g_music_lyrics[idx], txt, (size_t)n);
+    g_music_lyrics[idx][n] = '\0';
+    g_music_lyric_n++;
+}
+
+static void music_load_lyrics(int idx)
+{
+    if (idx == g_music_lyric_idx) return;
+    g_music_lyric_idx = idx;
+    g_music_lyric_n = 0;
+    if (idx < 0 || idx >= g_music_track_n) return;
+    char *raw = (char *)malloc(32768);
+    if (!raw) return;
+    if (music_sidecar_lrc_read(g_music_tracks[idx].path, raw, 32768) <= 0) {
+        free(raw);
+        return;
+    }
+    char *p = raw;
+    for (int line_no = 0; *p && g_music_lyric_n < MUSIC_MAX_LRC; line_no++) {
+        char *nl = strchr(p, '\n');
+        if (nl) *nl = '\0';
+        size_t ll = strlen(p);
+        while (ll > 0 && (p[ll - 1] == '\r' || p[ll - 1] == ' ' || p[ll - 1] == '\t')) p[--ll] = '\0';
+        if (*p == '[') {
+            int times[8], tn = 0;
+            char *q = p;
+            while (*q == '[' && tn < 8) {
+                char *end = strchr(q, ']');
+                if (!end) break;
+                char *c = memchr(q, ':', (size_t)(end - q));
+                if (!c) break; /* [ti:] [ar:] 等标签 */
+                int mm = atoi(q + 1);
+                int ss = atoi(c + 1);
+                int ms = 0;
+                char *d = strchr(c + 1, '.');
+                if (d && d < end) {
+                    char frac[8] = "";
+                    int fl = (int)(end - d - 1);
+                    if (fl > 3) fl = 3;
+                    if (fl > 0) memcpy(frac, d + 1, (size_t)fl);
+                    while (strlen(frac) < 3) strcat(frac, "0");
+                    ms = atoi(frac);
+                }
+                times[tn++] = (mm * 60 + ss) * 1000 + ms;
+                q = end + 1;
+                while (*q == ' ') q++;
+            }
+            if (tn > 0) {
+                for (int i = 0; i < tn; i++) {
+                    music_lrc_add(times[i], q);
+                    if (g_music_lyric_n >= MUSIC_MAX_LRC) break;
+                }
+            }
+        }
+        if (!nl) break;
+        p = nl + 1;
+    }
+    free(raw);
+    /* 按时间插入排序 */
+    for (int i = 1; i < g_music_lyric_n; i++) {
+        int kt = g_music_lyric_times[i];
+        char kl[120];
+        snprintf(kl, sizeof(kl), "%s", g_music_lyrics[i]);
+        int j = i - 1;
+        while (j >= 0 && g_music_lyric_times[j] > kt) {
+            g_music_lyric_times[j + 1] = g_music_lyric_times[j];
+            snprintf(g_music_lyrics[j + 1], sizeof(g_music_lyrics[j + 1]), "%s", g_music_lyrics[j]);
+            j--;
+        }
+        g_music_lyric_times[j + 1] = kt;
+        snprintf(g_music_lyrics[j + 1], sizeof(g_music_lyrics[j + 1]), "%s", kl);
+    }
+    log_msg("music lrc loaded: %d lines for %s", g_music_lyric_n, g_music_tracks[idx].title);
+}
+
+static void music_draw_note_icon(int cx, int cy, uint16_t col, uint16_t bg)
+{
+    /* 双音符整体外接框相对 (cx,cy) 严格居中 */
+    ui_fill_round_rect(cx - 9, cy - 18, 5, 27, 2, col);
+    ui_fill_round_rect(cx + 11, cy - 22, 5, 27, 2, col);
+    for (int i = 0; i < 6; i++) ui_fill_rect(cx - 9, cy - 18 + i, 20, 2, col);
+    ui_fill_circle(cx - 10, cy + 9, 8, col);
+    ui_fill_circle(cx + 10, cy + 5, 8, col);
+    ui_fill_circle(cx - 10, cy + 9, 3, bg);
+    ui_fill_circle(cx + 10, cy + 5, 3, bg);
+}
+
+static void music_draw_arrow(int cx, int cy, int dir, int sz, uint16_t col)
+{
+    /* 等边三角形：外接框居中 + 少量光学偏移，避免视觉上偏向一侧 */
+    cx += (dir > 0) ? (sz / 4) : -(sz / 4);
+    for (int dy = -sz; dy <= sz; dy++) {
+        int ady = dy < 0 ? -dy : dy;
+        int ww = 2 * sz - (ady * 2 * sz) / (sz + 1);
+        if (ww <= 0) continue;
+        int bx = (dir < 0) ? (cx + sz - ww) : (cx - sz);
+        ui_fill_rect(bx, cy + dy, ww, 1, col);
+    }
+}
+
+static void music_draw_vinyl(int cx, int cy, uint64_t now)
+{
+    /* 浅色卡片上的黑胶唱片：深炭色盘面 + 珊瑚橙标签，跳动的青绿/玫红标记点 */
+    uint16_t c_ring = RGB565(255, 214, 196);
+    uint16_t c_disc = RGB565(38, 43, 56);
+    uint16_t c_groove = RGB565(62, 69, 86);
+    uint16_t c_lbl = RGB565(244, 107, 78);
+    uint16_t c_lbl2 = RGB565(255, 211, 143);
+    ui_fill_circle(cx, cy, 80, RGB565(255, 240, 230));
+    ui_fill_circle(cx, cy, 75, c_ring);
+    ui_fill_circle(cx, cy, 70, c_disc);
+    for (int r = 64; r >= 32; r -= 7) {
+        ui_fill_circle(cx, cy, r, c_groove);
+        ui_fill_circle(cx, cy, r - 2, c_disc);
+    }
+    float ang = (float)((now / 14) % 628) / 100.0f;
+    int hx = cx + (int)(cosf(ang) * 52.0f), hy = cy + (int)(sinf(ang) * 52.0f);
+    ui_fill_circle(hx, hy, 5, RGB565(35, 178, 166));
+    int hx2 = cx + (int)(cosf(ang + 3.14159f) * 59.0f), hy2 = cy + (int)(sinf(ang + 3.14159f) * 59.0f);
+    ui_fill_circle(hx2, hy2, 4, RGB565(233, 103, 145));
+    ui_fill_circle(cx, cy, 26, c_lbl);
+    ui_fill_circle(cx, cy, 21, c_lbl2);
+    music_draw_note_icon(cx, cy, RGB565(48, 42, 52), c_lbl2);
+    ui_fill_circle(cx, cy, 4, RGB565(38, 43, 56));
+}
+
+static void music_draw_eq(int cx, int base_y, int n, int bw, int gap, uint64_t now, int playing, int paused, uint16_t bg)
+{
+    static const uint16_t cols[4] = { RGB565(242, 107, 78), RGB565(38, 174, 162), RGB565(238, 166, 52), RGB565(104, 120, 214) };
+    int total = n * bw + (n - 1) * gap;
+    int x0 = cx - total / 2;
+    float t = (float)(now % 100000) / 150.0f;
+    for (int i = 0; i < n; i++) {
+        int bx = x0 + i * (bw + gap);
+        /* 只擦除每根均衡器柱自身的窄列，避免整块区域闪白 */
+        ui_fill_rect(bx, base_y - 28, bw, 28, bg);
+        int h;
+        if (playing && !paused) {
+            float a = sinf(t + i * 0.9f) * 0.5f + 0.5f;
+            float b = sinf(t * 0.53f + i * 1.7f) * 0.5f + 0.5f;
+            h = 7 + (int)((a * 0.6f + b * 0.4f) * 20.0f);
+        } else if (paused) {
+            h = 7;
+        } else {
+            h = 4;
+        }
+        if (h > 27) h = 27;
+        uint16_t col = (playing && !paused) ? cols[i % 4] : RGB565(230, 214, 200);
+        ui_fill_round_rect(bx, base_y - h, bw, h, 3, col);
+    }
+}
+
+static void music_center_clip(int cx, int y, const char *s, int size, uint16_t col, int maxw)
+{
+    char buf[192];
+    snprintf(buf, sizeof(buf), "%s", s ? s : "");
+    while (strlen(buf) > 0 && ui_text_width(buf, size) > maxw) {
+        size_t n = strlen(buf);
+        if (n == 0) break;
+        buf[--n] = '\0';
+        while (n > 0 && (((unsigned char)buf[n - 1]) & 0xC0) == 0x80) buf[--n] = '\0';
+    }
+    int w = ui_text_width(buf, size);
+    ui_draw_text(cx - w / 2, y, buf, size, col);
+}
+
+static void music_draw_progress_static(void)
+{
+    uint16_t c_card = RGB565(255, 255, 255);
+    uint16_t c_dim = RGB565(137, 125, 144);
+    uint16_t c_coral = RGB565(242, 107, 78);
+    uint16_t c_track = RGB565(245, 229, 217);
+    ui_fill_rect(MUSIC_SEEK_X - 4, MUSIC_SEEK_Y - 6, MUSIC_SEEK_W + 8, MUSIC_SEEK_H + 30, c_card);
+    ui_fill_round_rect(MUSIC_SEEK_X, MUSIC_SEEK_Y, MUSIC_SEEK_W, MUSIC_SEEK_H, 4, c_track);
+    int dur = g_music_dur > 0 ? g_music_dur : 0;
+    int ratio = 0;
+    if (dur > 0 && g_music_pos > 0) {
+        ratio = (int)((long long)g_music_pos * 1000 / dur);
+        if (ratio > 1000) ratio = 1000;
+    }
+    int fw = MUSIC_SEEK_W * ratio / 1000;
+    if (fw > 4) ui_fill_round_rect(MUSIC_SEEK_X, MUSIC_SEEK_Y, fw, MUSIC_SEEK_H, 4, c_coral);
+    int knob_x = MUSIC_SEEK_X + fw;
+    if (knob_x < MUSIC_SEEK_X + 5) knob_x = MUSIC_SEEK_X + 5;
+    if (knob_x > MUSIC_SEEK_X + MUSIC_SEEK_W - 5) knob_x = MUSIC_SEEK_X + MUSIC_SEEK_W - 5;
+    ui_fill_circle(knob_x, MUSIC_SEEK_Y + MUSIC_SEEK_H / 2, 7, c_coral);
+    ui_fill_circle(knob_x, MUSIC_SEEK_Y + MUSIC_SEEK_H / 2, 3, c_card);
+    char ct[16], dt[16];
+    int ps = g_music_pos < 0 ? 0 : g_music_pos;
+    int ds = dur;
+    snprintf(ct, sizeof(ct), "%d:%02d", ps / 60, ps % 60);
+    snprintf(dt, sizeof(dt), "%d:%02d", ds / 60, ds % 60);
+    ui_draw_text(MUSIC_SEEK_X, MUSIC_SEEK_Y + 14, ct, 12, c_dim);
+    int dw = ui_text_width(dt, 12);
+    ui_draw_text(MUSIC_SEEK_X + MUSIC_SEEK_W - dw, MUSIC_SEEK_Y + 14, dt, 12, c_dim);
+}
+
+static void music_draw_disc_anim_only(uint64_t now)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) fb_select_page(g_clock_front);
+    else fb_select_page(0);
+    /* 不整块擦白：直接按由外到内的顺序重绘黑胶同心圆（覆盖旧标记点），
+     * 均衡器只擦各自窄列，避免动态刷新时整片区域闪白 */
+    int cx = 205, cy = 222;
+    music_draw_vinyl(cx, cy, now);
+    music_draw_eq(cx, 334, 11, 10, 6, now, g_music_playing, g_music_paused, RGB565(255, 255, 255));
+}
+
+static int music_current_lyric_index(void)
+{
+    if (g_music_lyric_n <= 0) return -1;
+    int t = g_music_pos * 1000;
+    int cur = -1;
+    for (int i = 0; i < g_music_lyric_n; i++) {
+        if (g_music_lyric_times[i] <= t) cur = i;
+        else break;
+    }
+    return cur;
+}
+
+static void music_draw_controls(void)
+{
+    uint16_t c_ink = RGB565(43, 50, 71);
+    uint16_t c_coral = RGB565(242, 107, 78);
+    uint16_t c_coral_soft = RGB565(255, 228, 217);
+    uint16_t c_teal = RGB565(27, 158, 148);
+    uint16_t c_rose = RGB565(224, 92, 132);
+    uint16_t c_btn = RGB565(255, 250, 244);
+    uint16_t c_border = RGB565(240, 214, 190);
+
+    /* 上一首 */
+    ui_round_panel(MUSIC_BTN_PREV_X, MUSIC_BTN_PREV_Y, MUSIC_BTN_PREV_W, MUSIC_BTN_PREV_H, 22, c_btn, c_border);
+    music_draw_arrow(MUSIC_BTN_PREV_X + MUSIC_BTN_PREV_W / 2, MUSIC_BTN_PREV_Y + MUSIC_BTN_PREV_H / 2, -1, 10, c_teal);
+    /* 下一首 */
+    ui_round_panel(MUSIC_BTN_NEXT_X, MUSIC_BTN_NEXT_Y, MUSIC_BTN_NEXT_W, MUSIC_BTN_NEXT_H, 22, c_btn, c_border);
+    music_draw_arrow(MUSIC_BTN_NEXT_X + MUSIC_BTN_NEXT_W / 2, MUSIC_BTN_NEXT_Y + MUSIC_BTN_NEXT_H / 2, 1, 10, c_teal);
+    /* 停止 */
+    ui_round_panel(MUSIC_BTN_STOP_X, MUSIC_BTN_STOP_Y, MUSIC_BTN_STOP_W, MUSIC_BTN_STOP_H, 22, c_btn, c_border);
+    int scx = MUSIC_BTN_STOP_X + MUSIC_BTN_STOP_W / 2, scy = MUSIC_BTN_STOP_Y + MUSIC_BTN_STOP_H / 2;
+    ui_fill_round_rect(scx - 7, scy - 7, 14, 14, 3, c_rose);
+    /* 播放/暂停：外圈柔光 + 珊瑚橙主按钮 */
+    ui_round_panel(MUSIC_BTN_PLAY_X - 4, MUSIC_BTN_PLAY_Y - 4, MUSIC_BTN_PLAY_W + 8, MUSIC_BTN_PLAY_H + 8, 30, c_coral_soft, c_coral_soft);
+    ui_round_panel(MUSIC_BTN_PLAY_X, MUSIC_BTN_PLAY_Y, MUSIC_BTN_PLAY_W, MUSIC_BTN_PLAY_H, 26, c_coral, RGB565(255, 164, 132));
+    int pcx = MUSIC_BTN_PLAY_X + MUSIC_BTN_PLAY_W / 2, pcy = MUSIC_BTN_PLAY_Y + MUSIC_BTN_PLAY_H / 2;
+    if (g_music_playing && !g_music_paused) {
+        ui_fill_round_rect(pcx - 13, pcy - 15, 8, 30, 3, RGB565(255, 255, 255));
+        ui_fill_round_rect(pcx + 5, pcy - 15, 8, 30, 3, RGB565(255, 255, 255));
+    } else {
+        music_draw_arrow(pcx, pcy, 1, 16, RGB565(255, 255, 255));
+    }
+    (void)c_ink;
+}
+
+static void music_draw_player_view(uint64_t now)
+{
+    uint16_t c_ink = RGB565(43, 50, 71);
+    uint16_t c_dim = RGB565(137, 125, 144);
+    uint16_t c_coral = RGB565(242, 107, 78);
+    uint16_t c_teal = RGB565(27, 158, 148);
+    uint16_t c_card = RGB565(255, 255, 255);
+    uint16_t c_card2 = RGB565(255, 252, 247);
+    uint16_t c_border = RGB565(242, 220, 200);
+    ui_round_panel(24, 92, 362, 366, 24, c_card, c_border);
+    ui_round_panel(404, 92, 372, 366, 24, c_card2, c_border);
+
+    /* 左侧：歌曲名、黑胶唱片、均衡器、进度、控制键 */
+    const char *disp_title = g_music_title[0] ? g_music_title : (g_music_track_n > 0 ? "准备播放" : "TF 卡暂无音乐");
+    music_center_clip(205, 104, disp_title, 21, c_ink, 330);
+    char sub[96];
+    if (g_music_external) {
+        snprintf(sub, sizeof(sub), "当前设备播放");
+    } else if (g_music_track_n > 0) {
+        int show_idx = g_music_sel;
+        if (show_idx < 0 || show_idx >= g_music_track_n) show_idx = 0;
+        if (g_music_tracks[show_idx].artist[0])
+            snprintf(sub, sizeof(sub), "TF 本地 · %s · %d / %d", g_music_tracks[show_idx].artist, show_idx + 1, g_music_track_n);
+        else
+            snprintf(sub, sizeof(sub), "TF 本地 · %d / %d", show_idx + 1, g_music_track_n);
+    } else if (g_music_title[0]) {
+        snprintf(sub, sizeof(sub), "当前设备播放");
+    } else {
+        snprintf(sub, sizeof(sub), "把音乐放到 TF 卡即可播放");
+    }
+    music_center_clip(205, 131, sub, 12, c_teal, 330);
+    music_draw_vinyl(205, 222, now);
+    music_draw_eq(205, 334, 11, 10, 6, now, g_music_playing, g_music_paused, RGB565(255, 255, 255));
+    music_draw_progress_static();
+    music_draw_controls();
+
+    /* 右侧：滚动歌词 / 提示 */
+    int has_lrc = (!g_music_external && g_music_lyric_n > 0);
+    ui_fill_circle(432, 121, 6, c_coral);
+    ui_draw_text(448, 107, "歌词", 20, c_ink);
+    ui_draw_text(676, 112, has_lrc ? "LRC 同步" : "暂无歌词", 12, has_lrc ? c_teal : c_dim);
+    ui_fill_rect(428, 145, 320, 1, c_border);
+    if (has_lrc) {
+        int cur = music_current_lyric_index();
+        int cy = 248;
+        for (int off = -2; off <= 2; off++) {
+            int li = cur + off;
+            if (li < 0 || li >= g_music_lyric_n) continue;
+            int y = cy + off * 46;
+            if (off == 0) {
+                music_center_clip(590, y - 6, g_music_lyrics[li], 20, c_coral, 330);
+                ui_fill_circle(444, y + 10, 4, c_coral);
+            } else {
+                uint16_t lc = (off < 0) ? RGB565(196, 184, 190) : RGB565(118, 108, 128);
+                music_center_clip(590, y, g_music_lyrics[li], 14, lc, 320);
+            }
+        }
+        ui_draw_text(432, 416, "点击进度条可拖动 · 音量键调音量", 11, c_dim);
+    } else if (g_music_external) {
+        music_center_clip(590, 196, g_music_title[0] ? g_music_title : "当前播放", 19, c_ink, 330);
+        music_center_clip(590, 236, "外部歌曲（语音 / HA 点歌）", 15, c_teal, 330);
+        music_center_clip(590, 270, "本地 TF 歌曲支持同名 .lrc 歌词", 13, c_dim, 330);
+        music_draw_eq(590, 380, 9, 10, 8, now, g_music_playing, g_music_paused, c_card2);
+    } else {
+        music_center_clip(590, 196, g_music_title[0] ? g_music_title : "等待音乐", 19, c_ink, 330);
+        music_center_clip(590, 236, "暂无歌词", 17, c_dim, 330);
+        music_center_clip(590, 276, "将同名 .lrc 歌词文件放在歌曲旁", 13, c_teal, 330);
+        music_center_clip(590, 302, "即可显示同步滚动歌词", 13, c_dim, 330);
+        music_draw_eq(590, 380, 9, 10, 8, now, g_music_playing, g_music_paused, c_card2);
+    }
+}
+
+static void music_draw_playlist_view(void)
+{
+    uint16_t c_ink = RGB565(43, 50, 71);
+    uint16_t c_dim = RGB565(137, 125, 144);
+    uint16_t c_coral = RGB565(242, 107, 78);
+    uint16_t c_teal = RGB565(27, 158, 148);
+    uint16_t c_card = RGB565(255, 255, 255);
+    uint16_t c_border = RGB565(242, 220, 200);
+    uint16_t c_row = RGB565(255, 249, 242);
+    uint16_t c_row_act = RGB565(255, 230, 216);
+    ui_round_panel(24, 92, 752, 366, 24, c_card, c_border);
+    ui_fill_circle(50, 121, 6, c_coral);
+    ui_draw_text(66, 107, "TF 歌单", 20, c_ink);
+    char cnt[64];
+    snprintf(cnt, sizeof(cnt), "共 %d 首", g_music_track_n);
+    int cw = ui_text_width(cnt, 12);
+    ui_draw_text(752 - cw, 112, cnt, 12, c_dim);
+    ui_fill_rect(44, 145, 712, 1, c_border);
+    int pages = (g_music_track_n + MUSIC_ROWS_PER_PAGE - 1) / MUSIC_ROWS_PER_PAGE;
+    if (pages < 1) pages = 1;
+    if (g_music_page < 0) g_music_page = 0;
+    if (g_music_page >= pages) g_music_page = pages - 1;
+    if (g_music_track_n <= 0) {
+        music_center_clip(400, 214, "未发现本地音乐文件", 22, c_ink, 640);
+        music_center_clip(400, 264, "请把 MP3 / WAV / FLAC / M4A 放到 TF 卡", 15, c_teal, 640);
+        music_center_clip(400, 296, "常见目录：/mnt/udisk 或 /mnt/card", 13, c_dim, 640);
+        music_center_clip(400, 330, "同名 .lrc 会一起用于歌词显示", 13, c_dim, 640);
+    } else {
+        for (int r = 0; r < MUSIC_ROWS_PER_PAGE; r++) {
+            int idx = g_music_page * MUSIC_ROWS_PER_PAGE + r;
+            if (idx >= g_music_track_n) break;
+            int y = MUSIC_LIST_Y + r * MUSIC_ROW_H;
+            int active = (!g_music_external && idx == g_music_sel);
+            ui_fill_round_rect(40, y, 720, MUSIC_ROW_H - 4, 10, active ? c_row_act : c_row);
+            char num[16];
+            snprintf(num, sizeof(num), "%02d", idx + 1);
+            ui_draw_text(54, y + 8, num, 15, active ? c_coral : c_dim);
+            char rowtxt[192];
+            if (g_music_tracks[idx].artist[0])
+                snprintf(rowtxt, sizeof(rowtxt), "%s  ·  %s", g_music_tracks[idx].title, g_music_tracks[idx].artist);
+            else
+                snprintf(rowtxt, sizeof(rowtxt), "%s", g_music_tracks[idx].title);
+            ui_draw_text_clip(98, y + 7, rowtxt, 16, active ? c_coral : c_ink, 610);
+            if (active && g_music_playing && !g_music_paused) {
+                ui_fill_circle(724, y + 17, 5, c_coral);
+                ui_draw_text(666, y + 9, "播放中", 12, c_coral);
+            }
+        }
+        if (pages > 1) {
+            ui_round_panel(MUSIC_PLAYLIST_PREV_X, MUSIC_PLAYLIST_PREV_Y, MUSIC_PLAYLIST_PREV_W, MUSIC_PLAYLIST_PREV_H, 13, c_row, c_border);
+            music_center_clip(MUSIC_PLAYLIST_PREV_X + MUSIC_PLAYLIST_PREV_W / 2, MUSIC_PLAYLIST_PREV_Y + 8, "上一页", 13, c_ink, 90);
+            ui_round_panel(MUSIC_PLAYLIST_NEXT_X, MUSIC_PLAYLIST_NEXT_Y, MUSIC_PLAYLIST_NEXT_W, MUSIC_PLAYLIST_NEXT_H, 13, c_row, c_border);
+            music_center_clip(MUSIC_PLAYLIST_NEXT_X + MUSIC_PLAYLIST_NEXT_W / 2, MUSIC_PLAYLIST_NEXT_Y + 8, "下一页", 13, c_ink, 90);
+            char pg[32];
+            snprintf(pg, sizeof(pg), "%d / %d 页", g_music_page + 1, pages);
+            music_center_clip(400, 416, pg, 13, c_dim, 160);
+        }
+    }
+}
+
+static void music_draw_topbar(uint64_t now)
+{
+    (void)now;
+    uint16_t c_ink = RGB565(43, 50, 71);
+    uint16_t c_dim = RGB565(137, 125, 144);
+    uint16_t c_coral = RGB565(242, 107, 78);
+    uint16_t c_teal = RGB565(27, 158, 148);
+    uint16_t c_bar = RGB565(255, 253, 249);
+    uint16_t c_border = RGB565(242, 220, 200);
+    ui_fill_rect(0, 0, LS_W, 78, c_bar);
+    ui_fill_rect(0, 76, LS_W, 2, c_border);
+    ui_fill_rect(0, 0, 160, 5, RGB565(242, 107, 78));
+    ui_fill_rect(160, 0, 160, 5, RGB565(38, 174, 162));
+    ui_fill_rect(320, 0, 160, 5, RGB565(240, 169, 44));
+    ui_fill_rect(480, 0, 160, 5, RGB565(228, 96, 136));
+    ui_fill_rect(640, 0, 160, 5, RGB565(104, 120, 214));
+    ui_fill_circle(42, 44, 17, RGB565(255, 228, 216));
+    ui_fill_circle(42, 44, 12, c_coral);
+    ui_fill_circle(42, 44, 4, RGB565(255, 253, 249));
+    ui_draw_text(70, 18, "小智音乐", 25, c_ink);
+    int msg_on = (g_music_msg[0] && mono_ms() < g_music_msg_until_ms);
+    const char *subt = msg_on ? g_music_msg : "TF 本地音乐 · 点顶部栏返回";
+    ui_draw_text(70, 51, subt, 12, msg_on ? c_coral : c_dim);
+    const char *mode_txt = g_music_view == 0 ? "歌单" : "返回播放";
+    ui_round_panel(MUSIC_BTN_MODE_X, MUSIC_BTN_MODE_Y, MUSIC_BTN_MODE_W, MUSIC_BTN_MODE_H, 17,
+                   g_music_view == 0 ? RGB565(232, 249, 245) : RGB565(255, 239, 229),
+                   g_music_view == 0 ? c_teal : c_coral);
+    music_center_clip(MUSIC_BTN_MODE_X + MUSIC_BTN_MODE_W / 2, MUSIC_BTN_MODE_Y + 11, mode_txt, 14, c_ink, 120);
+}
+
+static void music_draw_vol_hud(void)
+{
+    uint16_t c_ink = RGB565(43, 50, 71);
+    uint16_t c_coral = RGB565(242, 107, 78);
+    int pct = g_music_vol_hud_pct;
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    ui_fill_round_rect(292, 178, 216, 126, 24, RGB565(255, 236, 224));
+    ui_fill_round_rect(298, 184, 204, 114, 20, RGB565(255, 255, 255));
+    ui_frame_rect(298, 184, 204, 114, RGB565(242, 183, 154));
+    char vb[16];
+    snprintf(vb, sizeof(vb), "%d%%", pct);
+    music_center_clip(400, 202, "音量", 14, c_ink, 160);
+    music_center_clip(400, 226, vb, 40, c_coral, 180);
+    ui_fill_round_rect(330, 276, 140, 10, 5, RGB565(245, 229, 217));
+    int fw = 140 * pct / 100;
+    if (fw > 6) ui_fill_round_rect(330, 276, fw, 10, 5, c_coral);
+}
+
+static void render_music_page(void)
+{
+    if (!g_page) return;
+    uint64_t now = mono_ms();
+    /* 暖奶油浅色渐变背景 */
+    for (int y = 0; y < LS_H; y += 8) {
+        int k = y * 100 / LS_H;
+        int r = 255;
+        int g = 247 - (247 - 236) * k / 100;
+        int b = 238 - (238 - 224) * k / 100;
+        ui_fill_rect(0, y, LS_W, 8, RGB565(r, g, b));
+    }
+    ui_fill_circle(74, 430, 120, RGB565(255, 232, 218));
+    ui_fill_circle(742, 62, 96, RGB565(230, 247, 242));
+    music_draw_topbar(now);
+    if (g_music_view == 0) {
+        music_draw_player_view(now);
+    } else {
+        music_draw_playlist_view();
+    }
+    if (g_music_vol_hud_until_ms && now < g_music_vol_hud_until_ms) music_draw_vol_hud();
+}
+
+static void render_music_ui(void)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) {
+        int back = g_clock_front ^ 1;
+        fb_select_page(back);
+        render_music_page();
+        fb_write_pan_page(back);
+        g_clock_front = back;
+        return;
+    }
+    fb_select_page(0);
+    render_music_page();
+    memcpy((uint8_t *)g_fb + PAGE_BYTES, g_fb, PAGE_BYTES);
+}
+
+static void music_enter_playlist_view(void)
+{
+    g_music_view = g_music_view ? 0 : 1;
+    if (g_music_view == 1 && g_music_sel >= 0) g_music_page = g_music_sel / MUSIC_ROWS_PER_PAGE;
+    g_music_ui_ms = 0;
+    render_music_ui();
+}
+
+static void music_touch_tap(int tx, int ty)
+{
+    uint64_t now = mono_ms();
+    if (now < g_music_touch_guard_ms) return;
+    if (tx >= MUSIC_BTN_MODE_X && tx < MUSIC_BTN_MODE_X + MUSIC_BTN_MODE_W &&
+        ty >= MUSIC_BTN_MODE_Y && ty < MUSIC_BTN_MODE_Y + MUSIC_BTN_MODE_H) {
+        music_enter_playlist_view();
+        g_music_touch_guard_ms = now + 220;
+        return;
+    }
+    if (ty <= 78) {
+        log_msg("music exit by top bar (x=%d y=%d)", tx, ty);
+        leave_music_screen("music-exit");
+        load_config();
+        return;
+    }
+    if (g_music_view == 1) {
+        int pages = (g_music_track_n + MUSIC_ROWS_PER_PAGE - 1) / MUSIC_ROWS_PER_PAGE;
+        if (pages < 1) pages = 1;
+        if (tx >= MUSIC_PLAYLIST_PREV_X && tx < MUSIC_PLAYLIST_PREV_X + MUSIC_PLAYLIST_PREV_W &&
+            ty >= MUSIC_PLAYLIST_PREV_Y && ty < MUSIC_PLAYLIST_PREV_Y + MUSIC_PLAYLIST_PREV_H) {
+            g_music_page = (g_music_page - 1 + pages) % pages;
+            g_music_ui_ms = 0;
+            render_music_ui();
+            g_music_touch_guard_ms = now + 220;
+            return;
+        }
+        if (tx >= MUSIC_PLAYLIST_NEXT_X && tx < MUSIC_PLAYLIST_NEXT_X + MUSIC_PLAYLIST_NEXT_W &&
+            ty >= MUSIC_PLAYLIST_NEXT_Y && ty < MUSIC_PLAYLIST_NEXT_Y + MUSIC_PLAYLIST_NEXT_H) {
+            g_music_page = (g_music_page + 1) % pages;
+            g_music_ui_ms = 0;
+            render_music_ui();
+            g_music_touch_guard_ms = now + 220;
+            return;
+        }
+        if (tx >= 40 && tx < 760 && ty >= MUSIC_LIST_Y && ty < MUSIC_LIST_Y + MUSIC_ROWS_PER_PAGE * MUSIC_ROW_H) {
+            int row = (ty - MUSIC_LIST_Y) / MUSIC_ROW_H;
+            int idx = g_music_page * MUSIC_ROWS_PER_PAGE + row;
+            if (idx >= 0 && idx < g_music_track_n) {
+                g_music_view = 0;
+                music_play_index(idx, 0);
+                render_music_ui();
+                g_music_touch_guard_ms = now + 220;
+                return;
+            }
+        }
+        g_music_touch_guard_ms = now + 180;
+        return;
+    }
+    /* 播放视图控制区 */
+    if (tx >= MUSIC_BTN_PREV_X && tx < MUSIC_BTN_PREV_X + MUSIC_BTN_PREV_W &&
+        ty >= MUSIC_BTN_PREV_Y && ty < MUSIC_BTN_PREV_Y + MUSIC_BTN_PREV_H) {
+        log_msg("music touch prev");
+        music_step(-1);
+        render_music_ui();
+        g_music_touch_guard_ms = now + 220;
+        return;
+    }
+    if (tx >= MUSIC_BTN_NEXT_X && tx < MUSIC_BTN_NEXT_X + MUSIC_BTN_NEXT_W &&
+        ty >= MUSIC_BTN_NEXT_Y && ty < MUSIC_BTN_NEXT_Y + MUSIC_BTN_NEXT_H) {
+        log_msg("music touch next");
+        music_step(1);
+        render_music_ui();
+        g_music_touch_guard_ms = now + 220;
+        return;
+    }
+    if (tx >= MUSIC_BTN_PLAY_X && tx < MUSIC_BTN_PLAY_X + MUSIC_BTN_PLAY_W &&
+        ty >= MUSIC_BTN_PLAY_Y && ty < MUSIC_BTN_PLAY_Y + MUSIC_BTN_PLAY_H) {
+        log_msg("music touch play/pause playing=%d paused=%d", g_music_playing, g_music_paused);
+        music_toggle_play();
+        render_music_ui();
+        g_music_touch_guard_ms = now + 220;
+        return;
+    }
+    if (tx >= MUSIC_BTN_STOP_X && tx < MUSIC_BTN_STOP_X + MUSIC_BTN_STOP_W &&
+        ty >= MUSIC_BTN_STOP_Y && ty < MUSIC_BTN_STOP_Y + MUSIC_BTN_STOP_H) {
+        music_stop_current();
+        render_music_ui();
+        g_music_touch_guard_ms = now + 220;
+        return;
+    }
+    if (ty >= MUSIC_SEEK_Y - 14 && ty <= MUSIC_SEEK_Y + MUSIC_SEEK_H + 18 &&
+        tx >= MUSIC_SEEK_X - 8 && tx <= MUSIC_SEEK_X + MUSIC_SEEK_W + 8) {
+        if (g_music_dur > 0 && (g_music_playing || g_music_paused)) {
+            int x = tx;
+            if (x < MUSIC_SEEK_X) x = MUSIC_SEEK_X;
+            if (x > MUSIC_SEEK_X + MUSIC_SEEK_W) x = MUSIC_SEEK_X + MUSIC_SEEK_W;
+            int pos = (int)((long long)(x - MUSIC_SEEK_X) * g_music_dur / MUSIC_SEEK_W);
+            music_seek_to(pos);
+            render_music_ui();
+        }
+        g_music_touch_guard_ms = now + 180;
+        return;
+    }
+    g_music_touch_guard_ms = now + 150;
+}
+
+static int enter_music(void)
+{
+    if (!music_plugin_ready()) {
+        log_msg("enter MUSIC blocked: music plugin disabled or missing");
+        return -1;
+    }
+    int from_screen_off = (g_state == ST_SCREEN_OFF);
+    int from_home = (g_state == ST_HOME);
+    int from_clock = (g_state == ST_CLOCK);
+    if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
+        if (fb_open() != 0) return -1;
+        if (fb_backup_save() != 0) return -1;
+        int pid = find_pid_by_comm("launcher");
+        if (pid <= 0) { fb_backup_free(); return -1; }
+        int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
+        if (wd >= 0 && wd < 15000) { fb_backup_free(); return -2; }
+        grab_inputs(1);
+        int dummy = 0;
+        drain_inputs(&dummy);
+        if (dummy) {
+            drain_inputs(&dummy);
+            grab_inputs(0);
+            fb_backup_free();
+            return -1;
+        }
+        if (kill(pid, SIGSTOP) != 0) {
+            grab_inputs(0);
+            fb_backup_free();
+            return -1;
+        }
+        wait_launcher_stopped(pid, 200);
+        g_launcher_pid = pid;
+        launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+        applist_watchdog_extend_all(60000);
+        g_all_wd_refresh_ms = mono_ms();
+        g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
+        if (g_saved_brightness <= 0) g_saved_brightness = 400;
+        write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
+        write_sysfs_int(BL_POWER, 0);
+        g_clock_front = fb_read_pan_page();
+        if (g_clock_front < 0) g_clock_front = 0;
+    } else if (g_state != ST_CLOCK && g_state != ST_SETTINGS && g_state != ST_MESSAGE &&
+               g_state != ST_CHAT && g_state != ST_HOME && g_state != ST_MUSIC) {
+        return -1;
+    }
+    if (g_state == ST_HOME) {
+        write_sysfs_int(BL_POWER, 0);
+        set_key_backlight(1);
+    }
+    g_state = ST_MUSIC;
+    g_music_from_screen_off = from_screen_off;
+    g_music_from_home = from_home;
+    g_music_from_clock = from_clock;
+    g_music_view = 0;
+    g_music_page = 0;
+    g_music_msg[0] = '\0';
+    g_music_msg_until_ms = 0;
+    g_music_dimmed = 0;
+    g_music_vol_hud_until_ms = 0;
+    g_music_vol_hud_pct = -1;
+    g_music_no_autonext_until_ms = mono_ms() + 1200;
+    g_music_touch_guard_ms = mono_ms() + 260;
+    g_music_last_activity_ms = mono_ms();
+    g_abs_tap_armed = 0;
+    g_abs_tap_ready = 0;
+    g_tap_pending = 0;
+    g_music_swipe_back = 0;
+    music_scan_tracks();
+    g_music_title[0] = '\0';
+    g_music_pos = 0;
+    g_music_dur = 0;
+    g_music_playing = 0;
+    g_music_paused = 0;
+    g_music_status_song = 0;
+    g_music_local_active = 0;
+    g_music_was_playing = 0;
+    g_music_external = 0;
+    music_poll_status();
+    /* 若设备上已有歌曲在播放：本地曲目跟随选中项；外部歌曲标记为 external 不套用本地歌词 */
+    if (g_music_playing || g_music_paused) {
+        int matched = 0;
+        for (int i = 0; i < g_music_track_n; i++) {
+            if (music_text_match(g_music_tracks[i].title, g_music_title)) {
+                g_music_sel = i;
+                matched = 1;
+                break;
+            }
+        }
+        if (!matched) g_music_external = 1;
+    } else {
+        g_music_title[0] = '\0';
+        g_music_pos = 0;
+        g_music_dur = 0;
+        g_music_external = 0;
+        if (g_music_track_n > 0) snprintf(g_music_title, sizeof(g_music_title), "%s", g_music_tracks[g_music_sel].title);
+    }
+    g_music_lyric_idx = -2;
+    if (!g_music_external) music_load_lyrics(g_music_sel);
+    g_music_ui_ms = mono_ms();
+    g_music_anim_ms = mono_ms();
+    g_music_poll_ms = mono_ms() + 300;
+    render_music_ui();
+    log_msg("enter MUSIC tracks=%d playing=%d title=%s", g_music_track_n, g_music_playing, g_music_title);
+    return 0;
+}
+
+static void leave_music_screen(const char *reason)
+{
+    if (g_music_dimmed) {
+        g_music_dimmed = 0;
+        set_backlight_on();
+        set_key_backlight(1);
+    }
+    int from_off = g_music_from_screen_off;
+    int from_home = g_music_from_home;
+    int from_clock = g_music_from_clock;
+    g_music_from_screen_off = 0;
+    g_music_from_home = 0;
+    g_music_from_clock = 0;
+    g_music_view = 0;
+    g_music_swipe_back = 0;
+    g_music_local_active = 0;   /* 离开界面后播放继续，但不再自动切下一首 */
+    g_music_msg[0] = '\0';
+    g_music_msg_until_ms = 0;
+    g_music_ui_ms = 0;
+    if (from_clock && g_state == ST_MUSIC) {
+        g_state = ST_CLOCK;
+        uint64_t t = mono_ms();
+        g_clock_start_ms = t;
+        g_last_render_check_ms = t;
+        g_cat_phase_ms = 0;
+        g_cat_last_ms = t;
+        clock_schedule_lights();
+        if (g_cfg.clock_always && lights_led_master_enabled()) set_top_led(1);
+        render_clock_into_fb();
+        log_msg("leave MUSIC (%s) -> CLOCK", reason ? reason : "?");
+        return;
+    }
+    if (from_home && g_state == ST_MUSIC) {
+        g_state = ST_HOME;
+        grab_inputs(1);
+        g_home_guard_ms = mono_ms() + 250;
+        g_home_last_activity_ms = mono_ms();
+        render_home_ui();
+        log_msg("leave MUSIC (%s) -> HOME", reason ? reason : "?");
+        return;
+    }
+    if (!from_off) {
+        leave_clock(0, 0, reason);
+        return;
+    }
+    fb_backup_restore_free();
+    fb_write_pan_page(g_launcher_fb_page);
+    g_clock_front = -1;
+    if (g_launcher_pid > 0) {
+        kill(g_launcher_pid, SIGCONT);
+        g_launcher_pid = 0;
+    }
+    if (msg_server_send_cmd(0x2c30) == 0) {
+        msleep(100);
+        msg_server_send_cmd(0x2c2e);
+        msleep(20);
+    }
+    set_backlight_on();
+    grab_inputs(0);
+    int dummy = 0;
+    drain_inputs(&dummy);
+    g_screen_off_since_ms = 0;
+    g_voice_end_ms = 0;
+    g_state = ST_NORMAL;
+    g_last_activity_ms = mono_ms();
+    log_msg("leave MUSIC (%s) -> WAKE (was SCREEN_OFF)", reason);
+}
+
+static void music_stop_playback(const char *reason)
+{
+    /* 用于关机、语音唤醒等场景强制停止当前音乐 */
+    if (g_music_playing || g_music_paused || g_music_local_active) {
+        music_sair_simple("media_stop");
+        log_msg("music stop playback (%s)", reason ? reason : "?");
+    }
+    g_music_playing = 0;
+    g_music_paused = 0;
+    g_music_pos = 0;
+    g_music_local_active = 0;
+    g_music_was_playing = 0;
+    g_music_no_autonext_until_ms = mono_ms() + 1500;
 }
 
 static int config_set_style(style_id_t sid)
@@ -14585,6 +16448,7 @@ static const char *state_id_name(state_t st)
     case ST_CHAT: return "chat";
     case ST_ALARM: return "alarm";
     case ST_RADIO: return "radio";
+    case ST_MUSIC: return "music";
     case ST_HOME: return "home";
     case ST_SCREEN_OFF: return "screen_off";
     case ST_NORMAL:
@@ -15271,6 +17135,7 @@ int main(int argc, char **argv)
     log_msg("xclock starting (pid=%d)", (int)getpid());
     home_weather_start();
     load_config();
+    home_order_load();
     sleep_mode_recover();
 
     /* 2026-12-17: 异常重启自愈: 上次实例若在 CLOCK/SCREEN_OFF 崩溃, launcher 可能仍停在
@@ -15469,8 +17334,9 @@ int main(int argc, char **argv)
             g_sleep_request = 0;
             g_alarm_request = 0;
             g_sim_wake = 0;
-            if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO) {
+            if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_MUSIC) {
                 if (g_state == ST_RADIO) radio_stop_if_active("poweroff-lock");
+                if (g_state == ST_MUSIC) music_stop_playback("poweroff-lock");
                 leave_clock(0, 0, "poweroff-lock");
             }
             if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
@@ -15498,6 +17364,12 @@ int main(int argc, char **argv)
                 if (g_state == ST_RADIO) {
                     /* 收音机界面到闹钟时间：先停止电台并退回 HOME/CLOCK，再进入闹钟 */
                     leave_radio_screen("radio-alarm");
+                    load_config();
+                    continue;
+                }
+                if (g_state == ST_MUSIC) {
+                    music_stop_playback("music-alarm");
+                    leave_music_screen("music-alarm");
                     load_config();
                     continue;
                 }
@@ -16042,6 +17914,7 @@ int main(int argc, char **argv)
                 load_config();
                 continue;
             }
+            home_drag_tick(now);
             if (g_home_swipe_dir) {
                 int sw = g_home_swipe_dir;
                 g_home_swipe_dir = 0; g_home_swipe_vert = 0;
@@ -16639,6 +18512,13 @@ int main(int argc, char **argv)
                     if (hit >= 0) {
                         if (hit == g_radio_sel && g_radio_phase == 2) {
                             log_msg("radio tap current station=%d ignored (already playing)", hit);
+                        } else if (g_radio_phase == 1 && hit != g_radio_sel) {
+                            /* ????????????????? smart_player */
+                            log_msg("radio tap station=%d ignored while connecting", hit);
+                            snprintf(g_radio_msg, sizeof(g_radio_msg), "????????");
+                            g_radio_msg_until_ms = mono_ms() + 1400;
+                            g_radio_ui_ms = 0;
+                            render_radio_ui();
                         } else {
                             log_msg("radio tap station=%d", hit);
                             radio_station_play(hit);
@@ -16758,6 +18638,154 @@ int main(int argc, char **argv)
                 }
             }
             wait_for_events(100);
+        } else if (g_state == ST_MUSIC) {
+            if (g_music_dimmed) {
+                /* 息屏后台播放：音乐继续，触摸/按键只点亮屏幕回到音乐界面 */
+                if (input_event || key_input || g_abs_tap_ready || g_tap_pending) {
+                    g_music_dimmed = 0;
+                    g_music_last_activity_ms = now;
+                    g_music_touch_guard_ms = now + 350;
+                    g_tap_pending = 0;
+                    g_abs_tap_ready = 0;
+                    g_abs_tap_armed = 0;
+                    g_abs_active = 0;
+                    g_sim_wake = 0;
+                    g_music_ui_ms = 0;
+                    set_backlight_on();
+                    set_key_backlight(1);
+                    log_msg("music screen on (background playback continues)");
+                    continue;
+                }
+                if (!sair_active && read_file_int(BL_POWER, 0) == 0) {
+                    g_music_dimmed = 0;
+                    g_music_last_activity_ms = now;
+                    g_music_ui_ms = 0;
+                    set_key_backlight(1);
+                    continue;
+                }
+                if (!sair_active) {
+                    if (now >= g_music_poll_ms) {
+                        g_music_poll_ms = now + 600;
+                        music_poll_status();
+                    }
+                    wait_for_events(200);
+                    continue;
+                }
+                g_music_dimmed = 0;
+                g_music_last_activity_ms = now;
+            }
+            if (read_file_int(BL_POWER, 0) != 0) {
+                log_msg("music external screen off -> background playback continues");
+                g_music_dimmed = 1;
+                g_music_last_activity_ms = now;
+                set_key_backlight(0);
+                wait_for_events(200);
+                continue;
+            }
+            if (input_event || key_input || g_abs_tap_ready || g_tap_pending || g_music_swipe_back)
+                g_music_last_activity_ms = now;
+            if ((g_music_playing || g_music_paused) && !g_abs_active &&
+                now - g_music_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
+                log_msg("music idle screen off -> background playback continues");
+                g_music_dimmed = 1;
+                set_backlight_off();
+                set_key_backlight(0);
+                wait_for_events(200);
+                continue;
+            }
+            if (g_music_swipe_back) {
+                g_music_swipe_back = 0;
+                leave_music_screen("music-swipe");
+                load_config();
+                continue;
+            }
+            if ((g_abs_tap_ready || g_tap_pending) && !g_abs_active) {
+                int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
+                int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
+                g_abs_tap_ready = 0;
+                g_tap_pending = 0;
+                g_sim_wake = 0;
+                music_touch_tap(tx, ty);
+                continue;
+            }
+            if (g_abs_tap_armed && g_touch_abs_ms && now - g_touch_abs_ms >= 120)
+                g_abs_tap_armed = 0;
+            if (sair_active) {
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                g_sim_wake = 0;
+                g_abs_tap_armed = 0;
+                log_msg("music paused for voice -> stop playback, show wiki");
+                music_stop_playback("music-voice");
+                g_music_from_screen_off = 0;
+                g_music_from_home = 0;
+                g_music_from_clock = 0;
+                g_music_swipe_back = 0;
+                leave_clock_to_voice_wake("music-voice");
+                load_config();
+                continue;
+            }
+            if (key_input) {
+                if (key_code == 114 || key_code == 115) {
+                    if (g_home_volume_cache < 0)
+                        g_home_volume_cache = home_volume_read();
+                    int cur = g_home_volume_cache >= 0 ? g_home_volume_cache : 20;
+                    int nv = cur + ((key_code == 115) ? 2 : -2);
+                    if (nv < 0) nv = 0;
+                    if (nv > 40) nv = 40;
+                    if (nv != cur && home_volume_write(nv) != 0) {
+                        snprintf(g_music_msg, sizeof(g_music_msg), "音量调节失败");
+                        g_music_msg_until_ms = now + 1800;
+                    } else {
+                        g_home_volume_cache = nv;
+                        int pv = (nv * 100 + 20) / 40;
+                        g_music_vol_hud_pct = pv;
+                        g_music_vol_hud_until_ms = now + 1600;
+                        g_music_ui_ms = 0;
+                        log_msg("music volume key=%d -> %d (%d%%)", key_code, nv, pv);
+                    }
+                    continue;
+                }
+                log_msg("music exit by key=%d", key_code);
+                leave_music_screen("music-key");
+                load_config();
+                continue;
+            }
+            g_sim_wake = 0;
+            if (now >= g_music_poll_ms) {
+                g_music_poll_ms = now + 350;
+                music_poll_status();
+            }
+            if (g_music_msg[0] && now >= g_music_msg_until_ms) {
+                g_music_msg[0] = '\0';
+                g_music_msg_until_ms = 0;
+                g_music_ui_ms = 0;
+            }
+            if (g_music_vol_hud_until_ms && now >= g_music_vol_hud_until_ms) {
+                g_music_vol_hud_until_ms = 0;
+                g_music_vol_hud_pct = -1;
+                g_music_ui_ms = 0;
+            }
+            if (g_music_ui_ms == 0 || now - g_music_ui_ms >= 500) {
+                g_music_ui_ms = now;
+                render_music_ui();
+            } else if (g_music_view == 0 && (g_music_playing || g_music_paused) &&
+                       now - g_music_anim_ms >= 130) {
+                g_music_anim_ms = now;
+                music_draw_disc_anim_only(now);
+                music_draw_progress_static();
+                if (g_music_vol_hud_until_ms && now < g_music_vol_hud_until_ms) music_draw_vol_hud();
+            }
+            {
+                int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
+                if (wd >= 0 && wd < WD_EXIT_MS) {
+                    music_stop_playback("music-guard");
+                    leave_clock(1, 1, "music-guard");
+                    load_config();
+                    continue;
+                }
+            }
+            wait_for_events(80);
         } else if (g_state == ST_CHAT) {
             if (!g_chat_kb && now >= g_chat_next_fetch_ms) {
                 int ok = 0;

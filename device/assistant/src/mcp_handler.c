@@ -1202,6 +1202,24 @@ static int music_tool_sing(const char *args, size_t alen, char *result, int resu
     return 0;
 }
 
+/* HA 控制台设备播放器入口: 按歌曲 ID/歌名触发与 self.sing_song 相同的下载+播放链路 */
+int music_api_play(const char *query, char *result, int result_size)
+{
+    char esc[256] = "";
+    int oi = 0;
+    if (!query) query = "random";
+    for (const unsigned char *p = (const unsigned char *)query; *p && oi < (int)sizeof(esc) - 8; p++)
+    {
+        if (*p == '"' || *p == '\\') { esc[oi++] = '\\'; esc[oi++] = (char)*p; }
+        else if (*p == '\n' || *p == '\r' || *p == '\t') { esc[oi++] = ' '; }
+        else if (*p >= 0x20) { esc[oi++] = (char)*p; }
+    }
+    esc[oi] = '\0';
+    char args[384];
+    snprintf(args, sizeof(args), "{\"song\":\"%s\"}", esc);
+    return music_tool_sing(args, strlen(args), result, result_size);
+}
+
 static int music_tool_stop(char *result, int result_size)
 {
     platform_song_cancel();

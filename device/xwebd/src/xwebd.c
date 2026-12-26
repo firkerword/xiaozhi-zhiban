@@ -2868,6 +2868,67 @@ static int handle_post_assistant_activate(int fd, const char *body, const char *
     return send_json(fd, 200, "{\"code\":0,\"msg\":\"ok\"}");
 }
 
+/* ===== 媒体播放控制（HA 控制台设备播放器使用） ===== */
+static int handle_get_media_status(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    char buf[1024];
+    int n = 0;
+    int h = open("/tmp/sair_media.json", O_RDONLY);
+    if (h >= 0) {
+        n = (int)read(h, buf, sizeof(buf) - 1);
+        close(h);
+    }
+    if (n > 0) {
+        buf[n] = '\0';
+        while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r' || buf[n - 1] == ' ')) buf[--n] = '\0';
+        if (n > 2 && buf[0] == '{')
+            return send_response(fd, 200, "application/json", buf, n);
+    }
+    const char *idle = "{\"ok\":true,\"playing\":false,\"paused\":false,\"song\":false,\"title\":\"\",\"id\":\"\",\"pos\":0,\"duration\":0}";
+    return send_response(fd, 200, "application/json", (char *)idle, (int)strlen(idle));
+}
+
+static int handle_post_media_command(int fd, const char *body, const char *query) {
+    (void)query;
+    if (!body || !*body) return send_error(fd, 400, "Empty request body");
+    char cmd[32] = "";
+    if (parse_json_str(body, "cmd", cmd, sizeof(cmd)) != 0 || !cmd[0])
+        return send_error(fd, 400, "Missing cmd");
+    char cmd_json[1024];
+    int len = -1;
+    if (strcmp(cmd, "media_toggle") == 0 || strcmp(cmd, "media_stop") == 0) {
+        len = snprintf(cmd_json, sizeof(cmd_json), "{\"cmd\":\"%s\"}", cmd);
+    } else if (strcmp(cmd, "stop_media") == 0) {
+        len = snprintf(cmd_json, sizeof(cmd_json), "{\"cmd\":\"stop_media\"}");
+    } else if (strcmp(cmd, "media_seek") == 0) {
+        int pos = -1;
+        if (parse_json_int(body, "pos", &pos) != 0 || pos < 0) return send_error(fd, 400, "Missing pos");
+        if (pos > 3600) pos = 3600;
+        len = snprintf(cmd_json, sizeof(cmd_json), "{\"cmd\":\"media_seek\",\"pos\":%d}", pos);
+    } else if (strcmp(cmd, "music_play") == 0) {
+        char q[256] = "";
+        if (parse_json_str(body, "query", q, sizeof(q)) != 0 || !q[0]) return send_error(fd, 400, "Missing query");
+        char eq[512];
+        int oi = 0;
+        for (const unsigned char *p = (const unsigned char *)q; *p && oi < (int)sizeof(eq) - 4; p++) {
+            if (*p == '"' || *p == '\\') { eq[oi++] = '\\'; eq[oi++] = (char)*p; }
+            else if (*p >= 0x20) eq[oi++] = (char)*p;
+        }
+        eq[oi] = '\0';
+        len = snprintf(cmd_json, sizeof(cmd_json), "{\"cmd\":\"music_play\",\"query\":\"%s\"}", eq);
+    } else {
+        return send_error(fd, 400, "Unknown media command");
+    }
+    if (len <= 0 || len >= (int)sizeof(cmd_json)) return send_error(fd, 400, "Command too large");
+    pid_t sair_pid = find_pid_by_name("sair_main");
+    if (sair_pid <= 0) sair_pid = find_pid_by_name("sair");
+    if (sair_pid <= 0) return send_error(fd, 404, "sair not running");
+    if (send_sair_cmd(cmd_json, len) != 0) return send_error(fd, 502, "Failed to write media command");
+    kill(sair_pid, SIGUSR1);
+    XLOG_I(TAG, "媒体命令: %s", cmd);
+    return send_json(fd, 200, "{\"ok\":true}");
+}
+
 static int handle_get_assistant_config(int fd, const char *body, const char *query) {
     if (access(XWEBD_SAIR_BIN, F_OK) != 0)
         return send_json(fd, 200, "{\"ws_url\":\"\",\"ws_token\":\"\",\"log_level\":\"\",\"mcp_endpoint\":\"\",\"listening_mode\":\"\"}");
@@ -3099,6 +3160,8 @@ static const route_t g_routes[] = {
     {"POST",   "/api/assistant/wakeup",      handle_post_assistant_wakeup},
     {"POST",   "/api/assistant/abort",       handle_post_assistant_abort},
     {"POST",   "/api/assistant/activate",     handle_post_assistant_activate},
+    {"GET",    "/api/media/status",           handle_get_media_status},
+    {"POST",   "/api/media/command",          handle_post_media_command},
     {"POST",   "/api/assistant/uninstall",   handle_post_assistant_uninstall},
     {"POST",   "/api/assistant/logs/clear",  handle_post_assistant_logs_clear},
     {"POST",   "/api/self-update",           handle_post_self_update},

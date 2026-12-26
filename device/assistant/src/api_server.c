@@ -624,11 +624,67 @@ void api_server_check_commands(void)
             PLOG_I(TAG, "play_mp3 %s -> %d", mpath, r);
         }
     }
-    else if (strcmp(cmd, "stop_media") == 0)
+    else if (strcmp(cmd, "stop_media") == 0 || strcmp(cmd, "media_stop") == 0)
     {
+        extern void platform_song_cancel(void);
         extern void platform_media_stop(void);
+        platform_song_cancel();
         platform_media_stop();
         PLOG_I(TAG, "stop_media");
+    }
+    else if (strcmp(cmd, "media_toggle") == 0)
+    {
+        extern int platform_media_toggle_pause(void);
+        int r = platform_media_toggle_pause();
+        PLOG_I(TAG, "media_toggle -> %d", r);
+    }
+    else if (strcmp(cmd, "media_seek") == 0)
+    {
+        extern int platform_media_seek(int seconds);
+        int pos = -1;
+        if (parse_json_int(buf, "pos", &pos) == 0 && pos >= 0)
+        {
+            int r = platform_media_seek(pos);
+            PLOG_I(TAG, "media_seek %d -> %d", pos, r);
+        }
+        else
+        {
+            PLOG_W(TAG, "media_seek 缺少 pos");
+        }
+    }
+    else if (strcmp(cmd, "music_play") == 0)
+    {
+        extern int music_api_play(const char *query, char *result, int result_size);
+        char query[256] = "";
+        char mres[256] = "";
+        if (parse_json_str(buf, "query", query, sizeof(query)) != 0 || !query[0])
+            snprintf(query, sizeof(query), "random");
+        int r = music_api_play(query, mres, sizeof(mres));
+        PLOG_I(TAG, "music_play q=%s -> %d (%s)", query, r, mres);
+    }
+    else if (strcmp(cmd, "play_local") == 0)
+    {
+        char mpath[256] = "";
+        char mtitle[128] = "";
+        if (parse_json_str(buf, "path", mpath, sizeof(mpath)) == 0 && mpath[0] &&
+            (strncmp(mpath, "/mnt/udisk/", 11) == 0 || strncmp(mpath, "/mnt/card/", 10) == 0 ||
+             strncmp(mpath, "/mnt/external/", 14) == 0 || strncmp(mpath, "/mnt/sdcard/", 12) == 0 ||
+             strncmp(mpath, "/var/upgrade/music/", 19) == 0))
+        {
+            extern void platform_song_queue(const char *path, const char *title);
+            extern void platform_song_cancel(void);
+            extern void platform_media_stop(void);
+            if (parse_json_str(buf, "title", mtitle, sizeof(mtitle)) != 0 || !mtitle[0])
+                snprintf(mtitle, sizeof(mtitle), "本地音乐");
+            platform_song_cancel();
+            platform_media_stop();
+            platform_song_queue(mpath, mtitle);
+            PLOG_I(TAG, "play_local: %s (%s)", mtitle, mpath);
+        }
+        else
+        {
+            PLOG_W(TAG, "play_local 路径无效或不在 TF 卡目录");
+        }
     }
     else if (strcmp(cmd, "poweroff") == 0)
     {

@@ -72,6 +72,11 @@ int platform_song_has_pending(void);
 uint64_t platform_song_pending_elapsed_ms(void);
 void platform_song_play_pending(void);
 
+/* 播放控制（HA 控制台设备播放器使用）: 暂停/继续、拖动秒数、查询状态 */
+int platform_media_toggle_pause(void);
+int platform_media_seek(int seconds);
+void platform_media_set_song_title(const char *title);
+
 /**
  * @brief 停止正在播放的本地提示音/闹钟/歌曲音频（后台线程 0.5s 内退出）
  */

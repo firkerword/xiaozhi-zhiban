@@ -7,6 +7,7 @@
 #include "reverse/applib_api.h" /* broadcast_msg */
 
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -64,11 +65,61 @@ typedef void *(*mp_open_fn)(void);
 typedef int (*mp_handle_fn)(void *);
 typedef int (*mp_set_file_fn)(void *, const char *);
 typedef int (*mp_time_fn)(void *);
+typedef int (*mp_seek_fn)(void *, int);
 
 /* 提示音播放中标志: 起播成功置位, 播完线程清零, use_limit 据此
  * 在播放期+播后冷却窗内静默拦截唤醒(提示音人声被 ASR 误判自我触发) */
 static volatile int g_media_playing = 0;
 static volatile int g_media_stop = 0;
+static volatile int g_media_paused = 0;
+static void *g_media_mp = NULL;
+static pthread_mutex_t g_media_ctrl_mu = PTHREAD_MUTEX_INITIALIZER;
+static char g_media_title[128] = "";
+static char g_media_id[48] = "";
+static char g_media_path[256] = "";
+static int g_media_is_song = 0;
+static char g_pending_media_title[128] = "";
+static int g_has_pending_media_title = 0;
+
+static void media_json_escape(const char *s, char *out, int out_size)
+{
+    int i = 0;
+    if (!out || out_size <= 0) return;
+    if (!s) s = "";
+    while (*s && i < out_size - 2)
+    {
+        unsigned char c = (unsigned char)*s++;
+        if (c == '"' || c == '\\') { out[i++] = '\\'; out[i++] = (char)c; }
+        else if (c == '\n') { out[i++] = '\\'; out[i++] = 'n'; }
+        else if (c == '\r') { out[i++] = '\\'; out[i++] = 'r'; }
+        else if (c == '\t') { out[i++] = '\\'; out[i++] = 't'; }
+        else if (c >= 0x20) out[i++] = (char)c;
+    }
+    out[i] = '\0';
+}
+
+static void media_write_status(int playing, int paused, int song, int pos, int duration)
+{
+    char etitle[256], eid[96];
+    char buf[768];
+    char tmp[64];
+    media_json_escape(g_media_title, etitle, sizeof(etitle));
+    media_json_escape(g_media_id, eid, sizeof(eid));
+    int n = snprintf(buf, sizeof(buf),
+                     "{\"ok\":true,\"playing\":%s,\"paused\":%s,\"song\":%s,"
+                     "\"title\":\"%s\",\"id\":\"%s\",\"pos\":%d,\"duration\":%d}\n",
+                     playing ? "true" : "false", paused ? "true" : "false",
+                     song ? "true" : "false", etitle, eid,
+                     pos < 0 ? 0 : pos, duration < 0 ? 0 : duration);
+    if (n <= 0) return;
+    if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
+    snprintf(tmp, sizeof(tmp), "/tmp/sair_media.json.tmp");
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    (void)!write(fd, buf, (size_t)n);
+    close(fd);
+    rename(tmp, "/tmp/sair_media.json");
+}
 
 int platform_media_is_playing(void)
 {
@@ -86,7 +137,9 @@ static void *s_mp_lib;
 static mp_open_fn s_f_open;
 static mp_set_file_fn s_f_set;
 static mp_handle_fn s_f_play, s_f_stop, s_f_close;
-static mp_time_fn s_f_cur;
+static mp_time_fn s_f_cur, s_f_total, s_f_status;
+static mp_handle_fn s_f_pause, s_f_resume;
+static mp_seek_fn s_f_seek;
 
 static int mp_api_resolve(void)
 {
@@ -104,8 +157,13 @@ static int mp_api_resolve(void)
     s_f_stop = (mp_handle_fn)dlsym(s_mp_lib, "mp_stop");
     s_f_close = (mp_handle_fn)dlsym(s_mp_lib, "mp_close");
     s_f_cur = (mp_time_fn)dlsym(s_mp_lib, "mp_get_cur_time");
-    /* mp_get_total_time 已不用: 该值对 16kHz 单声道 mp3 偏短(4.0s 报 3.5s),
-     * 详见 media_play_thread 停滞检测注释 */
+    s_f_total = (mp_time_fn)dlsym(s_mp_lib, "mp_get_total_time");
+    s_f_status = (mp_time_fn)dlsym(s_mp_lib, "mp_get_status");
+    s_f_pause = (mp_handle_fn)dlsym(s_mp_lib, "mp_pause");
+    s_f_resume = (mp_handle_fn)dlsym(s_mp_lib, "mp_resume");
+    s_f_seek = (mp_seek_fn)dlsym(s_mp_lib, "mp_seek");
+    /* mp_get_total_time 仅用于播放进度展示: 该值对 16kHz 单声道 mp3 偏短,
+     * 播完判定仍走 media_play_thread 的停滞检测 */
     if (!s_f_open || !s_f_set || !s_f_play || !s_f_stop || !s_f_close)
     {
         PLOG_W("PW", "music_player API 符号缺失");
@@ -130,9 +188,10 @@ static void *media_play_thread(void *arg)
      * total 偏短(实测 4.0s 文件报 ~3.5s), 到 total 即 stop 会截掉
      * 末尾 ~0.5s, 末字戛然而止(2026-08-31 实测事故). 改等播放位置
      * 真正停滞(播完引擎归位): cur 连续 3 轮(1.5s)不变视为播完.
-     * 启动期(cur 尚为 0)不许停滞退出, 防未播先停 */
+     * 暂停期间不判播完；每次循环刷新 /tmp/sair_media.json 供控制台显示进度 */
     int prev_cur = -1;
     int stagnant = 0;
+    int total_s = 0;
     int max_iters = ctx->max_seconds > 0 ? ctx->max_seconds * 2 : 60;
     for (int i = 0; i < max_iters; i++)
     {
@@ -141,15 +200,28 @@ static void *media_play_thread(void *arg)
             break;
         if (!s_f_cur)
             continue;
-        int cur = s_f_cur(ctx->mp);
-        stagnant = (cur == prev_cur) ? stagnant + 1 : 0;
-        prev_cur = cur;
-        if (stagnant >= 3 && (cur > 0 || i >= 10))
+        /* 实测 mp_get_cur_time / mp_get_total_time 返回毫秒；状态文件统一用秒 */
+        int cur_ms = s_f_cur(ctx->mp);
+        if (s_f_total)
+        {
+            int t_ms = s_f_total(ctx->mp);
+            if (t_ms > 0) total_s = t_ms / 1000;
+        }
+        media_write_status(1, g_media_paused, g_media_is_song, cur_ms / 1000, total_s);
+        stagnant = (!g_media_paused && cur_ms == prev_cur) ? stagnant + 1 : 0;
+        prev_cur = cur_ms;
+        if (!g_media_paused && stagnant >= 3 && (cur_ms > 0 || i >= 10))
             break;
     }
+    pthread_mutex_lock(&g_media_ctrl_mu);
+    if (g_media_mp == ctx->mp)
+        g_media_mp = NULL;
     s_f_stop(ctx->mp);
     s_f_close(ctx->mp); /* 内含 stop_service, music_player 进程随之退出 */
     g_media_playing = 0;
+    g_media_paused = 0;
+    pthread_mutex_unlock(&g_media_ctrl_mu);
+    media_write_status(0, 0, g_media_is_song, 0, total_s);
     PLOG_I("PW", "音频播完: %s", ctx->path);
     free(ctx->path);
     free(ctx);
@@ -165,12 +237,47 @@ int platform_media_play_file_ex(const char *path, int max_seconds)
     if (g_media_playing)
     {
         g_media_stop = 1;
-        for (int i = 0; i < 20 && g_media_playing; i++)
+        for (int i = 0; i < 24 && g_media_playing; i++)
             usleep(100 * 1000);
     }
     g_media_stop = 0;
     if (mp_api_resolve() != 0)
         return -1;
+
+    /* 更新当前播放元信息（歌曲/提示音/闹钟都写入状态文件；控制台只在 song=true 时显示为歌曲） */
+    {
+        const char *base = strrchr(path, '/');
+        base = base ? base + 1 : path;
+        char new_title[128] = "";
+        char new_id[48] = "";
+        int is_song = 0;
+        const char *mc = strstr(path, "/music_cache/");
+        if (mc)
+        {
+            is_song = 1;
+            snprintf(new_id, sizeof(new_id), "%s", base);
+            char *dot = strrchr(new_id, '.');
+            if (dot) *dot = '\0';
+        }
+        pthread_mutex_lock(&g_media_ctrl_mu);
+        if (g_has_pending_media_title && g_pending_media_title[0])
+        {
+            is_song = 1; /* TF 本地歌曲由 xclock 传入标题，也按歌曲状态展示 */
+            snprintf(new_title, sizeof(new_title), "%s", g_pending_media_title);
+        }
+        else if (is_song)
+            snprintf(new_title, sizeof(new_title), "%s", new_id);
+        else
+            snprintf(new_title, sizeof(new_title), "%s", base);
+        g_has_pending_media_title = 0;
+        g_pending_media_title[0] = '\0';
+        snprintf(g_media_title, sizeof(g_media_title), "%s", new_title);
+        snprintf(g_media_id, sizeof(g_media_id), "%s", new_id);
+        snprintf(g_media_path, sizeof(g_media_path), "%s", path);
+        g_media_is_song = is_song;
+        g_media_paused = 0;
+        pthread_mutex_unlock(&g_media_ctrl_mu);
+    }
 
     /* 同步起播: 返回 0 = 确已出声。此前整个流程跑在 detached 线程里,
      * dlopen/mp_open/set_file/play 任一失败都只在线程内打 WARN 就退出,
@@ -194,7 +301,12 @@ int platform_media_play_file_ex(const char *path, int max_seconds)
         return -1;
     }
     PLOG_I("PW", "播放提示音: %s", path);
+    pthread_mutex_lock(&g_media_ctrl_mu);
+    g_media_mp = mp;
     g_media_playing = 1;
+    g_media_paused = 0;
+    pthread_mutex_unlock(&g_media_ctrl_mu);
+    media_write_status(1, 0, g_media_is_song, 0, 0);
 
     mp_play_ctx_t *ctx = (mp_play_ctx_t *)malloc(sizeof(*ctx));
     if (!ctx)
@@ -224,15 +336,84 @@ int platform_media_play_file_ex(const char *path, int max_seconds)
     return 0;
 
 fail_stop:
+    pthread_mutex_lock(&g_media_ctrl_mu);
+    if (g_media_mp == mp) g_media_mp = NULL;
     s_f_stop(mp);
     s_f_close(mp);
     g_media_playing = 0;
+    g_media_paused = 0;
+    pthread_mutex_unlock(&g_media_ctrl_mu);
+    media_write_status(0, 0, g_media_is_song, 0, 0);
     return -1;
 }
 
 int platform_media_play_file(const char *path)
 {
     return platform_media_play_file_ex(path, 30);
+}
+
+void platform_media_set_song_title(const char *title)
+{
+    pthread_mutex_lock(&g_media_ctrl_mu);
+    if (title && title[0])
+    {
+        snprintf(g_pending_media_title, sizeof(g_pending_media_title), "%s", title);
+        g_has_pending_media_title = 1;
+    }
+    else
+    {
+        g_pending_media_title[0] = '\0';
+        g_has_pending_media_title = 0;
+    }
+    pthread_mutex_unlock(&g_media_ctrl_mu);
+}
+
+int platform_media_toggle_pause(void)
+{
+    int r = -1;
+    pthread_mutex_lock(&g_media_ctrl_mu);
+    if (g_media_playing && g_media_mp)
+    {
+        if (g_media_paused)
+        {
+            if (s_f_resume) r = s_f_resume(g_media_mp);
+            if (r >= 0) g_media_paused = 0;
+        }
+        else
+        {
+            if (s_f_pause) r = s_f_pause(g_media_mp);
+            if (r >= 0) g_media_paused = 1;
+        }
+        if (r >= 0)
+        {
+            int cur = s_f_cur ? s_f_cur(g_media_mp) / 1000 : 0;
+            int total = s_f_total ? s_f_total(g_media_mp) / 1000 : 0;
+            media_write_status(1, g_media_paused, g_media_is_song, cur, total);
+        }
+    }
+    pthread_mutex_unlock(&g_media_ctrl_mu);
+    PLOG_I("PW", "media toggle_pause -> %d (paused=%d)", r, g_media_paused);
+    return r;
+}
+
+int platform_media_seek(int seconds)
+{
+    int r = -1;
+    if (seconds < 0) seconds = 0;
+    pthread_mutex_lock(&g_media_ctrl_mu);
+    if (g_media_playing && g_media_mp && s_f_seek)
+    {
+        /* mp_seek 参数实测为毫秒 */
+        r = s_f_seek(g_media_mp, seconds * 1000);
+        if (r >= 0)
+        {
+            int total = s_f_total ? s_f_total(g_media_mp) / 1000 : 0;
+            media_write_status(1, g_media_paused, g_media_is_song, seconds, total);
+        }
+    }
+    pthread_mutex_unlock(&g_media_ctrl_mu);
+    PLOG_I("PW", "media seek(%d) -> %d", seconds, r);
+    return r;
 }
 
 /* ---- 唱歌歌曲待播队列 ----
@@ -315,6 +496,7 @@ void platform_song_play_pending(void)
     if (!path[0])
         return;
     PLOG_I("PW", "sing start: %s (%s)", title, path);
+    platform_media_set_song_title(title);
     if (platform_media_play_file_ex(path, 600) != 0)
         PLOG_W("PW", "sing start failed: %s", path);
 }
