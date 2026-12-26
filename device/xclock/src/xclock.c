@@ -12939,6 +12939,58 @@ static void render_radio_list_direct(void)
     draw_radio_list_items();
 }
 
+static int radio_is_freq_char(char c)
+{
+    return (c >= '0' && c <= '9') || c == '.';
+}
+
+/* 从电台简介中提取 FM/AM 频率信息，例如 "FM 103.9" / "AM 1008" */
+static void radio_station_freq_text(const radio_station_t *st, char *out, int out_sz)
+{
+    out[0] = '\0';
+    const char *sub = st ? st->sub : NULL;
+    if (!sub) {
+        snprintf(out, out_sz, "网络直播");
+        return;
+    }
+    for (const char *p = sub; *p; p++) {
+        int band = 0;
+        if ((p[0] == 'F' || p[0] == 'f') && (p[1] == 'M' || p[1] == 'm')) band = 1;
+        else if ((p[0] == 'A' || p[0] == 'a') && (p[1] == 'M' || p[1] == 'm')) band = 2;
+        if (!band) continue;
+        const char *q = p + 2;
+        while (*q == ' ' || *q == '\t') q++;
+        if (!(*q >= '0' && *q <= '9')) continue;
+        const char *start = q;
+        int dots = 0;
+        while (radio_is_freq_char(*q)) {
+            if (*q == '.') dots++;
+            q++;
+        }
+        int len = (int)(q - start);
+        if (len <= 0 || len > 10 || dots > 1) continue;
+        snprintf(out, out_sz, "%s %.*s", band == 1 ? "FM" : "AM", len, start);
+        return;
+    }
+    /* 简介末尾只有频率数字的情况（如 "经典音乐广播 101.8"） */
+    const char *end = sub + strlen(sub);
+    while (end > sub && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\r' || end[-1] == '\n')) end--;
+    const char *start = end;
+    int dots = 0;
+    while (start > sub && radio_is_freq_char(start[-1])) {
+        if (start[-1] == '.') dots++;
+        start--;
+    }
+    if (start < end && dots <= 1) {
+        int len = (int)(end - start);
+        if (len >= 2 && len <= 6) {
+            snprintf(out, out_sz, "FM %.*s", len, start);
+            return;
+        }
+    }
+    snprintf(out, out_sz, "网络直播");
+}
+
 static void render_radio_page(void)
 {
     if (!g_page) return;
@@ -13010,6 +13062,11 @@ static void render_radio_page(void)
         int nsz = 34;
         if (ui_text_width(st->short_name, nsz) > 132) nsz = 28;
         ui_draw_text_centered(cx, cy - 24, st->short_name, nsz, c_ink);
+    }
+    {
+        char ftxt[24];
+        radio_station_freq_text(st, ftxt, sizeof(ftxt));
+        ui_draw_text_centered(cx, cy + 22, ftxt, 12, c_dim);
     }
     ui_round_panel(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, 15, c_row, c_line);
     ui_draw_text_centered(RADIO_BTN_PREV_X + RADIO_BTN_PREV_W / 2, RADIO_BTN_PREV_Y + 11, "上一台", 13, c_ink);
