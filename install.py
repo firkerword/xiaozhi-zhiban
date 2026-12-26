@@ -1004,6 +1004,9 @@ def main():
     upload_file(transport, ROOT / "device" / "bootlog" / "power_evt.sh",
                 UPGRADE + "/power_evt.sh", 755, args.dry_run)
     # 1c. built-in xwebd plugins + wakecfg plugin (fresh install must include them)
+    # ??????????? / ?????????????????????
+    if not args.dry_run:
+        transport.run("rm -f /var/upgrade/plugins/xwplug-demo /var/upgrade/plugins/demo.json /var/upgrade/plugins/xwplug-brief /var/upgrade/plugins/brief.json 2>/dev/null; true")
     builtin_dir = ROOT / "plugins" / "builtin"
     if builtin_dir.is_dir():
         for p in sorted(builtin_dir.glob("xwplug-*")):

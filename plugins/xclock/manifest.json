@@ -1,7 +1,7 @@
 {
   "id": "xclock",
   "name": "待机时钟",
-  "version": "2026.12.26.7",
+  "version": "2026.12.26.8",
   "type": "xclock",
   "description": "??????????? xclock ??????????????????????????????????? xclock.conf ???",
   "files": [
@@ -79,6 +79,16 @@
       "path": "device/xclock/prebuilt/xclock",
       "remote": "clock/xclock.new",
       "mode": 755
+    },
+    {
+      "path": "plugins/builtin/xwplug-radio",
+      "remote": "plugins/xwplug-radio",
+      "mode": 755
+    },
+    {
+      "path": "plugins/builtin/radio.json",
+      "remote": "plugins/radio.json",
+      "mode": 644
     }
   ]
 }

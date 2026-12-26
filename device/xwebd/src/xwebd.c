@@ -713,7 +713,7 @@ static int handle_get_updates_local(int fd, const char *body, const char *query)
         {"lights",     XWEBD_BASE_DIR "/plugins/xwplug-lights",  XWEBD_BASE_DIR "/plugins/lights.json"},
         {"files",      XWEBD_BASE_DIR "/plugins/xwplug-files",   XWEBD_BASE_DIR "/plugins/files.json"},
         {"procs",      XWEBD_BASE_DIR "/plugins/xwplug-procs",   XWEBD_BASE_DIR "/plugins/procs.json"},
-        {"demo",       XWEBD_BASE_DIR "/plugins/xwplug-demo",    XWEBD_BASE_DIR "/plugins/demo.json"},
+        {"radio",      XWEBD_BASE_DIR "/plugins/xwplug-radio",   XWEBD_BASE_DIR "/plugins/radio.json"},
     };
     for (int i = 0; i < (int)(sizeof(plist) / sizeof(plist[0])); i++) {
         int inst = (access(plist[i].check_path, F_OK) == 0);
@@ -3053,6 +3053,7 @@ static const route_t g_routes[] = {
     {"POST",   "/api/plugins/restart",      xwplug_handle_restart},
     {"POST",   "/api/plugins/remove",       xwplug_handle_remove},
     {"POST",   "/api/plugins/install",      xwplug_handle_install},
+{"POST",   "/api/plugins/toggle",       xwplug_handle_toggle_disable},
     {NULL, NULL, NULL}
 };
 

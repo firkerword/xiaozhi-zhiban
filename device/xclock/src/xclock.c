@@ -398,10 +398,12 @@ static int g_home_render_wifi = -1;
 static int g_home_render_sec = -1;
 static int g_home_page = 0;
 static int g_home_swipe_dir = 0;
+static int g_home_swipe_vert = 0;
 static int g_clock_swipe_dir = 0;
 static int g_alarm_swipe_dir = 0;
 static int g_radio_swipe_dir = 0;
 static int g_radio_swipe_from_list = 0;
+static int g_radio_swipe_vert = 0;
 static uint64_t g_home_hold_until_ms = 0;
 static int g_home_fast_return = 0;
 static int g_home_official_seen = 0;
@@ -464,6 +466,7 @@ static int g_last_key_code = 0;
 static int g_swipe_clock_ready = 0;
 static int g_touch_start_x = -1;
 static int g_touch_start_y = -1;
+static int g_touch_moved = 0;
 static uint64_t g_touch_start_ms = 0;
 static uint64_t g_touch_abs_ms = 0;
 static int g_settings_sel = 0;
@@ -1276,35 +1279,58 @@ static void touch_check_left_swipe(uint64_t now_ms)
     if (g_touch_start_x >= 0 && g_touch_start_y >= 0) {
         int dx = g_touch_x - g_touch_start_x;
         int dy = g_touch_y - g_touch_start_y;
+        int adx = abs(dx), ady = abs(dy);
         uint64_t dur = now_ms - g_touch_start_ms;
-        if (g_touch_start_x <= 48 && dx >= 120 && abs(dy) <= 100 &&
-            dur <= 1200 && g_abs_fired) {
+        /* 滑动判定：位移足够且方向明确，避免斜向/短距离误触发；慢速拖动不算滑动 */
+        int fast_enough = (dur <= 900);
+        int horiz = fast_enough && adx >= 110 && ady <= 65 && adx >= ady * 2;
+        int vert = fast_enough && ady >= 110 && adx <= 65 && ady >= adx * 2;
+        if (g_touch_start_x <= 48 && dx >= 130 && ady <= 65 &&
+            dur <= 900 && g_abs_fired) {
             g_swipe_clock_ready = 1;
             log_msg("left swipe detected: start=(%d,%d) end=(%d,%d) dx=%d dy=%d dur=%llums",
                     g_touch_start_x, g_touch_start_y, g_touch_x, g_touch_y, dx, dy,
                     (unsigned long long)dur);
         }
-        if (g_state == ST_HOME && abs(dy) <= 110 && dur <= 1200 && abs(dx) >= 90) {
+        if (g_state == ST_HOME && horiz) {
             g_home_swipe_dir = (dx < 0) ? 1 : -1;
+            g_home_swipe_vert = 0;
             log_msg("home swipe dx=%d dy=%d dur=%llums -> dir=%d",
                     dx, dy, (unsigned long long)dur, g_home_swipe_dir);
         }
-        if (g_state == ST_CLOCK && abs(dy) <= 110 && dur <= 1200 && abs(dx) >= 90) {
+        if (g_state == ST_CLOCK && horiz) {
             g_clock_swipe_dir = (dx < 0) ? 1 : -1;
             log_msg("clock swipe dx=%d dy=%d dur=%llums -> dir=%d",
                     dx, dy, (unsigned long long)dur, g_clock_swipe_dir);
         }
-        if ((g_state == ST_ALARM || g_state == ST_RADIO) && abs(dy) <= 110 && dur <= 1200 && abs(dx) >= 90) {
-            int sw = (dx < 0) ? 1 : -1;
-            if (g_state == ST_RADIO) {
-                g_radio_swipe_dir = sw;
-                g_radio_swipe_from_list = (g_touch_start_x >= 404 && g_touch_start_y >= 90) ? 1 : 0;
-                log_msg("radio swipe dx=%d dy=%d dur=%llums -> dir=%d list=%d",
-                        dx, dy, (unsigned long long)dur, sw, g_radio_swipe_from_list);
-            } else {
-                g_alarm_swipe_dir = sw;
-                log_msg("alarm swipe dx=%d dy=%d dur=%llums -> dir=%d",
-                        dx, dy, (unsigned long long)dur, sw);
+        if (g_state == ST_ALARM && horiz) {
+            g_alarm_swipe_dir = (dx < 0) ? 1 : -1;
+            log_msg("alarm swipe dx=%d dy=%d dur=%llums -> dir=%d",
+                    dx, dy, (unsigned long long)dur, g_alarm_swipe_dir);
+        }
+        if (g_state == ST_RADIO) {
+            int in_list = (g_touch_start_x >= 404 && g_touch_start_y >= 90);
+            if (in_list && horiz) {
+                /* 右侧列表左右滑动：切换分类 */
+                g_radio_swipe_dir = (dx < 0) ? 1 : -1;
+                g_radio_swipe_from_list = 1;
+                g_radio_swipe_vert = 0;
+                log_msg("radio swipe horiz dx=%d dy=%d dur=%llums -> page %s",
+                        dx, dy, (unsigned long long)dur, g_radio_swipe_dir > 0 ? "next" : "prev");
+            } else if (in_list && vert) {
+                /* 右侧列表上下滑动：滚动电台列表（不是翻页） */
+                g_radio_swipe_dir = (dy < 0) ? 1 : -1; /* 上滑向下滚，下滑向上滚 */
+                g_radio_swipe_from_list = 1;
+                g_radio_swipe_vert = 1;
+                log_msg("radio swipe vert dx=%d dy=%d dur=%llums -> scroll %s",
+                        dx, dy, (unsigned long long)dur, g_radio_swipe_dir > 0 ? "down" : "up");
+            } else if (horiz && dx > 0) {
+                /* 左侧区域右滑保留为返回桌面；左滑不再误翻页 */
+                g_radio_swipe_dir = -1;
+                g_radio_swipe_from_list = 0;
+                g_radio_swipe_vert = 0;
+                log_msg("radio swipe right dx=%d dy=%d dur=%llums -> back",
+                        dx, dy, (unsigned long long)dur);
             }
         }
     }
@@ -1334,8 +1360,11 @@ static int drain_inputs(int *wake)
                         g_abs_active = 1;
                         g_abs_fired = 0;
                         g_abs_have_xy = 0;
-        g_abs_have_x = 0;
-        g_abs_have_y = 0;
+                        g_abs_have_x = 0;
+                        g_abs_have_y = 0;
+                        g_touch_moved = 0;
+                        g_abs_tap_ready = 0;
+                        g_tap_pending = 0;
                         g_touch_start_x = -1;
                         g_touch_start_y = -1;
                         g_touch_start_ms = mono_ms();
@@ -1367,6 +1396,13 @@ static int drain_inputs(int *wake)
                     if (g_touch_x < 0) g_touch_x = 0;
                     if (g_touch_x > LS_W - 1) g_touch_x = LS_W - 1;
                     if (first_x && g_touch_start_x < 0) { g_touch_start_x = g_touch_x; g_touch_start_ms = mono_ms(); }
+                    if (!g_touch_moved && g_touch_start_x >= 0 && g_touch_start_y >= 0 &&
+                        (abs(g_touch_x - g_touch_start_x) > 24 || abs(g_touch_y - g_touch_start_y) > 24)) {
+                        g_touch_moved = 1;
+                        g_abs_tap_ready = 0;
+                        g_tap_pending = 0;
+                        g_abs_fired = 1;
+                    }
                 } else if (ev.code == ABS_MT_POSITION_Y) {
                     g_touch_abs_ms = mono_ms();
                     g_abs_tap_armed = 1;
@@ -1378,6 +1414,13 @@ static int drain_inputs(int *wake)
                     if (g_touch_y < 0) g_touch_y = 0;
                     if (g_touch_y > LS_H - 1) g_touch_y = LS_H - 1;
                     if (first_y && g_touch_start_y < 0) g_touch_start_y = g_touch_y;
+                    if (!g_touch_moved && g_touch_start_x >= 0 && g_touch_start_y >= 0 &&
+                        (abs(g_touch_x - g_touch_start_x) > 24 || abs(g_touch_y - g_touch_start_y) > 24)) {
+                        g_touch_moved = 1;
+                        g_abs_tap_ready = 0;
+                        g_tap_pending = 0;
+                        g_abs_fired = 1;
+                    }
                 } else if (ev.code == ABS_MT_TOUCH_MAJOR && ev.value == 0 && g_abs_active) {
                     touch_check_left_swipe(mono_ms());
                     if (g_touch_down && !g_abs_fired) {
@@ -1411,7 +1454,7 @@ static int drain_inputs(int *wake)
                     if (ev.value == 1) {
                         g_touch_down = 1;
                         g_touch_down_ms = mono_ms();
-                        if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_xy = 0;
+                        if (!g_abs_active) { g_abs_active = 1; g_abs_fired = 0; g_abs_have_xy = 0; g_touch_moved = 0; g_abs_tap_ready = 0; g_tap_pending = 0;
         g_abs_have_x = 0;
         g_abs_have_y = 0; }
                         got = 1;
@@ -9065,6 +9108,7 @@ static void leave_home_to_voice_wake(const char *reason)
     g_key_input = 0;
     g_last_key_code = 0;
     g_home_swipe_dir = 0;
+    g_home_swipe_vert = 0;
     xwake_refs_t refs;
     xwake_capture_refs(&refs);
     unlink(VOICE_UI_READY_MARKER);
@@ -9142,6 +9186,7 @@ static void leave_home_to_launcher_ex(const char *reason, int keep_backlight_off
     g_key_input = 0;
     g_last_key_code = 0;
     g_home_swipe_dir = 0;
+    g_home_swipe_vert = 0;
     if (!launcher_alt_mode()) {
         fb_backup_free();
         fb_write_pan_page(g_launcher_fb_page);
@@ -10471,7 +10516,7 @@ static const home_tile_t g_home_tiles[2][8] = {
     {
         { "百科", 1, RGB565(72, 206, 156), RGB565(30, 174, 126), NULL, 1 },
         { "听读", 2, RGB565(255, 128, 110), RGB565(240, 88, 88), NULL, 1 },
-        { "收音机", 3, RGB565(88, 194, 255), RGB565(40, 156, 240), NULL, 0 },
+        { "收音机", 3, RGB565(88, 194, 255), RGB565(40, 156, 240), "radio", 0 },
         { "画板", 4, RGB565(118, 146, 255), RGB565(86, 104, 238), NULL, 1 },
         { "便签", 5, RGB565(255, 206, 86), RGB565(246, 168, 46), NULL, 1 },
         { "伙伴", 6, RGB565(255, 166, 96), RGB565(248, 124, 62), NULL, 1 },
@@ -10483,9 +10528,13 @@ static const home_tile_t g_home_tiles[2][8] = {
 static int home_plugin_installed(const char *plugin)
 {
     if (!plugin || !plugin[0]) return 1;
-    char path[128];
+    char path[160];
     snprintf(path, sizeof(path), "/var/upgrade/plugins/xwplug-%s", plugin);
-    return access(path, X_OK) == 0;
+    if (access(path, X_OK) != 0) return 0;
+    /* 插件页手动停用标记存在时，桌面入口一并隐藏 */
+    snprintf(path, sizeof(path), "/var/upgrade/plugins/%s.disabled", plugin);
+    if (access(path, F_OK) == 0) return 0;
+    return 1;
 }
 
 static int home_visible_tiles(int page, int out_idx[8])
@@ -10721,6 +10770,7 @@ static int enter_home(const char *reason)
     g_home_render_sec = -1;
     g_home_page = 0;
     g_home_swipe_dir = 0;
+    g_home_swipe_vert = 0;
     g_home_hold_until_ms = 0;
     g_home_fast_return = 0;
     g_tap_pending = 0;
@@ -11812,9 +11862,9 @@ static int enter_alarm(void)
 
 /* ---------------- 收音机界面（网络电台，主题参考闹钟） ---------------- */
 #define RADIOCTL_PATH "/var/upgrade/radioctl"
-#define RADIO_PAGE_SIZE 12
+#define RADIO_PAGE_SIZE 12   /* 每页可见 12 个（2 列 × 6 行），超出部分上下滑动滚动 */
 #define RADIO_PAGE_COUNT 6
-#define RADIO_STATION_COUNT (RADIO_PAGE_SIZE * RADIO_PAGE_COUNT)
+#define RADIO_STATION_COUNT 116
 typedef struct {
     const char *name;
     const char *short_name;
@@ -11823,13 +11873,15 @@ typedef struct {
 } radio_station_t;
 
 static const char *g_radio_page_titles[RADIO_PAGE_COUNT] = {
-    "央广 CNR", /* 0 */
-    "国际台·新闻",
+    "央广·国家台",
+    "新闻资讯",
     "音乐广播",
     "交通广播",
-    "新闻综合",
+    "综合·生活",
     "文艺生活",
 };
+static const int g_radio_page_start[RADIO_PAGE_COUNT] = { 0, 17, 36, 56, 81, 100 };
+static const int g_radio_page_count[RADIO_PAGE_COUNT] = { 17, 19, 20, 25, 19, 16 };
 
 static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
     { "中国之声", "中国之声", "新闻综合 · 国家电台", "http://ngcdn001.cnr.cn/live/zgzs/index.m3u8" }, /* 0 */
@@ -11844,19 +11896,31 @@ static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
     { "神州之声", "神州之声", "两岸乡音 · 华语传播", "http://ngcdn001.cnr.cn/live/szzs/index.m3u8" },
     { "香港之声", "香港之声", "香港资讯 · 湾区生活", "http://ngcdn001.cnr.cn/live/xgzs/index.m3u8" },
     { "藏语广播", "藏语广播", "雪域乡音 · 藏语节目", "http://ngcdn001.cnr.cn/live/zygb/index.m3u8" },
-    { "CRI环球", "CRI环球", "环球资讯广播 FM90.5", "http://sk.cri.cn/905.m3u8" }, /* 12 */
-    { "CRI新闻", "CRI新闻", "NEWS Plus AM1008", "http://sk.cri.cn/am846.m3u8" },
+    { "CRI环球", "环球资讯", "CRI 环球资讯广播 FM90.5", "http://sk.cri.cn/905.m3u8" },
+    { "CRI新闻", "CRI新闻", "CRI NEWS Plus AM1008", "http://sk.cri.cn/am846.m3u8" },
     { "中文环球", "中文环球", "CRI 中文环球广播", "http://sk.cri.cn/hyhq.m3u8" },
     { "南海之声", "南海之声", "CRI 南海之声", "http://sk.cri.cn/nhzs.m3u8" },
     { "海峡飞虹", "海峡飞虹", "CRI 海峡飞虹", "http://sk.cri.cn/hxfh.m3u8" },
-    { "石家庄", "石家庄", "石家庄新闻广播 FM88.2", "http://live.xmcdn.com/live/502/64.m3u8" },
+    { "石家庄", "石家庄", "石家庄新闻广播 FM88.2", "http://live.xmcdn.com/live/502/64.m3u8" }, /* 17 */
     { "南通新闻", "南通新闻", "南通新闻广播 FM97.0", "http://live.xmcdn.com/live/739/64.m3u8" },
     { "江苏新闻", "江苏新闻", "江苏新闻广播 FM93.7", "http://live.xmcdn.com/live/534/64.m3u8" },
     { "浙江之声", "浙江之声", "浙江之声 FM88", "http://live.xmcdn.com/live/633/64.m3u8" },
     { "广东新闻", "广东新闻", "广东新闻广播 FM91.4", "http://live.xmcdn.com/live/245/64.m3u8" },
     { "湖南新闻", "湖南新闻", "湖南新闻综合广播", "http://satellitepull.cnr.cn/live/wx32hunxwgb/playlist.m3u8" },
     { "福建新闻", "福建新闻", "福建新闻广播", "http://live.xmcdn.com/live/792/64.m3u8" },
-    { "动感101", "动感101", "上海动感101 FM101.7", "http://live.xmcdn.com/live/53/64.m3u8" }, /* 24 */
+    { "杭州新闻", "杭州新闻", "杭州新闻广播 FM89", "http://live.xmcdn.com/live/646/64.m3u8" },
+    { "温州新闻", "温州新闻", "温州新闻广播 FM94.9", "http://live.xmcdn.com/live/655/64.m3u8" },
+    { "苏州新闻", "苏州新闻", "苏州新闻广播 FM91.1", "http://live.xmcdn.com/live/63/64.m3u8" },
+    { "潍坊新闻", "潍坊新闻", "潍坊新闻广播 FM100.2", "http://live.xmcdn.com/live/849/64.m3u8" },
+    { "郑州新闻", "郑州新闻", "郑州新闻广播 FM98.6", "http://live.xmcdn.com/live/470/64.m3u8" },
+    { "衡阳新闻", "衡阳新闻", "衡阳新闻广播 FM98.9", "http://live.xmcdn.com/live/1185/64.m3u8" },
+    { "广西新闻", "广西新闻", "广西新闻910 FM91.0", "http://live.xmcdn.com/live/299/64.m3u8" },
+    { "运城新闻", "运城新闻", "运城新闻综合广播 FM93.2", "http://live.xmcdn.com/live/1252/64.m3u8" },
+    { "江西新闻", "江西新闻", "江西综合新闻广播", "http://satellitepull.cnr.cn/live/wx32jiangxxwgb/playlist.m3u8" },
+    { "湖北之声", "湖北之声", "湖北之声新闻综合广播", "http://satellitepull.cnr.cn/live/wx32hubzsgb/playlist.m3u8" },
+    { "安徽新闻", "安徽新闻", "安徽综合广播", "http://satellitepull.cnr.cn/live/wxahxxgb/playlist.m3u8" },
+    { "湖北经济", "湖北经济", "湖北经济资讯广播 FM99.8", "http://satellitepull.cnr.cn/live/wx32hubjjgb/playlist.m3u8" },
+    { "动感101", "动感101", "上海动感101 FM101.7", "http://live.xmcdn.com/live/53/64.m3u8" }, /* 36 */
     { "经典947", "经典947", "上海经典947 FM94.7", "http://live.xmcdn.com/live/54/64.m3u8" },
     { "广东音乐", "广东音乐", "广东音乐之声 FM99.3", "http://satellitepull.cnr.cn/live/wxgdyyzs/playlist.m3u8" },
     { "飞扬971", "飞扬971", "深圳音乐广播飞扬971", "http://satellitepull.cnr.cn/live/wxszfy971/playlist.m3u8" },
@@ -11868,7 +11932,15 @@ static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
     { "贵州音乐", "贵州音乐", "贵州音乐广播", "http://satellitepull.cnr.cn/live/wx32gzyygb/playlist.m3u8" },
     { "重庆音乐", "重庆音乐", "重庆音乐广播 FM88.1", "http://live.xmcdn.com/live/131/64.m3u8" },
     { "西安音乐", "西安音乐", "西安音乐广播 FM93.1", "http://live.xmcdn.com/live/1442/64.m3u8" },
-    { "北京交通", "北京交通", "北京交通广播 FM103.9", "http://live.xmcdn.com/live/93/64.m3u8" }, /* 36 */
+    { "河北音乐", "河北音乐", "河北音乐广播 FM102.4", "http://live.xmcdn.com/live/494/64.m3u8" },
+    { "沈阳音乐", "沈阳音乐", "沈阳音乐广播 FM98.6", "http://live.xmcdn.com/live/329/64.m3u8" },
+    { "云南音乐", "云南音乐", "云南音乐广播 FM97", "http://live.xmcdn.com/live/904/64.m3u8" },
+    { "广西音乐", "广西音乐", "广西音乐台 FM95.0", "http://live.xmcdn.com/live/301/64.m3u8" },
+    { "山东音乐", "山东音乐", "山东音乐广播 FM99.1", "http://live.xmcdn.com/live/794/64.m3u8" },
+    { "江苏流行", "江苏流行", "江苏经典流行音乐广播", "http://satellitepull.cnr.cn/live/wx32jsjdlxyy/playlist.m3u8" },
+    { "苏州音乐", "苏州音乐", "苏州音乐广播 FM94.8", "http://live.xmcdn.com/live/65/64.m3u8" },
+    { "烟台音乐", "烟台音乐", "烟台音乐广播", "http://live.xmcdn.com/live/2716/64.m3u8" },
+    { "北京交通", "北京交通", "北京交通广播 FM103.9", "http://live.xmcdn.com/live/93/64.m3u8" }, /* 56 */
     { "上海交通", "上海交通", "上海交通广播 FM105.7", "http://live.xmcdn.com/live/59/64.m3u8" },
     { "羊城交通", "羊城交通", "广东羊城交通广播 FM105.2", "http://live.xmcdn.com/live/248/64.m3u8" },
     { "深圳私家车", "深圳私家", "深圳私家车广播 FM94.2", "http://live.xmcdn.com/live/265/64.m3u8" },
@@ -11880,30 +11952,54 @@ static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
     { "楚天交通", "楚天交通", "湖北楚天交通广播 FM92.7", "http://satellitepull.cnr.cn/live/wx32hubctjtgb/playlist.m3u8" },
     { "湖南交通", "湖南交通", "湖南交通广播", "http://satellitepull.cnr.cn/live/wx32hunjtgb/playlist.m3u8" },
     { "西安交通", "西安交通", "西安交通广播 FM104.3", "http://live.xmcdn.com/live/1371/64.m3u8" },
-    { "北京城市", "北京城市", "北京城市广播 FM107.3", "http://live.xmcdn.com/live/97/64.m3u8" }, /* 48 */
+    { "保定交通", "保定交通", "保定交通广播 FM104.8", "http://live.xmcdn.com/live/517/64.m3u8" },
+    { "石家庄交通", "石家庄", "石家庄交通广播 FM94.6", "http://live.xmcdn.com/live/505/64.m3u8" },
+    { "太原交通", "太原交通", "太原交通广播 FM107", "http://live.xmcdn.com/live/883/64.m3u8" },
+    { "运城交通", "运城交通", "运城交通文艺广播 FM101.9", "http://live.xmcdn.com/live/1251/64.m3u8" },
+    { "黑龙江交通", "黑龙江", "黑龙江交通广播", "http://satellitepull.cnr.cn/live/wx32hljjtgb/playlist.m3u8" },
+    { "杭州交通", "杭州交通", "杭州交通广播 FM91.8", "http://live.xmcdn.com/live/632/64.m3u8" },
+    { "浙江城市", "浙江城市", "浙江城市之声 FM107", "http://live.xmcdn.com/live/638/64.m3u8" },
+    { "温州交通", "温州交通", "温州交通广播 FM103.9", "http://live.xmcdn.com/live/641/64.m3u8" },
+    { "潍坊交通", "潍坊交通", "潍坊私家车广播 FM93.3", "http://live.xmcdn.com/live/841/64.m3u8" },
+    { "衡阳交通", "衡阳交通", "衡阳交通广播 FM101.8", "http://live.xmcdn.com/live/1181/64.m3u8" },
+    { "四川交通", "四川交通", "四川交通广播", "http://live.xmcdn.com/live/752/64.m3u8" },
+    { "重庆交通", "重庆交通", "重庆交通广播 FM95.5", "http://live.xmcdn.com/live/130/64.m3u8" },
+    { "福建交通", "福建交通", "福建交通广播 FM100.7", "http://live.xmcdn.com/live/790/64.m3u8" },
+    { "北京城市", "北京城市", "北京城市广播 FM107.3", "http://live.xmcdn.com/live/97/64.m3u8" }, /* 81 */
     { "上海电台", "上海电台", "上海人民广播电台 FM93.4", "http://live.xmcdn.com/live/58/64.m3u8" },
     { "重庆都市", "重庆都市", "重庆都市广播 FM93.8", "http://live.xmcdn.com/live/132/64.m3u8" },
     { "珠江经济", "珠江经济", "广东珠江经济台 FM97.4", "http://live.xmcdn.com/live/252/64.m3u8" },
     { "广州新闻", "广州新闻", "广州新闻电台 FM96.2", "http://live.xmcdn.com/live/256/64.m3u8" },
     { "杭州综合", "杭州综合", "杭州综合广播 FM90.7", "http://live.xmcdn.com/live/1845/64.m3u8" },
-    { "苏州新闻", "苏州新闻", "苏州新闻广播 FM91.1", "http://live.xmcdn.com/live/63/64.m3u8" },
-    { "潍坊新闻", "潍坊新闻", "潍坊新闻广播 FM100.2", "http://live.xmcdn.com/live/849/64.m3u8" },
-    { "郑州新闻", "郑州新闻", "郑州新闻广播 FM98.6", "http://live.xmcdn.com/live/470/64.m3u8" },
-    { "衡阳新闻", "衡阳新闻", "衡阳新闻广播 FM98.9", "http://live.xmcdn.com/live/1185/64.m3u8" },
-    { "广西新闻", "广西新闻", "广西新闻910 FM91.0", "http://live.xmcdn.com/live/299/64.m3u8" },
-    { "温州新闻", "温州新闻", "温州新闻广播 FM94.9", "http://live.xmcdn.com/live/655/64.m3u8" },
-    { "上海戏曲", "上海戏曲", "上海戏剧曲艺 AM1197", "http://live.xmcdn.com/live/60/64.m3u8" }, /* 60 */
+    { "秦皇岛", "秦皇岛", "秦皇岛综合广播 FM89.1", "http://live.xmcdn.com/live/1114/64.m3u8" },
+    { "临汾综合", "临汾综合", "临汾综合广播", "http://live.xmcdn.com/live/2514/64.m3u8" },
+    { "盘锦综合", "盘锦综合", "盘锦综合广播", "http://live.xmcdn.com/live/348/64.m3u8" },
+    { "烟台综合", "烟台综合", "烟台综合广播", "http://live.xmcdn.com/live/2717/64.m3u8" },
+    { "洛阳综合", "洛阳综合", "洛阳综合广播", "http://live.xmcdn.com/live/491/64.m3u8" },
+    { "南充综合", "南充综合", "南充综合广播", "http://live.xmcdn.com/live/1242/64.m3u8" },
+    { "延安综合", "延安综合", "延安综合广播", "http://live.xmcdn.com/live/2699/64.m3u8" },
+    { "浙江经济", "浙江经济", "浙江经济广播", "http://satellitepull.cnr.cn/live/wxzjjjgb/playlist.m3u8" },
+    { "安徽经济", "安徽经济", "安徽经济广播", "http://satellitepull.cnr.cn/live/wxahjjgb/playlist.m3u8" },
+    { "湖南经济", "湖南经济", "湖南经济广播", "http://satellitepull.cnr.cn/live/wx32hunjjgb/playlist.m3u8" },
+    { "安徽生活", "安徽生活", "安徽生活广播", "http://satellitepull.cnr.cn/live/wxahshgb/playlist.m3u8" },
+    { "江苏健康", "江苏健康", "江苏健康广播", "http://satellitepull.cnr.cn/live/wx32jsjkgb/playlist.m3u8" },
+    { "龙广女性", "龙广女性", "黑龙江都市女性广播", "http://satellitepull.cnr.cn/live/wx32hljnxgb/playlist.m3u8" },
+    { "上海戏曲", "上海戏曲", "上海戏剧曲艺 AM1197", "http://live.xmcdn.com/live/60/64.m3u8" }, /* 100 */
     { "江苏故事", "江苏故事", "江苏故事广播", "http://satellitepull.cnr.cn/live/wx32jsgsgb/playlist.m3u8" },
     { "安徽评书", "安徽评书", "安徽小说评书广播", "http://satellitepull.cnr.cn/live/wxahxspsgb/playlist.m3u8" },
     { "安徽戏曲", "安徽戏曲", "安徽戏曲广播", "http://satellitepull.cnr.cn/live/wxahxqgb/playlist.m3u8" },
     { "辽宁文艺", "辽宁文艺", "辽宁文艺广播 FM95.9", "http://satellitepull.cnr.cn/live/wxlnwygb/playlist.m3u8" },
     { "贵州故事", "贵州故事", "贵州故事广播", "http://satellitepull.cnr.cn/live/wx32gzgsgb/playlist.m3u8" },
-    { "河北音乐", "河北音乐", "河北音乐广播 FM102.4", "http://live.xmcdn.com/live/494/64.m3u8" },
     { "上海沸点", "上海沸点", "上海城市沸点 FM100.1", "http://live.xmcdn.com/live/1236/64.m3u8" },
     { "LoveRadio", "Love", "Love Radio FM103.7", "http://live.xmcdn.com/live/55/64.m3u8" },
-    { "山东音乐", "山东音乐", "山东音乐广播 FM99.1", "http://live.xmcdn.com/live/794/64.m3u8" },
     { "城市之音", "城市之音", "四川城市之音 FM102.6", "http://live.xmcdn.com/live/755/64.m3u8" },
     { "南方生活", "南方生活", "广东南方生活广播 FM93.6", "http://live.xmcdn.com/live/249/64.m3u8" },
+    { "山东生活", "山东生活", "山东生活广播 MyFM105", "http://live.xmcdn.com/live/802/64.m3u8" },
+    { "广西女主", "广西女主", "广西女主播电台 FM97.0", "http://live.xmcdn.com/live/300/64.m3u8" },
+    { "广东优悦", "广东优悦", "广东优悦广播 FM105.7", "http://live.xmcdn.com/live/255/64.m3u8" },
+    { "中山快乐", "中山快乐", "中山电台快乐888", "http://live.xmcdn.com/live/1191/64.m3u8" },
+    { "中山新锐", "中山新锐", "中山电台新锐967", "http://live.xmcdn.com/live/1220/64.m3u8" },
+    { "上海浦东", "上海浦东", "上海浦东广播 FM106.5", "http://live.xmcdn.com/live/1239/64.m3u8" },
 };
 
 #define RADIO_BTN_PREV_X 32
@@ -11928,6 +12024,7 @@ static int g_radio_from_home = 0;
 static int g_radio_from_clock = 0;
 static int g_radio_sel = 0;
 static int g_radio_page = 0;
+static int g_radio_scroll = 0;      /* 当前分类列表滚动到的首行（每行 2 个电台） */
 static int g_radio_phase = 0;       /* 0 未播放 1 连接中 2 播放中 3 已暂停 4 失败 */
 static int g_radio_status_code = 5; /* smart_player 原始状态码 */
 static int g_radio_active = 0;      /* 本界面已启动播放，退出时需要停止 */
@@ -12053,12 +12150,63 @@ static const char *radio_phase_text(int phase)
     }
 }
 
+static int radio_page_max_scroll(int page)
+{
+    if (page < 0 || page >= RADIO_PAGE_COUNT) return 0;
+    int rows = (g_radio_page_count[page] + 1) / 2;
+    int maxs = rows - 6;
+    return maxs > 0 ? maxs : 0;
+}
+
+static int radio_page_of_station(int idx)
+{
+    for (int pg = 0; pg < RADIO_PAGE_COUNT; pg++) {
+        if (idx >= g_radio_page_start[pg] && idx < g_radio_page_start[pg] + g_radio_page_count[pg])
+            return pg;
+    }
+    return 0;
+}
+
+static void radio_scroll_by(int rows)
+{
+    int maxs = radio_page_max_scroll(g_radio_page);
+    int ns = g_radio_scroll + rows;
+    if (ns < 0) ns = 0;
+    if (ns > maxs) ns = maxs;
+    if (ns == g_radio_scroll) {
+        log_msg("radio scroll limit row=%d max=%d page=%d", g_radio_scroll, maxs, g_radio_page);
+        return;
+    }
+    g_radio_scroll = ns;
+    g_radio_ui_ms = 0;
+    log_msg("radio scroll -> row %d/%d page=%d", ns, maxs, g_radio_page);
+    render_radio_ui();
+}
+
+static void radio_focus_station(int idx)
+{
+    if (idx < 0) idx = 0;
+    if (idx >= RADIO_STATION_COUNT) idx = RADIO_STATION_COUNT - 1;
+    g_radio_sel = idx;
+    int pg = radio_page_of_station(idx);
+    if (pg != g_radio_page) {
+        g_radio_page = pg;
+        g_radio_scroll = 0;
+    }
+    int slot = idx - g_radio_page_start[pg];
+    int row = slot / 2;
+    if (row < g_radio_scroll) g_radio_scroll = row;
+    else if (row >= g_radio_scroll + 6) g_radio_scroll = row - 5;
+    int maxs = radio_page_max_scroll(g_radio_page);
+    if (g_radio_scroll < 0) g_radio_scroll = 0;
+    if (g_radio_scroll > maxs) g_radio_scroll = maxs;
+}
+
 static int radio_station_play(int idx)
 {
     if (idx < 0 || idx >= RADIO_STATION_COUNT) idx = 0;
     const radio_station_t *st = &g_radio_stations[idx];
-    g_radio_sel = idx;
-    g_radio_page = idx / RADIO_PAGE_SIZE;
+    radio_focus_station(idx);
     g_radio_msg[0] = '\0';
     g_radio_msg_until_ms = 0;
     g_radio_phase = 1;
@@ -12115,10 +12263,9 @@ static void radio_step_station(int dir)
     if (g_radio_active || g_radio_phase == 2 || g_radio_phase == 3) {
         radio_station_play(idx);
     } else {
-        g_radio_sel = idx;
-        g_radio_page = idx / RADIO_PAGE_SIZE;
+        radio_focus_station(idx);
         g_radio_ui_ms = 0;
-        log_msg("radio select station=%d page=%d", idx, g_radio_page);
+        log_msg("radio select station=%d page=%d scroll=%d", idx, g_radio_page, g_radio_scroll);
         render_radio_ui();
     }
 }
@@ -12129,8 +12276,9 @@ static void radio_set_page(int page)
     page %= RADIO_PAGE_COUNT;
     if (page == g_radio_page) return;
     g_radio_page = page;
+    g_radio_scroll = 0;
     g_radio_ui_ms = 0;
-    log_msg("radio page -> %d (%s)", page, g_radio_page_titles[page]);
+    log_msg("radio page -> %d (%s) count=%d", page, g_radio_page_titles[page], g_radio_page_count[page]);
     render_radio_ui();
 }
 
@@ -12267,10 +12415,12 @@ static void render_radio_page(void)
     ui_fill_rect(428, 145, 324, 1, c_line);
     uint16_t dots[5] = { c_pink, c_mint, c_blue, c_yellow, c_purple };
     uint16_t dot_bg[5] = { c_pink_soft, c_mint_soft, c_blue_soft, c_yellow_soft, RGB565(234, 228, 255) };
-    int base = g_radio_page * RADIO_PAGE_SIZE;
+    int base = g_radio_page_start[g_radio_page];
+    int pcount = g_radio_page_count[g_radio_page];
     for (int s = 0; s < RADIO_PAGE_SIZE; s++) {
-        int i = base + s;
-        if (i >= RADIO_STATION_COUNT) break;
+        int slot = g_radio_scroll * 2 + s;
+        if (slot >= pcount) break;
+        int i = base + slot;
         int col = s & 1;
         int row = s >> 1;
         int x = 420 + col * 176;
@@ -12299,8 +12449,20 @@ static void render_radio_page(void)
             }
         }
     }
+    {
+        int total_rows = (pcount + 1) / 2;
+        int maxs = radio_page_max_scroll(g_radio_page);
+        if (maxs > 0) {
+            int tx = 765, ty = 150, th = 258;
+            ui_fill_round_rect(tx, ty, 5, th, 2, RGB565(236, 240, 248));
+            int thumb_h = th * 6 / total_rows;
+            if (thumb_h < 26) thumb_h = 26;
+            int thumb_y = ty + (th - thumb_h) * g_radio_scroll / maxs;
+            ui_fill_round_rect(tx, thumb_y, 5, thumb_h, 2, c_pink);
+        }
+    }
     /* 底部滑动提示与页码点 */
-    ui_draw_text_centered(590, 414, "左右滑动切换分类", 11, c_dim);
+    ui_draw_text_centered(590, 414, "左右切分类 · 上下滚动电台", 11, c_dim);
     {
         int n = RADIO_PAGE_COUNT;
         int step = 16;
@@ -12333,6 +12495,10 @@ static void render_radio_ui(void)
 
 static int enter_radio(void)
 {
+    if (!home_plugin_installed("radio")) {
+        log_msg("enter RADIO blocked: radio plugin disabled or missing");
+        return -1;
+    }
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     int from_home = (g_state == ST_HOME);
     int from_clock = (g_state == ST_CLOCK);
@@ -12375,13 +12541,15 @@ static int enter_radio(void)
         if (from_home) { write_sysfs_int(BL_POWER, 0); set_key_backlight(1); }
     }
     g_state = ST_RADIO;
-    g_radio_page = g_radio_sel / RADIO_PAGE_SIZE;
-    if (g_radio_page < 0 || g_radio_page >= RADIO_PAGE_COUNT) g_radio_page = 0;
+    g_radio_page = radio_page_of_station(g_radio_sel);
+    g_radio_scroll = 0;
+    radio_focus_station(g_radio_sel);
     g_radio_from_screen_off = from_screen_off;
     g_radio_from_home = from_home;
     g_radio_from_clock = from_clock;
     g_radio_swipe_dir = 0;
     g_radio_swipe_from_list = 0;
+    g_radio_swipe_vert = 0;
     g_radio_phase = 0;
     g_radio_status_code = 5;
     g_radio_active = 0;
@@ -12410,6 +12578,7 @@ static void leave_radio_screen(const char *reason)
     g_radio_from_clock = 0;
     g_radio_swipe_dir = 0;
     g_radio_swipe_from_list = 0;
+    g_radio_swipe_vert = 0;
     g_radio_phase = 0;
     g_radio_status_code = 5;
     g_radio_msg[0] = '\0';
@@ -15084,7 +15253,7 @@ int main(int argc, char **argv)
             }
             if (g_home_swipe_dir) {
                 int sw = g_home_swipe_dir;
-                g_home_swipe_dir = 0;
+                g_home_swipe_dir = 0; g_home_swipe_vert = 0;
                 g_tap_pending = 0;
                 g_abs_tap_ready = 0;
                 if (sw > 0 && g_home_page == 0) {
@@ -15105,6 +15274,7 @@ int main(int argc, char **argv)
                         continue;
                     }
                 }
+                g_home_guard_ms = mono_ms() + 180;
                 g_home_last_activity_ms = now;
                 continue;
             }
@@ -15449,18 +15619,20 @@ int main(int argc, char **argv)
             if (g_radio_swipe_dir) {
                 int sw = g_radio_swipe_dir;
                 int from_list = g_radio_swipe_from_list;
+                int is_vert = g_radio_swipe_vert;
                 g_radio_swipe_dir = 0;
                 g_radio_swipe_from_list = 0;
+                g_radio_swipe_vert = 0;
                 g_tap_pending = 0;
                 g_abs_tap_ready = 0;
-                if (sw > 0) {
-                    log_msg("radio swipe left -> next page");
-                    radio_set_page(g_radio_page + 1);
-                    continue;
-                }
                 if (from_list) {
-                    log_msg("radio swipe right on list -> prev page");
-                    radio_set_page(g_radio_page - 1);
+                    if (is_vert) {
+                        log_msg("radio swipe vert -> scroll %s", sw > 0 ? "down" : "up");
+                        radio_scroll_by(sw > 0 ? 3 : -3);
+                    } else {
+                        log_msg("radio swipe horiz -> %s page", sw > 0 ? "next" : "prev");
+                        radio_set_page(g_radio_page + (sw > 0 ? 1 : -1));
+                    }
                     continue;
                 }
                 log_msg("radio swipe right -> back");
@@ -15488,9 +15660,11 @@ int main(int argc, char **argv)
                     int within = (ty - 150) % 44;
                     int hit = -1;
                     if (col >= 0 && row >= 0 && row < 6 && within < 38) {
-                        int slot = row * 2 + col;
-                        hit = g_radio_page * RADIO_PAGE_SIZE + slot;
-                        if (hit >= RADIO_STATION_COUNT) hit = -1;
+                        int slot = (g_radio_scroll + row) * 2 + col;
+                        if (slot < g_radio_page_count[g_radio_page]) {
+                            hit = g_radio_page_start[g_radio_page] + slot;
+                            if (hit >= RADIO_STATION_COUNT) hit = -1;
+                        }
                     }
                     if (hit >= 0) {
                         if (hit == g_radio_sel && g_radio_phase == 2) {
@@ -15552,6 +15726,7 @@ int main(int argc, char **argv)
                 g_radio_from_clock = 0;
                 g_radio_swipe_dir = 0;
                 g_radio_swipe_from_list = 0;
+                g_radio_swipe_vert = 0;
                 leave_clock_to_voice_wake("radio-voice");
                 load_config();
                 continue;

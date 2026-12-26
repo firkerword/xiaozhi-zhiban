@@ -84,6 +84,20 @@
   header .pills{display:flex;align-items:center;gap:10px;flex-wrap:wrap;justify-content:flex-end}
   .policy{margin-top:14px;padding:12px 14px;border:1px dashed rgba(120,200,255,.22);border-radius:12px;background:rgba(5,10,18,.35);color:var(--muted);font-size:12px;line-height:1.85}
   .policy b{color:#cfe7ff;font-weight:600}
+  .sec-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:0 0 12px}
+  .sec-head h2{margin:0;font-size:16px;letter-spacing:.04em}
+  .sec-intro{flex:1;min-width:120px;color:var(--muted);font-size:12px;line-height:1.5}
+  .sec-tools{display:flex;align-items:center;gap:6px;margin-left:auto}
+  .help-btn{width:26px;height:26px;border-radius:50%;border:1px solid var(--line);background:rgba(5,10,18,.55);color:var(--cyan);font-weight:700;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;transition:.18s;padding:0;line-height:1}
+  .help-btn:hover,.help-btn.active{border-color:rgba(75,227,255,.55);background:rgba(75,227,255,.14)}
+  .collapse-btn{display:inline-flex;align-items:center;gap:5px;border:1px solid var(--line);background:rgba(5,10,18,.55);color:var(--text);padding:5px 10px;border-radius:999px;font-size:12px;cursor:pointer;transition:.18s;white-space:nowrap}
+  .collapse-btn:hover{border-color:rgba(75,227,255,.55)}
+  .collapse-btn .chev{font-size:10px;color:var(--muted);display:inline-block;transition:transform .15s}
+  .settings.collapsed .collapse-btn .chev{transform:rotate(-90deg)}
+  .settings.collapsed .sec-body{display:none}
+  .settings.collapsed .sec-head{margin-bottom:0}
+  .sec-help{display:none;margin:0 0 12px;padding:10px 12px;border:1px dashed rgba(120,200,255,.22);border-radius:12px;background:rgba(5,10,18,.35);color:var(--muted);font-size:12px;line-height:1.85}
+  .sec-help.open{display:block}
 </style>
 </head>
 <body>
@@ -105,9 +119,18 @@
     <div class="meta" id="meta">—</div>
   </div>
 
-  <section class="settings">
+  <section class="settings collapsed">
+  <div class="sec-head">
     <h2>时间设置</h2>
-    <div class="settings-grid">
+    <span class="sec-intro">待机进入、休眠、低电量省电与亮度</span>
+    <div class="sec-tools">
+      <button class="help-btn" type="button" aria-expanded="false" title="查看说明">?</button>
+      <button class="collapse-btn" type="button" aria-expanded="false"><span class="chev">▾</span><span class="lbl">展开设置</span></button>
+    </div>
+  </div>
+  <div class="sec-help"><div class="policy" id="powerPolicyHint">正在读取省电策略…</div><div style="margin-top:6px">省电亮度：低电量省电时背光上限（1–100%），保存后生效；≤10% 临界省电时自动限制为约 9%。</div><div style="margin-top:4px">屏幕亮度：拖动即时调整设备背光（1–100%）。</div></div>
+  <div class="sec-body">
+        <div class="settings-grid">
       <label class="field">无操作进入时钟（秒）
         <input id="cfgIdle" type="number" min="3" max="7200">
       </label>
@@ -139,7 +162,6 @@
         <input id="cfgPowerClock" type="number" min="2" max="45">
       </label>
     </div>
-    <div class="policy" id="powerPolicyHint">正在读取省电策略…</div>
     <div class="bright-pair">
       <div id="powerBrightWrap">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -147,7 +169,7 @@
           <b id="powerBrightPct" style="color:#5ad6ff;font-size:14px">--%</b>
         </div>
         <input id="cfgPowerBright" type="range" min="1" max="100" step="1" value="22" style="width:100%;accent-color:#5ad6ff">
-        <div class="meta" style="margin-top:6px">低电量省电时背光上限（1–100%），保存后生效；≤10% 临界省电时自动限制为约 9%</div>
+      
       </div>
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px">
@@ -155,19 +177,29 @@
           <b id="brightPct" style="color:#5ad6ff;font-size:14px">--%</b>
         </div>
         <input id="cfgBrightness" type="range" min="1" max="100" step="1" value="44" style="width:100%;accent-color:#5ad6ff">
-        <div class="meta" style="margin-top:6px">拖动即时调整设备背光（1–100%）</div>
+      
       </div>
     </div>
     <div class="settings-actions">
       <button class="btn primary" id="btnSaveCfg">保存时间设置</button>
       <span class="meta">保存后立即生效并写入设备配置</span>
     </div>
-  </section>
+  
+  </div>
+</section>
 
-  <section class="settings" id="displayCfgSection">
+  <section class="settings collapsed" id="displayCfgSection">
+  <div class="sec-head">
     <h2>自定义时钟设置</h2>
-    <p class="meta" style="margin:-4px 0 10px">以下设置仅对「自定义时钟」风格生效，其他时钟风格保持原样。</p>
-    <div class="settings-grid">
+    <span class="sec-intro">仅对「自定义时钟」风格生效：显示元素、字体、颜色与背景</span>
+    <div class="sec-tools">
+      <button class="help-btn" type="button" aria-expanded="false" title="查看说明">?</button>
+      <button class="collapse-btn" type="button" aria-expanded="false"><span class="chev">▾</span><span class="lbl">展开设置</span></button>
+    </div>
+  </div>
+  <div class="sec-help"><div>以下设置仅对「自定义时钟」风格生效，其他时钟风格保持原样。</div><div style="margin-top:4px">时间颜色选择「跟随主题」时使用当前主题默认配色；自定义颜色与文本框透明度只影响自定义时钟的显示效果。</div></div>
+  <div class="sec-body">
+            <div class="settings-grid">
       <label class="field">时钟背景
         <select id="cfgCustomBg">
           <option value="0">深蓝渐变</option>
@@ -274,11 +306,22 @@
       <button class="btn" id="btnCancelDisplay" disabled>取消修改</button>
       <span class="meta" id="displayMeta">仅“自定义时钟”风格生效；保存后立即刷新</span>
     </div>
-  </section>
+  
+  </div>
+</section>
 
-  <section class="settings" id="scheduleCfgSection">
+  <section class="settings collapsed" id="scheduleCfgSection">
+  <div class="sec-head">
     <h2>定时切换时钟</h2>
-    <div class="settings-grid">
+    <span class="sec-intro">到点自动切换待机时钟风格，最多 8 条</span>
+    <div class="sec-tools">
+      <button class="help-btn" type="button" aria-expanded="false" title="查看说明">?</button>
+      <button class="collapse-btn" type="button" aria-expanded="false"><span class="chev">▾</span><span class="lbl">展开设置</span></button>
+    </div>
+  </div>
+  <div class="sec-help">到点自动切换待机时钟风格，最多 8 条；时间使用 24 小时制 HH:MM，同一时间不能重复。关闭总开关时全部规则不生效；修改后记得点击「保存定时设置」。</div>
+  <div class="sec-body">
+        <div class="settings-grid">
       <label class="field">定时切换
         <span class="switch-field"><span id="schedEnabledTxt">关闭</span><input id="schedEnabled" class="switch" type="checkbox"></span>
       </label>
@@ -290,11 +333,22 @@
       <button class="btn" id="btnCancelSchedule" type="button" disabled>取消修改</button>
       <span class="meta" id="schedMeta">最多 8 条；到点自动切换待机时钟风格；关闭总开关时全部不生效</span>
     </div>
-  </section>
+  
+  </div>
+</section>
 
-  <section class="settings" id="wakeCfgSection">
+  <section class="settings collapsed" id="wakeCfgSection">
+  <div class="sec-head">
     <h2>唤醒词设置</h2>
-    <div class="settings-grid">
+    <span class="sec-intro">修改主唤醒词与自定义唤醒词阈值，重启生效</span>
+    <div class="sec-tools">
+      <button class="help-btn" type="button" aria-expanded="false" title="查看说明">?</button>
+      <button class="collapse-btn" type="button" aria-expanded="false"><span class="chev">▾</span><span class="lbl">展开设置</span></button>
+    </div>
+  </div>
+  <div class="sec-help">需要安装 wakecfg 插件。主唤醒词使用小写拼音、空格分隔（默认 zhi ban zhi ban，阈值建议 0.28）；自定义唤醒词用英文逗号分隔，阈值与词序一一对应。修改后需重启设备生效。</div>
+  <div class="sec-body">
+        <div class="settings-grid">
       <label class="field">主唤醒词（拼音，空格分隔）
         <input id="wakeMainWord" type="text" maxlength="63" placeholder="zhi ban zhi ban">
       </label>
@@ -313,16 +367,29 @@
       <button class="btn" id="btnReloadWake">重新读取</button>
       <span class="meta" id="wakeStatus">需要安装 wakecfg 插件；修改后重启设备生效</span>
     </div>
-  </section>
+  
+  </div>
+</section>
 
   <section class="settings" id="clockUpdateSection">
+  <div class="sec-head">
     <h2>时钟内核更新</h2>
-    <div class="meta" id="clockUpdateMeta">正在读取更新信息…</div>
+    <span class="sec-intro">在线获取最新 xclock 内核，重启时钟后生效</span>
+    <div class="sec-tools">
+      <button class="help-btn" type="button" aria-expanded="false" title="查看说明">?</button>
+      <button class="collapse-btn" type="button" aria-expanded="true"><span class="chev">▾</span><span class="lbl">收起设置</span></button>
+    </div>
+  </div>
+  <div class="sec-help">从 GitHub 仓库获取最新 xclock 内核与控制工具；更新会短暂重启时钟进程，设备不会重启，也不会覆盖 xclock.conf 配置。若下载失败请检查插件页的 GitHub 代理设置。</div>
+  <div class="sec-body">
+        <div class="meta" id="clockUpdateMeta">正在读取更新信息…</div>
     <div class="settings-actions">
       <button class="btn primary" id="btnClockUpdate" disabled>更新时钟内核</button>
       <span class="meta" id="clockUpdateState"></span>
     </div>
-  </section>
+  
+  </div>
+</section>
 
   <div class="grid" id="grid"></div>
 
@@ -1039,6 +1106,29 @@ if($('btnClockUpdate')) $('btnClockUpdate').addEventListener('click', updateCloc
 fetchStyles();
 loadWakeCfg();
 loadClockUpdateInfo();
+
+// 设置分组折叠与 ? 说明展开
+(function(){
+  document.querySelectorAll('.settings .collapse-btn').forEach(function(btn){
+    btn.addEventListener('click', function(e){
+      e.preventDefault(); e.stopPropagation();
+      var sec = btn.closest('.settings'); if(!sec) return;
+      var collapsed = sec.classList.toggle('collapsed');
+      btn.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+      var lbl = btn.querySelector('.lbl'); if(lbl) lbl.textContent = collapsed ? '展开设置' : '收起设置';
+    });
+  });
+  document.querySelectorAll('.settings .help-btn').forEach(function(btn){
+    btn.addEventListener('click', function(e){
+      e.preventDefault(); e.stopPropagation();
+      var sec = btn.closest('.settings'); if(!sec) return;
+      var help = sec.querySelector('.sec-help'); if(!help) return;
+      var open = help.classList.toggle('open');
+      btn.classList.toggle('active', open);
+      btn.setAttribute('aria-expanded', open ? 'true' : 'false');
+    });
+  });
+})();
 </script>
 </body>
 </html>

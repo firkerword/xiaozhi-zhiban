@@ -57,7 +57,8 @@ typedef struct {
     char bin_path[160];     /* 完整二进制路径 */
     pid_t pid;
     int online;             /* 上次探测 sock 可连 */
-    int disabled;           /* 三连退避失败, 停止自动重启 */
+    int disabled;           /* 三连退避失败/用户停用, 停止自动重启 */
+    int user_disabled;      /* 面板手动停用(持久标记文件) */
     int restarts;           /* 累计重 spawn 次数 */
     int backoff_sec;        /* 当前退避间隔, 0=首次 */
     time_t next_probe;      /* 下次探测时刻 */
@@ -75,6 +76,18 @@ static time_t g_last_scan = 0;
 static int sock_path_of(const char *name, char *out, int out_size)
 {
     return snprintf(out, out_size, "%s/%s.sock", XWPLUG_SOCK_DIR, name);
+}
+
+static void plug_disable_marker(const char *name, char *out, int out_size)
+{
+    snprintf(out, out_size, "%s/%s.disabled", XWPLUG_DIR, name);
+}
+
+static int plug_marker_exists(const char *name)
+{
+    char path[192];
+    plug_disable_marker(name, path, sizeof(path));
+    return access(path, F_OK) == 0;
 }
 
 /* connect 探测 sock 是否有监听者; 0=在线 -1=离线 */
@@ -181,8 +194,14 @@ static void scan_plugins(void)
         snprintf(p->bin_path, sizeof(p->bin_path), "%s/%.130s", XWPLUG_DIR, e->d_name);
         /* 安装时已 chmod +x, 防御性补一次 */
         chmod(p->bin_path, 0755);
-        XLOG_I(TAG, "发现插件 %s, 启动", name);
-        xwplug_spawn(p);
+        p->user_disabled = plug_marker_exists(name);
+        if (p->user_disabled) {
+            p->disabled = 1;
+            XLOG_I(TAG, "发现插件 %s, 已被用户停用, 跳过启动", name);
+        } else {
+            XLOG_I(TAG, "发现插件 %s, 启动", name);
+            xwplug_spawn(p);
+        }
     }
     closedir(d);
 }
@@ -226,15 +245,15 @@ void xwplug_tick(void)
                 p->last_seen = now;
                 p->mem_kb = p->pid > 0 ? proc_rss_kb(p->pid) : 0;
                 p->backoff_sec = 0; /* 在线即清退避 */
-                p->disabled = 0;
+                if (!p->user_disabled) p->disabled = 0;
                 if (!was_online) XLOG_I(TAG, "插件 %s 上线", p->name);
             } else if (was_online) {
                 XLOG_W(TAG, "插件 %s 掉线", p->name);
             }
         }
 
-        /* 离线恢复: 退避到期重 spawn */
-        if (!p->online && !p->disabled && now >= p->next_spawn && p->pid <= 0) {
+        /* 离线恢复: 退避到期重 spawn (用户停用的插件不自动拉起) */
+        if (!p->online && !p->disabled && !p->user_disabled && now >= p->next_spawn && p->pid <= 0) {
             if (xwplug_spawn(p) > 0) {
                 p->restarts++;
                 if (p->backoff_sec == 0) p->backoff_sec = XWPLUG_BACKOFF_1;
@@ -445,10 +464,11 @@ int xwplug_handle_list(int fd, const char *body, const char *query)
         xwplug_t *p = &g_plugs[i];
         APPEND_PRINTF(buf, pos, sizeof(buf),
                       "%s{\"name\":\"%s\",\"online\":%s,\"pid\":%d,\"restarts\":%d,"
-                      "\"mem_kb\":%d,\"disabled\":%s}",
+                      "\"mem_kb\":%d,\"disabled\":%s,\"user_disabled\":%s}",
                       i ? "," : "", p->name,
                       p->online ? "true" : "false", p->pid, p->restarts,
-                      p->mem_kb, p->disabled ? "true" : "false");
+                      p->mem_kb, (p->disabled || p->user_disabled) ? "true" : "false",
+                      p->user_disabled ? "true" : "false");
     }
     APPEND_PRINTF(buf, pos, sizeof(buf), "]}");
     return send_json(fd, 200, buf);
@@ -470,6 +490,76 @@ static int get_name_from_body(const char *body, char *name, int name_size)
     return i > 0 ? 0 : -1;
 }
 
+static void plug_kill_wait(xwplug_t *p)
+{
+    if (p->pid <= 0) return;
+    pid_t pid = p->pid;
+    kill(pid, SIGKILL);
+    for (int i = 0; i < 15; i++) {
+        pid_t r = waitpid(pid, NULL, WNOHANG);
+        if (r == pid || r < 0) { p->pid = 0; break; }
+        usleep(100000);
+    }
+    if (p->pid > 0) {
+        kill(pid, SIGKILL);
+        /* 最后一轮回收，避免僵尸残留 */
+        if (waitpid(pid, NULL, WNOHANG) == pid) p->pid = 0;
+    }
+    p->online = 0;
+}
+
+/* body: {"name":"files","disabled":true|false} */
+int xwplug_handle_toggle_disable(int fd, const char *body, const char *query)
+{
+    (void)query;
+    char name[32];
+    if (get_name_from_body(body, name, sizeof(name)) != 0)
+        return send_error(fd, 400, "missing name");
+    const char *d = body ? strstr(body, "\"disabled\"") : NULL;
+    if (!d) return send_error(fd, 400, "missing disabled");
+    d += 10;
+    while (*d == ' ' || *d == ':' || *d == '\t') d++;
+    int want_disable;
+    if (strncmp(d, "true", 4) == 0) want_disable = 1;
+    else if (strncmp(d, "false", 5) == 0) want_disable = 0;
+    else return send_error(fd, 400, "bad disabled");
+
+    xwplug_t *p = find_plug(name);
+    if (!p) return send_error(fd, 404, "plugin not found");
+    char marker[192];
+    plug_disable_marker(name, marker, sizeof(marker));
+
+    if (want_disable) {
+        FILE *f = fopen(marker, "w");
+        if (!f) return send_error(fd, 500, "cannot write marker");
+        fputs("1\n", f);
+        fclose(f);
+        p->user_disabled = 1;
+        p->disabled = 1;
+        stop_plug(p, 1);
+        plug_kill_wait(p);
+        XLOG_I(TAG, "用户停用插件 %s", name);
+    } else {
+        unlink(marker);
+        p->user_disabled = 0;
+        p->disabled = 0;
+        p->backoff_sec = 0;
+        p->next_spawn = 0;
+        if (!p->online || p->pid <= 0) {
+            stop_plug(p, 1);
+            plug_kill_wait(p);
+            xwplug_spawn(p);
+        }
+        XLOG_I(TAG, "用户启用插件 %s", name);
+    }
+    char resp[192];
+    snprintf(resp, sizeof(resp),
+             "{\"ok\":true,\"name\":\"%s\",\"disabled\":%s,\"user_disabled\":%s}",
+             name, (p->disabled || p->user_disabled) ? "true" : "false",
+             p->user_disabled ? "true" : "false");
+    return send_json(fd, 200, resp);
+}
+
 int xwplug_handle_restart(int fd, const char *body, const char *query)
 {
     char name[32];
@@ -477,6 +567,10 @@ int xwplug_handle_restart(int fd, const char *body, const char *query)
         return send_error(fd, 400, "missing name");
     xwplug_t *p = find_plug(name);
     if (!p) return send_error(fd, 404, "plugin not found");
+    char marker[192];
+    plug_disable_marker(name, marker, sizeof(marker));
+    unlink(marker);
+    p->user_disabled = 0;
     stop_plug(p, 1);
     p->disabled = 0;
     p->backoff_sec = 0;
@@ -502,6 +596,9 @@ int xwplug_handle_remove(int fd, const char *body, const char *query)
         kill(p->pid, SIGKILL);
     }
     unlink(p->bin_path);
+    char marker[192];
+    plug_disable_marker(name, marker, sizeof(marker));
+    unlink(marker);
     XLOG_I(TAG, "已卸载插件 %s", name);
     /* 从表移除 */
     int idx = p - g_plugs;
@@ -533,13 +630,14 @@ int xwplug_handle_install(int fd, const char *body, const char *query)
     if (!old && g_plug_count >= XWPLUG_MAX)
         return send_error(fd, 507, "plugin table full");
 
-    /* 同名插件先卸(幂等升级) */
+    /* 同名插件先卸(幂等升级); 保留用户停用标记 */
     if (old) {
         stop_plug(old, 1);
         unlink(old->bin_path);
         old->pid = 0;
         old->online = 0;
-        old->disabled = 0;
+        old->user_disabled = plug_marker_exists(name);
+        old->disabled = old->user_disabled ? 1 : 0;
         old->backoff_sec = 0;
     }
 
@@ -560,13 +658,19 @@ int xwplug_handle_install(int fd, const char *body, const char *query)
     if (rename(tmp, dst) != 0) { unlink(tmp); return send_error(fd, 500, "rename fail"); }
 
     if (old) {
-        xwplug_spawn(old); /* 复用槽位 */
+        if (old->user_disabled) {
+            XLOG_I(TAG, "插件 %s 已更新, 保持停用状态", name);
+        } else {
+            xwplug_spawn(old); /* 复用槽位 */
+        }
     } else if (g_plug_count < XWPLUG_MAX) {
         xwplug_t *np = &g_plugs[g_plug_count++];
         memset(np, 0, sizeof(*np));
         snprintf(np->name, sizeof(np->name), "%s", name);
         snprintf(np->bin_path, sizeof(np->bin_path), "%s", dst);
-        xwplug_spawn(np);
+        np->user_disabled = plug_marker_exists(name);
+        np->disabled = np->user_disabled ? 1 : 0;
+        if (!np->user_disabled) xwplug_spawn(np);
     } else {
         return send_error(fd, 507, "plugin table full");
     }

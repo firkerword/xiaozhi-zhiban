@@ -121,20 +121,7 @@ td a{color:var(--accent);text-decoration:none}td a:hover{text-decoration:underli
 .set-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
 .set-grid .field input{background:var(--input-bg);border:1px solid var(--line);color:var(--txt);border-radius:9px;padding:7px 9px;font-size:12.5px;outline:none;min-width:0}
 @media (max-width:520px){.set-grid{grid-template-columns:1fr}}
-.demo-diag{margin-top:2px}
-.demo-diag .diag-items{display:flex;flex-direction:column;gap:4px}
-.demo-diag .diag-item{display:flex;align-items:center;gap:6px;padding:5px 8px;border-radius:8px;background:var(--detail-bg);font-size:11.5px;line-height:1.3;transition:border-color .2s,background .2s}
-.demo-diag .diag-item-pending{border-left:2px solid var(--mute)}
-.demo-diag .diag-item-ok{border-left:2px solid var(--ok)}
-.demo-diag .diag-item-fail{border-left:2px solid var(--bad);background:rgba(248,113,113,.06)}
-.demo-diag .diag-item-icon{width:14px;text-align:center;font-weight:700;flex-shrink:0}
-.demo-diag .diag-item-pending .diag-item-icon{color:var(--mute)}
-.demo-diag .diag-item-ok .diag-item-icon{color:var(--ok)}
-.demo-diag .diag-item-fail .diag-item-icon{color:var(--bad)}
-.demo-diag .diag-icon-spinner{display:inline-block;width:10px;height:10px;border:2px solid var(--mute);border-top-color:transparent;border-radius:50%;animation:diag-spin .8s linear infinite;vertical-align:middle}
 @keyframes diag-spin{to{transform:rotate(360deg)}}
-.demo-diag .diag-item-name{font-weight:600;color:var(--txt);flex:0 0 auto;white-space:nowrap}
-.demo-diag .diag-item-msg{color:var(--dim);font-size:11px;flex:1;min-width:0;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .file-modal-mask{position:fixed;inset:0;background:rgba(2,8,18,.68);backdrop-filter:blur(3px);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9999}
 .file-modal{width:min(580px,100%);max-height:82vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:16px;box-shadow:0 18px 50px rgba(0,0,0,.45)}
 .file-modal h3{margin:0 0 10px;font-size:15px}
@@ -229,7 +216,6 @@ html[data-theme="light"] .switch:checked{background:linear-gradient(135deg,#0ea5
 html[data-theme="light"] .style.active{box-shadow:0 0 0 2px rgba(8,126,164,.22)}
 html[data-theme="light"] .btn.primary{box-shadow:0 6px 18px rgba(8,126,164,.20)}
 html[data-theme="light"] .tab.active{box-shadow:0 4px 14px rgba(8,126,164,.22)}
-html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.06)}
 .alarm-list{display:grid;gap:7px;margin-top:8px}
 .alarm-item{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;padding:8px 9px;border:1px solid var(--line-soft);border-radius:10px;background:rgba(6,11,21,.42)}
 .alarm-main{display:flex;align-items:center;gap:6px;flex-wrap:wrap;min-width:0;font-size:12.5px}
@@ -247,6 +233,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
 .alarm-repeat-wrap .weekday-row{gap:5px}
 .alarm-repeat-wrap .day-chip{height:32px;padding:0 4px;gap:3px;font-size:12px}
 [hidden]{display:none!important}
+.clk-help{margin-top:10px;padding:10px 12px;border:1px dashed var(--line2);border-radius:10px;color:var(--dim);font-size:12px;line-height:1.8;background:rgba(5,10,18,.22)}
 </style>
 </head>
 <body>
@@ -300,7 +287,9 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       <div class="grid" id="styles"><div class="loading">加载时钟风格…</div></div>
     </div>
     <div class="card" id="clockSettingsCard">
-      <div class="card-head"><h2>时间与亮度设置</h2><span class="hint">保存后写入设备 xclock.conf · 亮度即时生效</span></div>
+      <div class="card-head"><h2>时间与亮度设置</h2><div class="actions"><span class="hint">保存后写入设备 xclock.conf · 亮度即时生效</span><button class="btn sm" id="clkHelpBtn" type="button" title="查看说明">?</button><button class="btn sm" id="clkFoldBtn" type="button" aria-expanded="false">展开设置</button></div></div>
+      <div class="clk-help" id="clkHelpBox" style="display:none">待机进入 / 语音结束回时钟 / 时钟显示时长控制自动息屏节奏；休眠模式会在息屏等待后冻结语音唤醒与后台并降低 CPU。低电量省电和亮度策略详见下方「省电模式亮度 / 屏幕亮度」说明；修改后点击「保存时间设置」保存。</div>
+      <div id="clkSettingsBody" style="display:none">
       <div class="clock-layout">
         <div class="clock-section">
           <div class="clock-section-title">时间参数</div>
@@ -337,6 +326,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         </div>
       </div>
       <div class="actions" style="margin-top:12px"><button class="btn primary sm" id="btnClockSave" type="button">保存时间设置</button></div>
+      </div>
     </div>
   </section>
 
@@ -430,14 +420,13 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
                 netTesting:false, netResult:'', assistantTimer:null, pluginSort:false };
   var PLUGIN_META = {
     battery:['电池守护','电池采样记录、电压/电流估算与低电关机守护'],
-    demo:['框架演示','插件框架演示与崩溃隔离测试'],
     files:['文件管理','设备文件浏览、下载、上传与清理'],
     lights:['灯控管理','屏幕亮度、呼吸头灯、按键背灯各自独立控制（按键背灯总开关关闭后任何场景不点亮）'],
     procs:['进程管理','设备进程清单查看与启停控制'],
     usb:['USB 模式','USB 工作模式查询与重选、USB 存储卡开关'],
     wakecfg:['唤醒词设置','远程读取/修改主唤醒词、自定义唤醒词与阈值'],
     alarm:['闹钟提醒','闹钟、倒计时、定时提醒、日程提醒、节日提醒（语音或网页添加/删除/修改）'],
-    brief:['今日播报','日期/星期/天气语音播报（复用 HA 控制台 TTS，按需运行）'],
+    radio:['收音机','网络电台播放（内置 116 个电台，自定义桌面「收音机」入口）'],
     wake_reply:['唤醒回复','唤醒后播放人声回复或内置消息提示音（5 种固定可选，不随机）'],
     eyes:['表情包管理','眼睛表情包风格切换（原厂动画 / 凯伦像素眼 / OLED 灵动大眼）']
   };
@@ -846,7 +835,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       applyPluginTabs(installed.map(function(p){ return p.name; }));
     }catch(e){ instBox.innerHTML = '<div class="err">读取插件失败：' + esc(e.message) + '</div>'; return; }
     var installedMap = {}; installed.forEach(function(p){ installedMap[p.name] = p; });
-    function pluginStatus(p){ return p.disabled ? pill('已停用','bad') : (p.online ? pill('运行中','ok') : pill('离线','warn')); }
+    function pluginStatus(p){ return (p.disabled || p.user_disabled) ? pill('已停用','bad') : (p.online ? pill('运行中','ok') : pill('离线','warn')); }
     function alarmKindName(k){ return k === 'countdown' ? '倒计时' : (k === 'reminder' ? '定时提醒' : (k === 'annual' ? '节日提醒' : '闹钟')); }
     function pad2(n){ n = Math.max(0, Math.floor(Number(n) || 0)); return (n < 10 ? '0' : '') + n; }
     function fmtDur(sec){
@@ -949,6 +938,7 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       html += '<div class="plugin-grid">' + restInstalled.map(function(p, pidx){
         var meta = PLUGIN_META[p.name] || [p.name, '设备插件'];
         var st = pluginStatus(p);
+        var off = !!(p.user_disabled || p.disabled);
         var extra = '';
         if(p.name === 'eyes'){
           var curStyle = (eyes && eyes.style) || '';
@@ -1034,25 +1024,24 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
             '</div></details>';
         }
         var extraBtns = '';
-        if(p.name === 'demo'){
-          extraBtns += '<button class="btn sm" data-demo-safe="1" type="button">安全检测</button><button class="btn sm primary" data-demo-test="1" type="button">完整自检</button>';
-          extra += '<details class="plugin-fold"><summary>框架自检</summary><div class="detail plugin-settings" id="demoTestPanel">' +
-            '<div class="hint" style="display:flex;justify-content:space-between;gap:8px;font-variant-numeric:tabular-nums"><span id="demoTestState" style="color:var(--dim)">尚未检测</span><span id="demoTestTime">--:--:--</span></div>' +
-            '<div class="demo-diag"><div class="diag-items" id="demoDiagList"></div></div></div></details>';
-        }
         if(p.name === 'usb') extraBtns += '<button class="btn sm primary" data-usb-reselect="1" type="button">重选模式</button>';
         if(p.name === 'files') extraBtns += '<button class="btn sm primary" data-open-tab="files" type="button">进入</button>';
         if(p.name === 'procs') extraBtns += '<button class="btn sm primary" data-open-tab="processes" type="button">进入</button>';
         var tipText = meta[1] || '设备插件';
         if(p.name === 'eyes') tipText += '。展开「表情风格切换」可切换原厂/凯伦/OLED 等风格，新安装的表情包会自动加入列表。';
-        if(p.name === 'demo') tipText += '。安全检测只检查在线/ping/echo；完整自检会让 demo 插件崩溃一次验证自动恢复（仅重启 demo，不影响其他插件和设置）。';
+        if(p.name === 'radio') tipText += '。停用或卸载后，自定义桌面「收音机」入口会自动隐藏。';
         if(p.name === 'alarm') tipText = '闹钟 / 倒计时 / 定时提醒 / 节日提醒。倒计时支持时、分、秒（最长 7 天）；闹钟重复支持仅一次、每天、工作日、周末，也可点「自定义」勾选星期几；节日提醒会显示距离下一个节日的天数，到节日设定时间提醒。内容语音播报：接入 HA 后到点播报自定义名称；未接入时用内置类型提示音，均不占设备存储。自定义提示音：上传 /var/upgrade/alarm_custom.mp3 或 alarm_custom.wav（WAV 16-bit PCM 或 MP3，建议 16kHz 单声道，≤512KB）后开启开关。语音可添加：设一个明天早上7点的闹钟/倒计时10分钟/提醒我下午3点喝水。';
         if(p.name === 'wakecfg') tipText = '唤醒词设置：主唤醒词用小写拼音和空格（默认 zhi ban zhi ban / 阈值 0.28）；自定义唤醒词英文逗号分隔（如 xiao zhi xiao zhi,ni hao xiao zhi），阈值数量一一对应（如 0.34,0.36），每项 0~1；修改后需重启设备生效；填错可点恢复默认。';
         if(p.name === 'wake_reply') tipText = '唤醒回复：可选人声回复或消息提示音；提示音内置 5 种固定音效，不随机，可试听并切换。卸载插件后自动回退人声回复。';
         var sortBar = state.pluginSort ? ('<div class="plugin-sort-bar"><button class="btn sm" data-plugin-move="up" data-plugin-name="'+esc(p.name)+'" type="button"'+(pidx===0?' disabled':'')+'>↑ 上移</button><button class="btn sm" data-plugin-move="down" data-plugin-name="'+esc(p.name)+'" type="button"'+(pidx===restInstalled.length-1?' disabled':'')+'>↓ 下移</button></div>') : '';
+        if(off){
+          extra = '<div class="hint">插件已停用，点「启用」后恢复运行；重启设备后仍保持停用状态。</div>';
+          extraBtns = '';
+        }
+        var toggleBtn = '<button class="btn sm'+(off?' primary':'')+'" data-plugin-toggle-disable="'+esc(p.name)+'" data-disabled="'+(off?'1':'0')+'" type="button">'+(off?'启用':'停用')+'</button>';
         return '<div class="plugin-card" data-plugin-card="'+esc(p.name)+'">' + sortBar + '<h3>'+esc(meta[0])+' <span class="pid">'+esc(p.name)+'</span> '+st+'<button type="button" class="plugin-help" data-plugin-tip="'+esc(tipText)+'" aria-label="插件说明">?</button></h3>' +
           '<div class="tags">'+(p.pid?'<span class="pill muted">PID '+esc(p.pid)+'</span>':'')+(p.mem_kb?'<span class="pill muted">'+esc(p.mem_kb)+' KB</span>':'')+(p.restarts?'<span class="pill warn">重启 '+esc(p.restarts)+' 次</span>':'')+'</div>' + extra +
-          '<div class="pactions">'+extraBtns+'<button class="btn sm danger" data-plugin-remove="'+esc(p.name)+'" type="button">卸载</button></div></div>';
+          '<div class="pactions">'+extraBtns+toggleBtn+'<button class="btn sm danger" data-plugin-remove="'+esc(p.name)+'" type="button">卸载</button></div></div>';
       }).join('') + '</div>';
     }
     instBox.innerHTML = html;
@@ -1073,6 +1062,18 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
       btnBusy(b, true, '卸载中…');
       try{ await getJson('/api/plugins/remove', jsonOpts('POST', {name:name})); toast('已卸载插件 '+name); loadPlugins(); }
       catch(e){ btnBusy(b, false, '卸载'); toast('卸载失败：'+e.message); }
+    });});
+    instBox.querySelectorAll('[data-plugin-toggle-disable]').forEach(function(b){ b.addEventListener('click', async function(){
+      var name = b.getAttribute('data-plugin-toggle-disable');
+      var isOff = b.getAttribute('data-disabled') === '1';
+      var wantDisabled = !isOff;
+      if(wantDisabled && !confirm('确定停用插件「'+name+'」？停用后重启设备也不会自动启动，可随时再启用。')) return;
+      btnBusy(b, true, wantDisabled ? '停用中…' : '启用中…');
+      try{
+        await getJson('/api/plugins/toggle', jsonOpts('POST', {name:name, disabled:wantDisabled}));
+        toast((wantDisabled ? '已停用插件 ' : '已启用插件 ') + name);
+        loadPlugins();
+      }catch(e){ btnBusy(b, false, wantDisabled ? '停用' : '启用'); toast((wantDisabled ? '停用失败：' : '启用失败：') + e.message); }
     });});
     instBox.querySelectorAll('[data-eyes-apply]').forEach(function(b){ b.addEventListener('click', async function(){
       var style = b.getAttribute('data-eyes-apply'); var label = style === 'oled' ? 'OLED 灵动大眼' : (style === 'karen' ? '凯伦像素眼' : style);
@@ -1283,166 +1284,6 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
         });
       });
     })();
-    var demoRes = {};
-    function initDemoTest(instBox){
-      var panel = $('demoTestPanel'), list = $('demoDiagList'); if(!panel || !list) return;
-      var items = [
-        {key:'online', name:'插件进程'},
-        {key:'ping', name:'ping 通信'},
-        {key:'echo', name:'echo 回显'},
-        {key:'crash', name:'崩溃隔离'}
-      ];
-      function sleep(ms){ return new Promise(function(res){ setTimeout(res, ms); }); }
-      function renderRows(){
-        list.innerHTML = items.map(function(it){
-          return '<div class="diag-item diag-item-pending" data-demo-item="'+it.key+'"><span class="diag-item-icon">–</span><span class="diag-item-name">'+esc(it.name)+'</span><span class="diag-item-msg">未检测</span></div>';
-        }).join('');
-      }
-      function setItem(key, st, msg){
-        var el = list.querySelector('[data-demo-item="'+key+'"]'); if(!el) return;
-        var cls = 'diag-item ' + (st === 'ok' ? 'diag-item-ok' : (st === 'fail' ? 'diag-item-fail' : 'diag-item-pending'));
-        if(el.className !== cls) el.className = cls;
-        var ic = el.querySelector('.diag-item-icon');
-        if(ic && ic.getAttribute('data-state') !== st){
-          ic.setAttribute('data-state', st);
-          ic.innerHTML = st === 'running' ? '<span class="diag-icon-spinner"></span>' : (st === 'ok' ? '✓' : (st === 'fail' ? '✗' : '–'));
-        }
-        var m = el.querySelector('.diag-item-msg');
-        if(m && m.textContent !== msg) m.textContent = msg;
-      }
-      function apply(key, r){ demoRes[key] = r; setItem(key, r.ok ? 'ok' : 'fail', r.msg); }
-      function summary(){
-        var stEl = $('demoTestState'); if(!stEl) return;
-        var safeOk = demoRes.online && demoRes.online.ok && demoRes.ping && demoRes.ping.ok && demoRes.echo && demoRes.echo.ok;
-        var crashFail = demoRes.crash && !demoRes.crash.ok;
-        var txt = crashFail ? '存在异常' : (safeOk ? (demoRes.crash && demoRes.crash.ok ? '全部通过' : '安全项通过') : '存在异常');
-        var color = txt === '存在异常' ? 'var(--bad)' : 'var(--ok)';
-        if(stEl.textContent !== txt) stEl.textContent = txt;
-        if(stEl.style.color !== color) stEl.style.color = color;
-      }
-      function stamp(){ var t = $('demoTestTime'); if(t) t.textContent = '最近 ' + new Date().toLocaleTimeString(); }
-      async function checkOnline(){
-        try{
-          var d = await getJson('/api/plugins'); var arr = d.plugins || [], p = null;
-          for(var i=0;i<arr.length;i++){ if(arr[i].name === 'demo'){ p = arr[i]; break; } }
-          if(!p) return {ok:false, msg:'未找到'};
-          if(p.disabled) return {ok:false, msg:'已停用'};
-          if(!p.online) return {ok:false, msg:'离线'};
-          return {ok:true, msg:'通过'};
-        }catch(e){ return {ok:false, msg:'读取失败'}; }
-      }
-      async function checkPing(verbose){
-        try{
-          var t0 = Date.now(); var d = await getJson('/api/plugin/demo/ping'); var ms = Date.now() - t0;
-          if(!d || d.ok !== true || d.plugin !== 'demo') return {ok:false, msg:'返回异常'};
-          return {ok:true, msg:'通过' + (verbose ? ' ' + ms + 'ms' : '')};
-        }catch(e){ return {ok:false, msg:'失败'}; }
-      }
-      async function checkEcho(verbose){
-        try{
-          var t0 = Date.now();
-          var d = await getJson('/api/plugin/demo/echo', jsonOpts('POST', {msg:'hello', source:'test'}));
-          var ms = Date.now() - t0;
-          if(!d || d.plugin !== 'demo' || d.method !== 'POST') return {ok:false, msg:'字段异常'};
-          var b = String(d.body || '');
-          if(b.indexOf('hello') < 0 || b.indexOf('test') < 0) return {ok:false, msg:'内容不一致'};
-          return {ok:true, msg:'通过' + (verbose ? ' ' + ms + 'ms' : '')};
-        }catch(e){ return {ok:false, msg:'失败'}; }
-      }
-      async function runSafe(manual){
-        var stEl = $('demoTestState');
-        if(manual){
-          renderRows();
-          if(demoRes.crash) apply('crash', demoRes.crash);
-          ['online','ping','echo'].forEach(function(k){ setItem(k, 'running', '检测中…'); });
-          if(stEl){ stEl.textContent = '检测中…'; stEl.style.color = 'var(--accent)'; }
-          await sleep(100); apply('online', await checkOnline());
-          await sleep(100); apply('ping', await checkPing(true));
-          await sleep(100); apply('echo', await checkEcho(true));
-        }else{
-          apply('online', await checkOnline());
-          var p = await checkPing(false);
-          var prevP = demoRes.ping;
-          if(p.ok && prevP && prevP.ok){ demoRes.ping = p; } else { apply('ping', p); }
-          var e = await checkEcho(false);
-          var prevE = demoRes.echo;
-          if(e.ok && prevE && prevE.ok){ demoRes.echo = e; } else { apply('echo', e); }
-        }
-        summary(); stamp();
-      }
-      async function runCrash(){
-        setItem('crash', 'running', '测试中…');
-        var before = 0;
-        try{ var d0 = await getJson('/api/plugins'); var arr0 = d0.plugins || []; for(var i=0;i<arr0.length;i++){ if(arr0[i].name === 'demo'){ before = arr0[i].restarts || 0; break; } } }catch(e){}
-        var t0 = Date.now();
-        try{
-          var ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
-          var tid = ctrl ? setTimeout(function(){ try{ ctrl.abort(); }catch(e){} }, 2500) : null;
-          await fetch('/api/plugin/demo/crash', {cache:'no-store', signal: ctrl ? ctrl.signal : undefined});
-          if(tid) clearTimeout(tid);
-        }catch(e){}
-        var recovered = false, after = before;
-        for(var k=0;k<24;k++){
-          await sleep(500);
-          try{
-            var dp = await getJson('/api/plugin/demo/ping');
-            if(dp && dp.ok === true){
-              try{ var d1 = await getJson('/api/plugins'); var arr1 = d1.plugins || []; for(var j=0;j<arr1.length;j++){ if(arr1[j].name === 'demo'){ after = arr1[j].restarts || 0; break; } } }catch(e){}
-              recovered = true; break;
-            }
-          }catch(e){}
-        }
-        var sec = ((Date.now() - t0) / 1000).toFixed(1);
-        if(recovered){
-          var okMsg = '通过 ' + sec + 's 恢复' + (after > before ? ' · 重启' : '');
-          demoRes.crash = {ok:true, msg:okMsg};
-          setItem('crash', 'ok', okMsg);
-        }else{
-          demoRes.crash = {ok:false, msg:'未恢复'};
-          setItem('crash', 'fail', '未恢复');
-        }
-        summary(); stamp();
-      }
-      async function runAll(){
-        if(state.demoBusy) return;
-        state.demoBusy = true;
-        var btn = instBox.querySelector('[data-demo-test]');
-        if(btn) btnBusy(btn, true, '测试中…');
-        try{
-          await runSafe(true);
-          await runCrash();
-          apply('online', await checkOnline());
-          summary(); stamp();
-        }catch(e){
-          demoRes.crash = {ok:false, msg:'测试异常'};
-          setItem('crash', 'fail', '测试异常');
-          summary(); stamp();
-        }finally{
-        state.demoBusy = false;
-        if(btn) btnBusy(btn, false, '完整自检');
-        }
-      }
-      async function autoRefresh(){
-        if(state.demoBusy || document.hidden || state.tab !== 'plugins') return;
-        if(!$('demoTestPanel')) return;
-        state.demoBusy = true;
-        try{ await runSafe(false); }catch(e){}finally{ state.demoBusy = false; }
-      }
-      function openDemoFold(){ var pn = $('demoTestPanel'); var fd = pn && pn.closest ? pn.closest('details') : null; if(fd) fd.open = true; }
-      if(instBox.querySelector('[data-demo-test]')) instBox.querySelectorAll('[data-demo-test]').forEach(function(b){ b.addEventListener('click', function(){ if(state.demoBusy) return; openDemoFold(); runAll(); }); });
-      instBox.querySelectorAll('[data-demo-safe]').forEach(function(b){ b.addEventListener('click', async function(){
-        if(state.demoBusy) return;
-        state.demoBusy = true; openDemoFold(); btnBusy(b, true, '检测中…');
-        try{ await runSafe(true); }catch(e){}
-        finally{ state.demoBusy = false; btnBusy(b, false, '安全检测'); }
-      });});
-      renderRows();
-      state.demoBusy = true;
-      runSafe(true).catch(function(){}).then(function(){ state.demoBusy = false; });
-      state.demoTimer = setInterval(autoRefresh, 10000);
-    }
-    initDemoTest(instBox);
-
     var blSl = $('plgBlSlider'), blOut = $('plgBlOut');
     if(blSl){
       blSl.addEventListener('input', function(){ if(blOut) blOut.textContent = blSl.value + '%'; });
@@ -3035,6 +2876,25 @@ html[data-theme="light"] .demo-diag .diag-item-fail{background:rgba(220,38,38,.0
     }catch(e){ box.innerHTML = '<div class="card"><div class="err">读取系统信息失败：' + esc(e.message) + '</div></div>'; }
   }
 
+  (function initClockFold(){
+    var fold = $('clkFoldBtn'), helpBtn = $('clkHelpBtn'), help = $('clkHelpBox'), body = $('clkSettingsBody');
+    if(fold && body){
+      fold.addEventListener('click', function(){
+        var open = body.style.display === 'none';
+        body.style.display = open ? '' : 'none';
+        fold.textContent = open ? '收起设置' : '展开设置';
+        fold.setAttribute('aria-expanded', open ? 'true' : 'false');
+      });
+    }
+    if(helpBtn && help){
+      helpBtn.addEventListener('click', function(){
+        var open = help.style.display === 'none';
+        help.style.display = open ? '' : 'none';
+        helpBtn.textContent = '?';
+        helpBtn.style.borderColor = open ? 'var(--accent)' : '';
+      });
+    }
+  })();
   /* ---------- init ---------- */
   $('linkClock').href = CLOCK + '/';
   $('linkWx').href = WX + '/';

@@ -540,12 +540,11 @@ def main():
         # 用户主动卸载的插件不自动装回，需要时可在控制台「插件」页或重新运行 install.py 安装。
         plugin_bins = [
             (ROOT / "plugins" / "builtin" / "xwplug-battery", UPGRADE + "/plugins/xwplug-battery"),
-            (ROOT / "plugins" / "builtin" / "xwplug-demo", UPGRADE + "/plugins/xwplug-demo"),
             (ROOT / "plugins" / "builtin" / "xwplug-files", UPGRADE + "/plugins/xwplug-files"),
             (ROOT / "plugins" / "builtin" / "xwplug-lights", UPGRADE + "/plugins/xwplug-lights"),
             (ROOT / "plugins" / "builtin" / "xwplug-procs", UPGRADE + "/plugins/xwplug-procs"),
             (ROOT / "plugins" / "builtin" / "xwplug-alarm", UPGRADE + "/plugins/xwplug-alarm"),
-            (ROOT / "plugins" / "builtin" / "xwplug-brief", UPGRADE + "/plugins/xwplug-brief"),
+            (ROOT / "plugins" / "builtin" / "xwplug-radio", UPGRADE + "/plugins/xwplug-radio"),
             (ROOT / "plugins" / "builtin" / "xwplug-wake_reply", UPGRADE + "/plugins/xwplug-wake_reply"),
             (ROOT / "plugins" / "wakecfg" / "xwplug-wakecfg", UPGRADE + "/plugins/xwplug-wakecfg"),
             (ROOT / "plugins" / "eyes-karen" / "xwplug-eyes", UPGRADE + "/plugins/xwplug-eyes"),
@@ -560,7 +559,7 @@ def main():
                 if upload_if_changed(local_p, remote_p, 755):
                     pname = os.path.basename(remote_p)[len("xwplug-"):]
                     updated_plugins.append(pname)
-            elif os.path.basename(remote_p) in ("xwplug-alarm", "xwplug-brief", "xwplug-wake_reply"):
+            elif os.path.basename(remote_p) in ("xwplug-alarm", "xwplug-radio", "xwplug-wake_reply"):
                 # New builtin plugin: install once on upgrade; if user later uninstalls it,
                 # the marker keeps it uninstalled.
                 pname = os.path.basename(remote_p)[len("xwplug-"):]

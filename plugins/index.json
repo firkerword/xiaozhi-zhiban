@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-23",
+  "updated": "2026-12-26",
   "repo": "firkerword/xiaozhi-zhiban",
   "base_url": "https://raw.githubusercontent.com/firkerword/xiaozhi-zhiban/main/plugins/",
   "plugins": [
@@ -71,18 +71,6 @@
       "sha256": "69e608d78e4c1dd7063cc65cb38603ab34e719db81e2c35882be1f408edf598d"
     },
     {
-      "id": "demo",
-      "name": "框架演示",
-      "version": "1.0.0",
-      "type": "xwplug",
-      "description": "插件框架演示与崩溃隔离测试（内置插件）",
-      "manifest": "builtin/demo.json",
-      "file": "builtin/xwplug-demo",
-      "plugin_name": "demo",
-      "size": 5408,
-      "sha256": "39a7578de852e10f0e076b1f3c16808cbcb8df55a0a6c75ee081fd2b6f1fba28"
-    },
-    {
       "id": "files",
       "name": "文件管理",
       "version": "1.0.5",
@@ -131,18 +119,6 @@
       "sha256": "bb394d2b0e7131add56be67cb74ff90e1364309464fda883a7c95028dec9f02e"
     },
     {
-      "id": "brief",
-      "name": "今日播报",
-      "version": "1.0.2",
-      "type": "xwplug",
-      "description": "一键语音播报今天日期、星期、天气与温馨提示（复用 HA 控制台 TTS，按需子进程执行，常驻内存极低）",
-      "manifest": "builtin/brief.json",
-      "file": "builtin/xwplug-brief",
-      "plugin_name": "brief",
-      "size": 14076,
-      "sha256": "736d442039965b5aa5694c6c547b4c0ca7a232d108037ae03e0661c3db899011"
-    },
-    {
       "id": "wake_reply",
       "name": "唤醒回复",
       "version": "1.0.1",
@@ -155,6 +131,18 @@
       "sha256": "e839fd73ea58bf35557087d34e37799e0912e8dc93ff30464682ec4aa3fc5eb4",
       "plugin_size": 51100,
       "plugin_sha256": "e839fd73ea58bf35557087d34e37799e0912e8dc93ff30464682ec4aa3fc5eb4"
+    },
+    {
+      "id": "radio",
+      "name": "???",
+      "version": "1.0.0",
+      "type": "xwplug",
+      "description": "????????? 116 ???/???/???????????????????????????????",
+      "manifest": "builtin/radio.json",
+      "file": "builtin/xwplug-radio",
+      "plugin_name": "radio",
+      "size": 43436,
+      "sha256": "2f4d1161568d2be0fed0b5570a1cd0b1da0bdbd50108821a623ab7a7f64f712c"
     }
   ]
 }
