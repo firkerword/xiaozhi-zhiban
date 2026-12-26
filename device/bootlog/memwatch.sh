@@ -49,7 +49,11 @@ read_mem() {
 kernel_detail() {
     echo "slab=${MEMSLAB}kB sunreclaim=${MEMSUNRECLAIM}kB vmalloc=${MEMVMALLOC}kB anon=${MEMANON}kB"
 }
-launcher_pids() { pidof launcher 2>/dev/null; }
+launcher_pids() {
+    for p in $(pidof launcher 2>/dev/null); do
+        [ "$(cat /proc/$p/comm 2>/dev/null)" = "launcher" ] && printf '%s ' "$p"
+    done
+}
 rss_summary() {
     awk '/^Name:[ \t]/{n=$2} /^VmRSS:/{r[n]+=$2} END{printf "launcher=%dk sair=%dk xclock=%dk msg=%dk audio=%dk wifi=%dk webd=%dk adbd=%dk mqtt=%dk smart=%dk music=%dk olm=%dk", r["launcher"], r["sair_main"], r["xclock"], r["msg_server"], r["audio_service"], r["wifiNetd"], r["xwebd"], r["adbd"], r["mqtt_handle"], r["smart_player"], r["music_player"], r["olmedia_service"]}' /proc/[0-9]*/status 2>/dev/null
 }

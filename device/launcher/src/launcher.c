@@ -37,6 +37,7 @@ extern int register_srv_dispatcher(void *callback);
 extern int unregister_sys_dispatcher(void);
 extern int unregister_srv_dispatcher(const char *name);
 extern int applib_run_module(const char *name);
+extern int malloc_trim(size_t pad);
 
 static volatile sig_atomic_t g_wake_tick = 0;
 static volatile sig_atomic_t g_watcher_pause = 0;
@@ -181,6 +182,7 @@ int main(int argc, char **argv)
                 g_watcher_pause = 1;
                 int r = applib_run_module(app);
                 g_watcher_pause = 0;
+                malloc_trim(0);
                 launcher_log("[launcher] module returned: %s ret=%d inited=%d", app, r, is_applib_inited());
                 setup_applib(argc, argv);
                 write_marker(DONE_FILE, r);

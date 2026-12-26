@@ -9573,6 +9573,7 @@ typedef struct {
 
 static int g_ui_font_state = 0;
 static unsigned char *g_ui_font_data = NULL;
+static size_t g_ui_font_map_len = 0;
 static stbtt_fontinfo g_ui_font;
 static ui_glyph_t g_ui_glyphs[2048];
 static int g_ui_glyph_count = 0;
@@ -9588,8 +9589,10 @@ static void ui_font_release(void)
     }
     g_ui_glyph_count = 0;
     if (g_ui_font_data) {
-        free(g_ui_font_data);
+        if (g_ui_font_map_len > 0) munmap(g_ui_font_data, g_ui_font_map_len);
+        else free(g_ui_font_data);
         g_ui_font_data = NULL;
+        g_ui_font_map_len = 0;
     }
     g_ui_font_state = 0;
 }
@@ -9599,34 +9602,29 @@ static int ui_font_load(void)
     if (g_ui_font_state > 0) return 1;
     if (g_ui_font_state < 0) return 0;
     g_ui_font_state = -1;
-    FILE *fp = fopen(UI_FONT_PATH, "rb");
-    if (!fp) {
+    int fd = open(UI_FONT_PATH, O_RDONLY);
+    if (fd < 0) {
         log_msg("settings font open failed: %s", UI_FONT_PATH);
         return 0;
     }
-    fseek(fp, 0, SEEK_END);
-    long sz = ftell(fp);
-    fseek(fp, 0, SEEK_SET);
-    if (sz <= 0 || sz > 8 * 1024 * 1024) {
-        fclose(fp);
+    struct stat st;
+    if (fstat(fd, &st) != 0 || st.st_size <= 0 || st.st_size > 8 * 1024 * 1024) {
+        close(fd);
         return 0;
     }
-    g_ui_font_data = (unsigned char *)malloc((size_t)sz);
-    if (!g_ui_font_data) {
-        fclose(fp);
+    void *m = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (m == MAP_FAILED) {
+        log_msg("settings font mmap failed: %s", UI_FONT_PATH);
         return 0;
     }
-    if (fread(g_ui_font_data, 1, (size_t)sz, fp) != (size_t)sz) {
-        fclose(fp);
-        free(g_ui_font_data);
-        g_ui_font_data = NULL;
-        return 0;
-    }
-    fclose(fp);
+    g_ui_font_data = (unsigned char *)m;
+    g_ui_font_map_len = (size_t)st.st_size;
     int off = stbtt_GetFontOffsetForIndex(g_ui_font_data, 0);
     if (off < 0 || !stbtt_InitFont(&g_ui_font, g_ui_font_data, off)) {
-        free(g_ui_font_data);
+        munmap(g_ui_font_data, g_ui_font_map_len);
         g_ui_font_data = NULL;
+        g_ui_font_map_len = 0;
         return 0;
     }
     g_ui_font_state = 1;
@@ -14960,7 +14958,7 @@ int main(int argc, char **argv)
             }
         }
         if (g_ui_font_state > 0) {
-            int idle_ok = (g_state == ST_SCREEN_OFF || g_state == ST_NORMAL ||
+            int idle_ok = (g_state == ST_SCREEN_OFF ||
                            (g_state == ST_CLOCK && g_cfg.style != STYLE_CUSTOM));
             if (idle_ok) {
                 if (ui_font_idle_since == 0) ui_font_idle_since = now;
@@ -15409,7 +15407,7 @@ int main(int argc, char **argv)
                     mono_ms() - g_startup_ms >= 1500 &&
                     mono_ms() >= g_home_hold_until_ms &&
                     !launcher_app_now) {
-                    int hide_desktop = g_home_official_seen;
+                    int hide_desktop = g_home_official_seen && !launcher_alt_mode();
                     if (hide_desktop) set_backlight_off();
                     int hr = enter_home(hide_desktop ? "app-exit" : "default");
                     if (hr == 0) {
@@ -15430,7 +15428,7 @@ int main(int argc, char **argv)
                     }
                 }
             }
-            wait_for_events(g_home_fast_return ? 10 : 200);
+            wait_for_events(g_home_fast_return ? 10 : 80);
         } else if (g_state == ST_CLOCK) {
             if (g_web_show_request) {
                 g_web_show_request = 0;
