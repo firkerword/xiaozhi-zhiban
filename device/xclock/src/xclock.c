@@ -37,6 +37,7 @@
 #include <netdb.h>
 #include <linux/input.h>
 #include <pthread.h>
+#include <sys/wait.h>
 
 #include "assets.h"
 
@@ -303,6 +304,7 @@ typedef enum {
     ST_CHAT,
     ST_SCREEN_OFF,
     ST_ALARM,
+    ST_RADIO,
     ST_HOME
 } state_t;
 
@@ -398,6 +400,7 @@ static int g_home_page = 0;
 static int g_home_swipe_dir = 0;
 static int g_clock_swipe_dir = 0;
 static int g_alarm_swipe_dir = 0;
+static int g_radio_swipe_dir = 0;
 static uint64_t g_home_hold_until_ms = 0;
 static int g_home_fast_return = 0;
 static int g_home_official_seen = 0;
@@ -425,7 +428,13 @@ static void set_top_led(int on);
 static int lights_led_master_enabled(void);
 static int enter_home(const char *reason);
 static int enter_alarm(void);
+static int enter_radio(void);
+static void leave_radio_screen(const char *reason);
+static void radio_stop_if_active(const char *reason);
 static void enter_settings(void);
+static int home_volume_read(void);
+static int home_volume_write(int vol);
+static int home_adjust_volume(int dir, int *out_vol);
 
 /* 配置热重载 */
 static time_t g_cfg_mtime = 0;
@@ -1284,10 +1293,17 @@ static void touch_check_left_swipe(uint64_t now_ms)
             log_msg("clock swipe dx=%d dy=%d dur=%llums -> dir=%d",
                     dx, dy, (unsigned long long)dur, g_clock_swipe_dir);
         }
-        if (g_state == ST_ALARM && abs(dy) <= 110 && dur <= 1200 && abs(dx) >= 90) {
-            g_alarm_swipe_dir = (dx < 0) ? 1 : -1;
-            log_msg("alarm swipe dx=%d dy=%d dur=%llums -> dir=%d",
-                    dx, dy, (unsigned long long)dur, g_alarm_swipe_dir);
+        if ((g_state == ST_ALARM || g_state == ST_RADIO) && abs(dy) <= 110 && dur <= 1200 && abs(dx) >= 90) {
+            int sw = (dx < 0) ? 1 : -1;
+            if (g_state == ST_RADIO) {
+                g_radio_swipe_dir = sw;
+                log_msg("radio swipe dx=%d dy=%d dur=%llums -> dir=%d",
+                        dx, dy, (unsigned long long)dur, sw);
+            } else {
+                g_alarm_swipe_dir = sw;
+                log_msg("alarm swipe dx=%d dy=%d dur=%llums -> dir=%d",
+                        dx, dy, (unsigned long long)dur, sw);
+            }
         }
     }
     g_touch_start_x = -1;
@@ -9200,9 +9216,10 @@ static void wake_from_external_backlight(void)
 
 static void cleanup_on_exit(void)
 {
+    radio_stop_if_active("exit");
     xwake_voice_hold(0);
     sleep_mode_leave("exit");
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_HOME) {
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_HOME) {
         fb_backup_restore_free();
         if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
@@ -9212,7 +9229,7 @@ static void cleanup_on_exit(void)
         set_backlight_on();
         grab_inputs(0);
     }
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_HOME || g_state == ST_NORMAL)
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_HOME || g_state == ST_NORMAL)
         set_key_backlight(1);
     if (g_fb) { munmap(g_fb, FB_MAP_BYTES); g_fb = NULL; }
     if (g_fb_fd >= 0) { close(g_fb_fd); g_fb_fd = -1; }
@@ -9990,11 +10007,17 @@ static void home_draw_icon(int kind, int cx, int cy, uint16_t bg)
         home_draw_arc(cx, cy + 3, 20, 190, 350, 3, w);
         home_fill_round_aa(cx - 25, cy, 11, 22, 5, w);
         home_fill_round_aa(cx + 14, cy, 11, 22, 5, w);
-    } else if (kind == 3) { /* 今日播报：麦克风 */
-        home_fill_round_aa(cx - 7, cy - 22, 14, 24, 7, w);
-        home_fill_round_aa(cx - 13, cy + 1, 26, 4, 2, w);
-        ui_fill_rect(cx - 2, cy + 5, 4, 9, w);
-        home_fill_round_aa(cx - 10, cy + 14, 20, 4, 2, w);
+    } else if (kind == 3) { /* 收音机 */
+        for (int i = 0; i < 10; i++)
+            home_fill_circle_aa(cx + 10 + i, cy - 11 - i, 1.7f, w);
+        home_fill_circle_aa(cx + 20, cy - 21, 2.8f, w);
+        home_fill_round_aa(cx - 22, cy - 11, 44, 29, 7, w);
+        home_fill_circle_aa(cx - 10, cy + 4, 10, w);
+        home_fill_circle_aa(cx - 10, cy + 4, 5, bg);
+        home_fill_circle_aa(cx - 10, cy + 4, 2, w);
+        ui_fill_rect(cx + 4, cy - 2, 14, 2, bg);
+        ui_fill_rect(cx + 4, cy + 4, 14, 2, bg);
+        ui_fill_rect(cx + 4, cy + 10, 10, 2, bg);
     } else if (kind == 4) { /* 画板：调色盘 */
         home_fill_circle_aa(cx, cy, 21, w);
         home_fill_circle_aa(cx + 8, cy + 7, 7, bg);
@@ -10446,7 +10469,7 @@ static const home_tile_t g_home_tiles[2][8] = {
     {
         { "百科", 1, RGB565(72, 206, 156), RGB565(30, 174, 126), NULL, 1 },
         { "听读", 2, RGB565(255, 128, 110), RGB565(240, 88, 88), NULL, 1 },
-        { "今日播报", 3, RGB565(88, 194, 255), RGB565(40, 156, 240), "brief", 0 },
+        { "收音机", 3, RGB565(88, 194, 255), RGB565(40, 156, 240), NULL, 0 },
         { "画板", 4, RGB565(118, 146, 255), RGB565(86, 104, 238), NULL, 1 },
         { "便签", 5, RGB565(255, 206, 86), RGB565(246, 168, 46), NULL, 1 },
         { "伙伴", 6, RGB565(255, 166, 96), RGB565(248, 124, 62), NULL, 1 },
@@ -10873,15 +10896,8 @@ static void home_handle_tap(int tx, int ty)
     case 1: home_set_msg("百科功能后续接入"); break;
     case 2: home_set_msg("听读功能后续接入"); break;
     case 3: {
-        char pr[192] = "";
-        if (xwplug_local_call("brief", "/run", pr, sizeof(pr)) == 0 &&
-            strstr(pr, "\"ok\":true")) {
-            home_set_msg("正在播报今日天气…");
-        } else if (strstr(pr, "tts_not_configured")) {
-            home_set_msg("请先配置HA控制台TTS");
-        } else {
-            home_set_msg("今日播报插件未运行");
-        }
+        int rr = enter_radio();
+        if (rr != 0) home_set_msg("进入收音机失败");
         break;
     }
     case 4: home_set_msg("画板功能后续接入"); break;
@@ -11790,6 +11806,555 @@ static int enter_alarm(void)
     render_alarm_ui();
     log_msg("enter ALARM");
     return 0;
+}
+
+/* ---------------- 收音机界面（网络电台，主题参考闹钟） ---------------- */
+#define RADIOCTL_PATH "/var/upgrade/radioctl"
+#define RADIO_STATION_COUNT 7
+typedef struct {
+    const char *name;
+    const char *short_name;
+    const char *sub;
+    const char *code;
+} radio_station_t;
+
+static const radio_station_t g_radio_stations[RADIO_STATION_COUNT] = {
+    { "中国之声",     "中国之声", "新闻综合 · 国家电台", "zgzs" },
+    { "经济之声",     "经济之声", "财经资讯 · 深度解读", "jjzs" },
+    { "音乐之声",     "音乐之声", "流行音乐 · 金曲相伴", "yyzs" },
+    { "经典音乐广播", "经典音乐", "古典金曲 · 优雅时光", "dszs" },
+    { "文艺之声",     "文艺之声", "文化娱乐 · 相声评书", "wyzs" },
+    { "老年之声",     "老年之声", "健康生活 · 戏曲养生", "lnzs" },
+    { "中华之声",     "中华之声", "两岸资讯 · 文化亲缘", "zhzs" },
+};
+
+#define RADIO_BTN_PREV_X 32
+#define RADIO_BTN_PREV_Y 196
+#define RADIO_BTN_PREV_W 66
+#define RADIO_BTN_PREV_H 38
+#define RADIO_BTN_NEXT_X 312
+#define RADIO_BTN_NEXT_Y 196
+#define RADIO_BTN_NEXT_W 66
+#define RADIO_BTN_NEXT_H 38
+#define RADIO_BTN_PLAY_X 44
+#define RADIO_BTN_PLAY_Y 346
+#define RADIO_BTN_PLAY_W 154
+#define RADIO_BTN_PLAY_H 48
+#define RADIO_BTN_STOP_X 212
+#define RADIO_BTN_STOP_Y 346
+#define RADIO_BTN_STOP_W 154
+#define RADIO_BTN_STOP_H 48
+
+static int g_radio_from_screen_off = 0;
+static int g_radio_from_home = 0;
+static int g_radio_from_clock = 0;
+static int g_radio_sel = 0;
+static int g_radio_phase = 0;       /* 0 未播放 1 连接中 2 播放中 3 已暂停 4 失败 */
+static int g_radio_status_code = 5; /* smart_player 原始状态码 */
+static int g_radio_active = 0;      /* 本界面已启动播放，退出时需要停止 */
+static int g_radio_saw_playing = 0;
+static uint64_t g_radio_play_started_ms = 0;
+static uint64_t g_radio_ui_ms = 0;
+static uint64_t g_radio_poll_ms = 0;
+static uint64_t g_radio_touch_guard_ms = 0;
+static char g_radio_msg[64] = "";
+static uint64_t g_radio_msg_until_ms = 0;
+
+static void render_radio_ui(void);
+
+/* 运行 radioctl 子进程并带回标准输出；带超时，避免 smart_player 卡住时拖死界面 */
+static int radioctl_run(char *const argv[], char *out, int out_sz, int timeout_ms)
+{
+    if (out && out_sz > 0) out[0] = '\0';
+    if (access(RADIOCTL_PATH, X_OK) != 0) return -1;
+    int pfd[2];
+    if (pipe(pfd) != 0) return -1;
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return -1;
+    }
+    if (pid == 0) {
+        close(pfd[0]);
+        int nfd = open("/dev/null", O_RDWR);
+        if (nfd >= 0) {
+            dup2(nfd, 0);
+            dup2(nfd, 2);
+            close(nfd);
+        }
+        dup2(pfd[1], 1);
+        close(pfd[1]);
+        char *av[8];
+        int ai = 0;
+        while (ai < 7 && argv[ai]) { av[ai] = argv[ai]; ai++; }
+        av[ai] = NULL;
+        execv(RADIOCTL_PATH, av);
+        _exit(127);
+    }
+    close(pfd[1]);
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+    int total = 0, status = 0, exited = 0;
+    uint64_t deadline = mono_ms() + (uint64_t)(timeout_ms > 0 ? timeout_ms : 1500);
+    while (!exited) {
+        char buf[128];
+        for (;;) {
+            ssize_t n = read(pfd[0], buf, sizeof(buf));
+            if (n > 0) {
+                if (out && out_sz > 0 && total < out_sz - 1) {
+                    int cp = (int)n;
+                    if (cp > out_sz - 1 - total) cp = out_sz - 1 - total;
+                    memcpy(out + total, buf, (size_t)cp);
+                    total += cp;
+                }
+            } else if (n < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        pid_t w = waitpid(pid, &status, WNOHANG);
+        if (w == pid) { exited = 1; break; }
+        if (w < 0 && errno == ECHILD) { exited = 1; status = 0; break; }
+        if (mono_ms() >= deadline) {
+            kill(pid, SIGKILL);
+            waitpid(pid, &status, 0);
+            break;
+        }
+        usleep(10000);
+    }
+    for (;;) {
+        char buf[128];
+        ssize_t n = read(pfd[0], buf, sizeof(buf));
+        if (n > 0) {
+            if (out && out_sz > 0 && total < out_sz - 1) {
+                int cp = (int)n;
+                if (cp > out_sz - 1 - total) cp = out_sz - 1 - total;
+                memcpy(out + total, buf, (size_t)cp);
+                total += cp;
+            }
+        } else if (n < 0 && errno == EINTR) {
+            continue;
+        } else {
+            break;
+        }
+    }
+    close(pfd[0]);
+    if (out && out_sz > 0) out[total] = '\0';
+    if (!exited) return -2;
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    return -3;
+}
+
+static void radio_stop_if_active(const char *reason)
+{
+    if (g_radio_active) {
+        char *argv[] = { "radioctl", "stop", NULL };
+        int rc = radioctl_run(argv, NULL, 0, 1500);
+        log_msg("radio stop (%s) rc=%d", reason ? reason : "?", rc);
+    }
+    g_radio_active = 0;
+    g_radio_phase = 0;
+    g_radio_status_code = 5;
+    g_radio_saw_playing = 0;
+    g_radio_msg[0] = '\0';
+    g_radio_msg_until_ms = 0;
+    g_radio_ui_ms = 0;
+}
+
+static const char *radio_phase_text(int phase)
+{
+    switch (phase) {
+    case 1: return "连接中…";
+    case 2: return "正在播放";
+    case 3: return "已暂停";
+    case 4: return "播放失败";
+    default: return "未播放";
+    }
+}
+
+static const char *radio_badge_text(int phase)
+{
+    switch (phase) {
+    case 1: return "连接中";
+    case 2: return "播放中";
+    case 3: return "已暂停";
+    case 4: return "失败";
+    default: return "已选中";
+    }
+}
+
+static int radio_station_play(int idx)
+{
+    if (idx < 0 || idx >= RADIO_STATION_COUNT) idx = 0;
+    const radio_station_t *st = &g_radio_stations[idx];
+    g_radio_sel = idx;
+    g_radio_msg[0] = '\0';
+    g_radio_msg_until_ms = 0;
+    g_radio_phase = 1;
+    g_radio_status_code = 1;
+    g_radio_active = 1;
+    g_radio_saw_playing = 0;
+    g_radio_play_started_ms = mono_ms();
+    g_radio_ui_ms = 0;
+    render_radio_ui();
+    char url[160];
+    snprintf(url, sizeof(url), "live://http://ngcdn001.cnr.cn/live/%s/index.m3u8", st->code);
+    char *argv[] = { "radioctl", "play", url, NULL };
+    int rc = radioctl_run(argv, NULL, 0, 2500);
+    g_radio_poll_ms = mono_ms() + 400;
+    g_radio_ui_ms = 0;
+    if (rc == 0) {
+        log_msg("radio play station=%d (%s) url=%s", idx, st->code, url);
+    } else {
+        g_radio_active = 0;
+        g_radio_phase = 4;
+        g_radio_status_code = 6;
+        snprintf(g_radio_msg, sizeof(g_radio_msg), "播放失败(%d)", rc);
+        g_radio_msg_until_ms = mono_ms() + 2500;
+        log_msg("radio play station=%d failed rc=%d", idx, rc);
+    }
+    render_radio_ui();
+    return rc;
+}
+
+static void radio_toggle_play(void)
+{
+    if (g_radio_phase == 2) {
+        char *argv[] = { "radioctl", "pause", NULL };
+        int rc = radioctl_run(argv, NULL, 0, 1500);
+        if (rc == 0) {
+            g_radio_phase = 3;
+            g_radio_status_code = 3;
+            log_msg("radio pause");
+        } else {
+            log_msg("radio pause failed rc=%d", rc);
+        }
+        g_radio_ui_ms = 0;
+        render_radio_ui();
+    } else if (g_radio_phase == 1) {
+        log_msg("radio play ignored: connecting");
+    } else {
+        radio_station_play(g_radio_sel);
+    }
+}
+
+static void radio_step_station(int dir)
+{
+    int idx = (g_radio_sel + (dir >= 0 ? 1 : -1) + RADIO_STATION_COUNT) % RADIO_STATION_COUNT;
+    if (g_radio_active || g_radio_phase == 2 || g_radio_phase == 3) {
+        radio_station_play(idx);
+    } else {
+        g_radio_sel = idx;
+        g_radio_ui_ms = 0;
+        log_msg("radio select station=%d", idx);
+        render_radio_ui();
+    }
+}
+
+static void radio_poll_status(void)
+{
+    if (!g_radio_active) return;
+    char out[64];
+    char *argv[] = { "radioctl", "status", NULL };
+    int rc = radioctl_run(argv, out, sizeof(out), 800);
+    if (rc != 0) return;
+    int mode = -1, st = -1, vol = -1;
+    if (sscanf(out, "%d %d %d", &mode, &st, &vol) < 2) return;
+    int np = g_radio_phase;
+    if (st == 2) {
+        g_radio_saw_playing = 1;
+        np = 2;
+    } else if (st == 3) {
+        np = 3;
+    } else if (st == 0 || st == 1 || st == 4) {
+        np = 1;
+    } else if (st == 5) {
+        if (g_radio_saw_playing || mono_ms() - g_radio_play_started_ms >= 5000) {
+            np = 0;
+            g_radio_active = 0;
+        } else {
+            np = 1;
+        }
+    } else if (st == 6) {
+        np = 4;
+        g_radio_active = 0;
+    }
+    if (np != g_radio_phase || st != g_radio_status_code) {
+        log_msg("radio status: mode=%d status=%d -> phase=%d", mode, st, np);
+        g_radio_phase = np;
+        g_radio_status_code = st;
+        g_radio_ui_ms = 0;
+        render_radio_ui();
+    }
+}
+
+static void render_radio_page(void)
+{
+    if (!g_page) return;
+    uint16_t c_bg = RGB565(255, 247, 252);
+    uint16_t c_top = RGB565(255, 255, 255);
+    uint16_t c_ink = RGB565(52, 62, 92);
+    uint16_t c_dim = RGB565(132, 145, 172);
+    uint16_t c_pink = RGB565(255, 128, 170);
+    uint16_t c_pink_soft = RGB565(255, 224, 236);
+    uint16_t c_mint = RGB565(72, 202, 178);
+    uint16_t c_mint_soft = RGB565(214, 248, 240);
+    uint16_t c_blue = RGB565(115, 178, 252);
+    uint16_t c_blue_soft = RGB565(222, 238, 255);
+    uint16_t c_yellow = RGB565(255, 196, 92);
+    uint16_t c_yellow_soft = RGB565(255, 241, 208);
+    uint16_t c_purple = RGB565(164, 144, 248);
+    uint16_t c_card = RGB565(255, 255, 255);
+    uint16_t c_line = RGB565(232, 238, 247);
+    uint16_t c_row = RGB565(248, 250, 255);
+    uint16_t c_hot = RGB565(255, 82, 112);
+    uint16_t c_hot_bg = RGB565(255, 236, 240);
+    uint16_t c_hot_line = RGB565(255, 170, 190);
+
+    ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
+    ui_fill_rect(0, 0, 200, 6, c_pink);
+    ui_fill_rect(200, 0, 200, 6, c_yellow);
+    ui_fill_rect(400, 0, 200, 6, c_mint);
+    ui_fill_rect(600, 0, 200, 6, c_blue);
+
+    ui_fill_rect(0, 6, LS_W, 72, c_top);
+    ui_fill_rect(0, 78, LS_W, 1, c_line);
+    ui_fill_circle(42, 44, 16, c_pink_soft);
+    ui_fill_circle(42, 44, 10, c_pink);
+    ui_fill_circle(42, 40, 4, c_top);
+    ui_draw_text(70, 18, "小智收音机", 25, c_ink);
+    const char *subtxt = g_radio_msg[0] ? g_radio_msg : "网络电台 · 点顶部栏返回";
+    ui_draw_text(70, 51, subtxt, 13, g_radio_msg[0] ? c_pink : c_dim);
+
+    ui_fill_circle(766, 110, 8, c_pink_soft);
+    ui_fill_circle(778, 136, 4, c_yellow_soft);
+    ui_fill_circle(20, 438, 7, c_mint_soft);
+
+    const radio_station_t *st = &g_radio_stations[g_radio_sel];
+
+    /* 左侧卡片：电台转盘与播放控制 */
+    ui_round_panel(24, 92, 362, 366, 24, c_card, c_line);
+    int cx = 205, cy = 186;
+    uint16_t ring_bg = c_blue_soft, ring_fg = c_blue;
+    if (g_radio_phase == 2) { ring_bg = c_pink_soft; ring_fg = c_pink; }
+    else if (g_radio_phase == 3) { ring_bg = c_yellow_soft; ring_fg = c_yellow; }
+    else if (g_radio_phase == 1) { ring_bg = c_blue_soft; ring_fg = c_blue; }
+    else if (g_radio_phase == 4) { ring_bg = c_hot_bg; ring_fg = c_hot; }
+
+    ui_fill_circle(cx, cy, 92, ring_bg);
+    ui_fill_circle(cx, cy, 84, ring_fg);
+    ui_fill_circle(cx, cy, 76, c_card);
+    ui_draw_text_centered(cx, cy - 52, radio_phase_text(g_radio_phase), 15, ring_fg);
+    {
+        int nsz = 34;
+        if (ui_text_width(st->short_name, nsz) > 132) nsz = 28;
+        ui_draw_text_centered(cx, cy - 24, st->short_name, nsz, c_ink);
+    }
+    ui_draw_text_centered(cx, cy + 22, "网络直播", 12, c_dim);
+
+    ui_round_panel(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, 15, c_row, c_line);
+    ui_draw_text_centered(RADIO_BTN_PREV_X + RADIO_BTN_PREV_W / 2, RADIO_BTN_PREV_Y + 11, "上一台", 13, c_ink);
+    ui_round_panel(RADIO_BTN_NEXT_X, RADIO_BTN_NEXT_Y, RADIO_BTN_NEXT_W, RADIO_BTN_NEXT_H, 15, c_row, c_line);
+    ui_draw_text_centered(RADIO_BTN_NEXT_X + RADIO_BTN_NEXT_W / 2, RADIO_BTN_NEXT_Y + 11, "下一台", 13, c_ink);
+
+    ui_draw_text_centered(cx, 286, st->name, 23, c_ink);
+    ui_draw_text_centered(cx, 318, st->sub, 13, c_dim);
+
+    {
+        uint16_t play_bg = c_mint_soft, play_border = c_mint;
+        const char *play_txt = "播放";
+        if (g_radio_phase == 2) { play_bg = c_yellow_soft; play_border = c_yellow; play_txt = "暂停"; }
+        else if (g_radio_phase == 1) { play_bg = c_blue_soft; play_border = c_blue; play_txt = "连接中"; }
+        ui_round_panel(RADIO_BTN_PLAY_X, RADIO_BTN_PLAY_Y, RADIO_BTN_PLAY_W, RADIO_BTN_PLAY_H, 15, play_bg, play_border);
+        ui_draw_text_centered(RADIO_BTN_PLAY_X + RADIO_BTN_PLAY_W / 2, RADIO_BTN_PLAY_Y + 13, play_txt, 18, c_ink);
+        int stopped = (g_radio_phase == 0);
+        ui_round_panel(RADIO_BTN_STOP_X, RADIO_BTN_STOP_Y, RADIO_BTN_STOP_W, RADIO_BTN_STOP_H, 15,
+                       stopped ? c_row : c_pink_soft, stopped ? c_line : c_pink);
+        ui_draw_text_centered(RADIO_BTN_STOP_X + RADIO_BTN_STOP_W / 2, RADIO_BTN_STOP_Y + 13, "停止", 18,
+                              stopped ? c_dim : c_ink);
+    }
+    ui_draw_text_centered(201, 412, "上一台/下一台换台 · 音量键调音量", 13, c_dim);
+
+    /* 右侧卡片：电台列表 */
+    ui_round_panel(404, 92, 372, 366, 24, c_card, c_line);
+    ui_fill_circle(432, 121, 6, c_pink);
+    ui_draw_text(448, 107, "电台列表", 20, c_ink);
+    ui_fill_rect(428, 145, 324, 1, c_line);
+    uint16_t dots[5] = { c_pink, c_mint, c_blue, c_yellow, c_purple };
+    uint16_t dot_bg[5] = { c_pink_soft, c_mint_soft, c_blue_soft, c_yellow_soft, RGB565(234, 228, 255) };
+    for (int i = 0; i < RADIO_STATION_COUNT; i++) {
+        int y = 150 + i * 40;
+        int sel = (i == g_radio_sel);
+        uint16_t rb = sel ? c_pink : c_line;
+        if (sel && g_radio_phase == 4) rb = c_hot_line;
+        ui_round_panel(420, y, 340, 36, 11, sel ? c_pink_soft : c_row, rb);
+        ui_fill_circle(440, y + 18, 8, sel ? c_pink_soft : dot_bg[i % 5]);
+        ui_fill_circle(440, y + 18, 4, sel ? c_pink : dots[i % 5]);
+        ui_draw_text_clip(458, y + 8, g_radio_stations[i].name, 16, c_ink, 190);
+        if (sel) {
+            const char *badge = radio_badge_text(g_radio_phase);
+            int bw = ui_text_width(badge, 12) + 18;
+            if (bw < 52) bw = 52;
+            int bx = 744 - bw;
+            if (bx < 650) bx = 650;
+            uint16_t bcol = c_pink, bborder = c_pink_soft;
+            if (g_radio_phase == 1) { bcol = c_blue; bborder = c_blue_soft; }
+            else if (g_radio_phase == 3) { bcol = RGB565(190, 140, 20); bborder = c_yellow_soft; }
+            else if (g_radio_phase == 4) { bcol = c_hot; bborder = c_hot_line; }
+            ui_round_panel(bx, y + 7, bw, 22, 11, c_card, bborder);
+            ui_draw_text_centered(bx + bw / 2, y + 11, badge, 12, bcol);
+        } else {
+            ui_draw_text(716, y + 11, "CNR", 11, c_dim);
+        }
+    }
+    ui_draw_text_centered(590, 436, "轻触电台立即播放", 12, c_dim);
+}
+
+static void render_radio_ui(void)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) {
+        int back = g_clock_front ^ 1;
+        fb_select_page(back);
+        render_radio_page();
+        fb_write_pan_page(back);
+        g_clock_front = back;
+        return;
+    }
+    fb_select_page(0);
+    render_radio_page();
+    memcpy((uint8_t *)g_fb + PAGE_BYTES, g_fb, PAGE_BYTES);
+}
+
+static int enter_radio(void)
+{
+    int from_screen_off = (g_state == ST_SCREEN_OFF);
+    int from_home = (g_state == ST_HOME);
+    int from_clock = (g_state == ST_CLOCK);
+    if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
+        if (fb_open() != 0) return -1;
+        if (fb_backup_save() != 0) return -1;
+        int pid = find_pid_by_comm("launcher");
+        if (pid <= 0) { fb_backup_free(); return -1; }
+        int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
+        if (wd >= 0 && wd < 15000) { fb_backup_free(); return -2; }
+        grab_inputs(1);
+        int dummy = 0;
+        drain_inputs(&dummy);
+        if (dummy) {
+            drain_inputs(&dummy);
+            grab_inputs(0);
+            fb_backup_free();
+            return -1;
+        }
+        if (kill(pid, SIGSTOP) != 0) {
+            grab_inputs(0);
+            fb_backup_free();
+            return -1;
+        }
+        wait_launcher_stopped(pid, 200);
+        g_launcher_pid = pid;
+        launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+        applist_watchdog_extend_all(60000);
+        g_all_wd_refresh_ms = mono_ms();
+        g_saved_brightness = read_file_int(BL_BRIGHTNESS, 400);
+        if (g_saved_brightness <= 0) g_saved_brightness = 400;
+        write_sysfs_int(BL_BRIGHTNESS, g_saved_brightness);
+        write_sysfs_int(BL_POWER, 0);
+        g_clock_front = fb_read_pan_page();
+        if (g_clock_front < 0) g_clock_front = 0;
+    } else if (g_state != ST_CLOCK && g_state != ST_SETTINGS && g_state != ST_MESSAGE && g_state != ST_CHAT && g_state != ST_HOME) {
+        return -1;
+    }
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_HOME) {
+        if (from_home) { write_sysfs_int(BL_POWER, 0); set_key_backlight(1); }
+    }
+    g_state = ST_RADIO;
+    g_radio_from_screen_off = from_screen_off;
+    g_radio_from_home = from_home;
+    g_radio_from_clock = from_clock;
+    g_radio_swipe_dir = 0;
+    g_radio_phase = 0;
+    g_radio_status_code = 5;
+    g_radio_active = 0;
+    g_radio_saw_playing = 0;
+    g_radio_msg[0] = '\0';
+    g_radio_msg_until_ms = 0;
+    g_radio_ui_ms = mono_ms();
+    g_radio_poll_ms = 0;
+    g_radio_touch_guard_ms = mono_ms() + 250;
+    g_abs_tap_armed = 0;
+    g_abs_tap_ready = 0;
+    g_tap_pending = 0;
+    render_radio_ui();
+    log_msg("enter RADIO");
+    return 0;
+}
+
+static void leave_radio_screen(const char *reason)
+{
+    radio_stop_if_active(reason);
+    int from_off = g_radio_from_screen_off;
+    int from_home = g_radio_from_home;
+    int from_clock = g_radio_from_clock;
+    g_radio_from_screen_off = 0;
+    g_radio_from_home = 0;
+    g_radio_from_clock = 0;
+    g_radio_swipe_dir = 0;
+    g_radio_phase = 0;
+    g_radio_status_code = 5;
+    g_radio_msg[0] = '\0';
+    g_radio_msg_until_ms = 0;
+    g_radio_ui_ms = 0;
+    if (from_clock && g_state == ST_RADIO) {
+        g_state = ST_CLOCK;
+        uint64_t t = mono_ms();
+        g_clock_start_ms = t;
+        g_last_render_check_ms = t;
+        g_cat_phase_ms = 0;
+        g_cat_last_ms = t;
+        clock_schedule_lights();
+        if (g_cfg.clock_always && lights_led_master_enabled()) set_top_led(1);
+        render_clock_into_fb();
+        log_msg("leave RADIO (%s) -> CLOCK", reason ? reason : "?");
+        return;
+    }
+    if (from_home && g_state == ST_RADIO) {
+        g_state = ST_HOME;
+        grab_inputs(1);
+        g_home_guard_ms = mono_ms() + 250;
+        g_home_last_activity_ms = mono_ms();
+        render_home_ui();
+        log_msg("leave RADIO (%s) -> HOME", reason ? reason : "?");
+        return;
+    }
+    if (!from_off) {
+        leave_clock(0, 0, reason);
+        return;
+    }
+    fb_backup_restore_free();
+    fb_write_pan_page(g_launcher_fb_page);
+    g_clock_front = -1;
+    if (g_launcher_pid > 0) {
+        kill(g_launcher_pid, SIGCONT);
+        g_launcher_pid = 0;
+    }
+    if (msg_server_send_cmd(0x2c30) == 0) {
+        msleep(100);
+        msg_server_send_cmd(0x2c2e);
+        msleep(20);
+    }
+    set_backlight_on();
+    grab_inputs(0);
+    int dummy = 0;
+    drain_inputs(&dummy);
+    g_screen_off_since_ms = 0;
+    g_voice_end_ms = 0;
+    g_state = ST_NORMAL;
+    g_last_activity_ms = mono_ms();
+    log_msg("leave RADIO (%s) -> WAKE (was SCREEN_OFF)", reason);
 }
 
 static int config_set_style(style_id_t sid)
@@ -12984,6 +13549,7 @@ static const char *state_id_name(state_t st)
     case ST_MESSAGE: return "message";
     case ST_CHAT: return "chat";
     case ST_ALARM: return "alarm";
+    case ST_RADIO: return "radio";
     case ST_HOME: return "home";
     case ST_SCREEN_OFF: return "screen_off";
     case ST_NORMAL:
@@ -13855,7 +14421,8 @@ int main(int argc, char **argv)
             g_sleep_request = 0;
             g_alarm_request = 0;
             g_sim_wake = 0;
-            if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM) {
+            if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO) {
+                if (g_state == ST_RADIO) radio_stop_if_active("poweroff-lock");
                 leave_clock(0, 0, "poweroff-lock");
             }
             if (g_state == ST_NORMAL || g_state == ST_SCREEN_OFF) {
@@ -13880,6 +14447,12 @@ int main(int argc, char **argv)
         if (g_alarm_request) {
             if (g_sleep_active) sleep_mode_leave("alarm");
             if (g_sair_idle && !sair_active) {
+                if (g_state == ST_RADIO) {
+                    /* 收音机界面到闹钟时间：先停止电台并退回 HOME/CLOCK，再进入闹钟 */
+                    leave_radio_screen("radio-alarm");
+                    load_config();
+                    continue;
+                }
                 if (g_state == ST_ALARM) {
                     /* 已在闹钟页（例如手动打开的闹钟/番茄页）时到点：立即重绘为响铃提醒 */
                     g_alarm_request = 0;
@@ -14756,6 +15329,156 @@ int main(int argc, char **argv)
                 int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
                 if (wd >= 0 && wd < WD_EXIT_MS) {
                     leave_clock(1, 1, "alarm-guard");
+                    load_config();
+                    continue;
+                }
+            }
+            wait_for_events(100);
+        } else if (g_state == ST_RADIO) {
+            if (read_file_int(BL_POWER, 0) != 0) {
+                log_msg("radio: keep screen on (restore backlight)");
+                set_backlight_on();
+            }
+            if (g_radio_swipe_dir) {
+                int sw = g_radio_swipe_dir;
+                g_radio_swipe_dir = 0;
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                if (sw < 0) {
+                    log_msg("radio swipe right -> back");
+                    leave_radio_screen("radio-swipe");
+                    load_config();
+                    continue;
+                }
+                continue;
+            }
+            if ((g_abs_tap_ready || g_tap_pending) && !g_abs_active) {
+                int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
+                int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
+                g_abs_tap_ready = 0;
+                g_tap_pending = 0;
+                g_sim_wake = 0;
+                if (ty >= 0 && ty <= 80) {
+                    log_msg("radio exit by top bar (x=%d y=%d)", tx, ty);
+                    leave_radio_screen("radio-exit");
+                    load_config();
+                    continue;
+                }
+                if (tx >= 420 && tx < 760) {
+                    int hit = -1;
+                    for (int i = 0; i < RADIO_STATION_COUNT; i++) {
+                        int ry = 150 + i * 40;
+                        if (ty >= ry && ty < ry + 36) { hit = i; break; }
+                    }
+                    if (hit >= 0) {
+                        if (hit == g_radio_sel && g_radio_phase == 2) {
+                            log_msg("radio tap current station=%d ignored (already playing)", hit);
+                        } else {
+                            log_msg("radio tap station=%d", hit);
+                            radio_station_play(hit);
+                        }
+                        g_radio_touch_guard_ms = mono_ms() + 250;
+                        continue;
+                    }
+                }
+                if (tx >= RADIO_BTN_PREV_X && tx < RADIO_BTN_PREV_X + RADIO_BTN_PREV_W &&
+                    ty >= RADIO_BTN_PREV_Y && ty < RADIO_BTN_PREV_Y + RADIO_BTN_PREV_H) {
+                    log_msg("radio touch prev station");
+                    radio_step_station(-1);
+                    g_radio_touch_guard_ms = mono_ms() + 250;
+                    continue;
+                }
+                if (tx >= RADIO_BTN_NEXT_X && tx < RADIO_BTN_NEXT_X + RADIO_BTN_NEXT_W &&
+                    ty >= RADIO_BTN_NEXT_Y && ty < RADIO_BTN_NEXT_Y + RADIO_BTN_NEXT_H) {
+                    log_msg("radio touch next station");
+                    radio_step_station(1);
+                    g_radio_touch_guard_ms = mono_ms() + 250;
+                    continue;
+                }
+                if (tx >= RADIO_BTN_PLAY_X && tx < RADIO_BTN_PLAY_X + RADIO_BTN_PLAY_W &&
+                    ty >= RADIO_BTN_PLAY_Y && ty < RADIO_BTN_PLAY_Y + RADIO_BTN_PLAY_H) {
+                    log_msg("radio touch play/pause phase=%d", g_radio_phase);
+                    radio_toggle_play();
+                    g_radio_touch_guard_ms = mono_ms() + 250;
+                    continue;
+                }
+                if (tx >= RADIO_BTN_STOP_X && tx < RADIO_BTN_STOP_X + RADIO_BTN_STOP_W &&
+                    ty >= RADIO_BTN_STOP_Y && ty < RADIO_BTN_STOP_Y + RADIO_BTN_STOP_H) {
+                    if (g_radio_phase != 0 || g_radio_active) {
+                        log_msg("radio touch stop");
+                        radio_stop_if_active("radio-btn");
+                        render_radio_ui();
+                    }
+                    g_radio_touch_guard_ms = mono_ms() + 250;
+                    continue;
+                }
+                log_msg("radio touch ignored (x=%d y=%d)", tx, ty);
+                g_radio_touch_guard_ms = mono_ms() + 200;
+                continue;
+            }
+            if (g_abs_tap_armed && g_touch_abs_ms && now - g_touch_abs_ms >= 120)
+                g_abs_tap_armed = 0;
+            if (sair_active) {
+                g_tap_pending = 0;
+                g_abs_tap_ready = 0;
+                g_sim_wake = 0;
+                g_abs_tap_armed = 0;
+                log_msg("radio paused for voice -> stop playback, show wiki");
+                radio_stop_if_active("radio-voice");
+                g_radio_from_screen_off = 0;
+                g_radio_from_home = 0;
+                g_radio_from_clock = 0;
+                g_radio_swipe_dir = 0;
+                leave_clock_to_voice_wake("radio-voice");
+                load_config();
+                continue;
+            }
+            if (key_input) {
+                if (key_code == 114 || key_code == 115) {
+                    if (g_home_volume_cache < 0)
+                        g_home_volume_cache = home_volume_read();
+                    int cur = g_home_volume_cache >= 0 ? g_home_volume_cache : 20;
+                    int nv = cur + ((key_code == 115) ? 2 : -2);
+                    if (nv < 0) nv = 0;
+                    if (nv > 40) nv = 40;
+                    if (nv != cur && home_volume_write(nv) != 0) {
+                        snprintf(g_radio_msg, sizeof(g_radio_msg), "音量调节失败");
+                        log_msg("radio volume key=%d failed (cur=%d want=%d)", key_code, cur, nv);
+                    } else {
+                        g_home_volume_cache = nv;
+                        int pv = (nv * 100 + 20) / 40;
+                        snprintf(g_radio_msg, sizeof(g_radio_msg), "音量 %d%%", pv);
+                        log_msg("radio volume key=%d -> %d (%d%%)", key_code, nv, pv);
+                    }
+                    g_radio_msg_until_ms = mono_ms() + 1500;
+                    g_radio_ui_ms = 0;
+                    render_radio_ui();
+                    continue;
+                }
+                log_msg("radio exit by key=%d", key_code);
+                leave_radio_screen("radio-key");
+                load_config();
+                continue;
+            }
+            g_sim_wake = 0;
+            if (g_radio_active && now >= g_radio_poll_ms) {
+                g_radio_poll_ms = now + 500;
+                radio_poll_status();
+            }
+            if (g_radio_msg[0] && now >= g_radio_msg_until_ms) {
+                g_radio_msg[0] = '\0';
+                g_radio_msg_until_ms = 0;
+                g_radio_ui_ms = 0;
+            }
+            if (now - g_radio_ui_ms >= 500) {
+                g_radio_ui_ms = now;
+                render_radio_ui();
+            }
+            {
+                int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
+                if (wd >= 0 && wd < WD_EXIT_MS) {
+                    radio_stop_if_active("radio-guard");
+                    leave_clock(1, 1, "radio-guard");
                     load_config();
                     continue;
                 }

@@ -648,7 +648,7 @@ fi
 if [ -x /var/upgrade/wakecfg ]; then
   /var/upgrade/wakecfg show 2>/dev/null | grep -qF 'MAIN_WAKE_WORD = []' && /var/upgrade/wakecfg set 'zhi ban zhi ban' '0.28' >/dev/null 2>&1 || true
 fi
-for f in /var/upgrade/launcher /var/upgrade/wifi_persist.sh /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/boot_diag.sh /var/upgrade/power_evt.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
+for f in /var/upgrade/launcher /var/upgrade/radioctl /var/upgrade/wifi_persist.sh /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/boot_diag.sh /var/upgrade/power_evt.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
 mkdir -p /var/upgrade/music /var/upgrade/music_cache 2>/dev/null || true
@@ -979,6 +979,9 @@ def main():
     launcher_bin = ROOT / "device" / "launcher" / "prebuilt" / "launcher"
     if launcher_bin.is_file():
         upload_file(transport, launcher_bin, UPGRADE + "/launcher", 755, args.dry_run)
+    radioctl_bin = ROOT / "device" / "radio" / "prebuilt" / "radioctl"
+    if radioctl_bin.is_file():
+        upload_file(transport, radioctl_bin, UPGRADE + "/radioctl", 755, args.dry_run)
     # 1. xwebd + watchdog
     upload_file(transport, ROOT / "device" / "xwebd" / "prebuilt" / "xwebd",
                 UPGRADE + "/xwebd", 755, args.dry_run)
