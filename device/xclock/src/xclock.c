@@ -9774,11 +9774,33 @@ static int ui_pt_in(int x, int y, int rx, int ry, int rw, int rh)
     return x >= rx && x < rx + rw && y >= ry && y < ry + rh;
 }
 
-#define SET_ROW_X 28
-#define SET_ROW_Y0 70
-#define SET_ROW_W 744
-#define SET_ROW_H 40
-#define SET_ROW_STEP 45
+#define SET_ROW_COUNT 10
+#define SET_BTN_CANCEL 10
+#define SET_BTN_SAVE 11
+#define SET_ITEM_COUNT 12
+#define SET_CARD_Y 88
+#define SET_CARD_H 286
+#define SET_ROW_Y0 132
+#define SET_ROW_H 38
+#define SET_ROW_STEP 44
+
+static void settings_row_rect(int i, int *rx, int *ry, int *rw, int *rh)
+{
+    if (i < 5) {
+        *rx = 36; *ry = SET_ROW_Y0 + i * SET_ROW_STEP;
+        *rw = 338; *rh = SET_ROW_H;
+    } else {
+        *rx = 416; *ry = SET_ROW_Y0 + (i - 5) * SET_ROW_STEP;
+        *rw = 348; *rh = SET_ROW_H;
+    }
+}
+
+static int settings_row_disabled(int i)
+{
+    if (i == 2 && g_set_cfg.clock_always) return 1;
+    if ((i == 7 || i == 8) && !g_set_cfg.power_save) return 1;
+    return 0;
+}
 
 static void ui_fill_round_rect(int x, int y, int w, int h, int r, uint16_t c)
 {
@@ -10886,114 +10908,159 @@ static void home_handle_tap(int tx, int ty)
 static void render_settings_page(void)
 {
     if (!g_page) return;
-    uint16_t c_bg = RGB565(8, 13, 24);
-    uint16_t c_bg2 = RGB565(13, 22, 39);
-    uint16_t c_card = RGB565(21, 32, 51);
-    uint16_t c_card_sel = RGB565(30, 47, 74);
-    uint16_t c_line = RGB565(43, 61, 90);
-    uint16_t c_txt = RGB565(238, 246, 255);
-    uint16_t c_dim = RGB565(145, 166, 196);
-    uint16_t c_val = RGB565(205, 220, 240);
-    uint16_t c_accent = RGB565(90, 214, 255);
-    uint16_t c_mint = RGB565(74, 230, 180);
-    uint16_t c_btn = RGB565(37, 58, 88);
-    uint16_t c_btn_line = RGB565(72, 104, 148);
-    uint16_t c_plus = RGB565(36, 84, 124);
-    uint16_t c_plus_line = RGB565(96, 170, 220);
-    uint16_t c_on = RGB565(52, 199, 155);
-    uint16_t c_off = RGB565(64, 78, 102);
+    uint16_t c_bg = RGB565(255, 247, 252);
+    uint16_t c_top = RGB565(255, 255, 255);
+    uint16_t c_ink = RGB565(52, 62, 92);
+    uint16_t c_dim = RGB565(132, 145, 172);
+    uint16_t c_pink = RGB565(255, 128, 170);
+    uint16_t c_pink_soft = RGB565(255, 224, 236);
+    uint16_t c_mint = RGB565(72, 202, 178);
+    uint16_t c_mint_soft = RGB565(214, 248, 240);
+    uint16_t c_blue = RGB565(115, 178, 252);
+    uint16_t c_blue_soft = RGB565(222, 238, 255);
+    uint16_t c_yellow = RGB565(255, 196, 92);
+    uint16_t c_yellow_soft = RGB565(255, 241, 208);
+    uint16_t c_purple = RGB565(164, 144, 248);
+    uint16_t c_purple_soft = RGB565(234, 228, 255);
+    uint16_t c_card = RGB565(255, 255, 255);
+    uint16_t c_line = RGB565(232, 238, 247);
+    uint16_t c_row = RGB565(248, 250, 255);
+    uint16_t c_dis_bg = RGB565(241, 244, 249);
+    uint16_t c_dis_txt = RGB565(168, 178, 198);
+    uint16_t c_off = RGB565(158, 170, 194);
+    const uint16_t accents[5] = { c_pink, c_mint, c_blue, c_yellow, c_purple };
+    const uint16_t softs[5] = { c_pink_soft, c_mint_soft, c_blue_soft, c_yellow_soft, c_purple_soft };
 
     ui_fill_rect(0, 0, LS_W, LS_H, c_bg);
-    ui_fill_rect(0, 0, LS_W, 96, c_bg2);
-    ui_fill_rect(0, 95, LS_W, 1, c_line);
+    /* 四色顶部条，参考闹钟页面配色 */
+    ui_fill_rect(0, 0, 200, 6, c_pink);
+    ui_fill_rect(200, 0, 200, 6, c_yellow);
+    ui_fill_rect(400, 0, 200, 6, c_mint);
+    ui_fill_rect(600, 0, 200, 6, c_blue);
 
-    /* 小钟表图标 */
-    ui_fill_circle(46, 40, 15, RGB565(26, 48, 78));
-    ui_fill_circle(46, 40, 12, c_bg2);
-    ui_fill_rect(45, 31, 2, 10, c_accent);
-    ui_fill_rect(46, 39, 8, 2, c_accent);
+    ui_fill_rect(0, 6, LS_W, 72, c_top);
+    ui_fill_rect(0, 78, LS_W, 1, c_line);
+    ui_fill_circle(42, 44, 16, c_pink_soft);
+    ui_fill_circle(42, 44, 10, c_pink);
+    ui_fill_circle(42, 40, 4, c_top);
+    ui_draw_text(70, 18, "时钟设置", 25, c_ink);
+    ui_draw_text(70, 51, "时钟显示 · 待机与省电 · 点击调整后保存", 13, c_dim);
 
-    ui_draw_text(76, 16, "时钟设置", 28, c_txt);
-    ui_draw_text(76, 51, "点击 - / + 调整 · 开关行点击切换 · BACK 保存返回", 15, c_dim);
+    ui_round_panel(626, 24, 148, 36, 14,
+                   g_set_cfg.enabled ? c_mint_soft : c_row,
+                   g_set_cfg.enabled ? c_mint : c_line);
+    ui_draw_text_centered(700, 34, g_set_cfg.enabled ? "待机开启" : "待机关闭", 15, c_ink);
 
-    ui_round_panel(636, 22, 136, 36, 12, RGB565(20, 42, 68), c_line);
-    ui_draw_text_centered(704, 31, "待机时钟", 16, c_accent);
+    /* 底部柔和装饰圆点 */
+    ui_fill_circle(766, 366, 7, c_pink_soft);
+    ui_fill_circle(18, 440, 6, c_mint_soft);
 
-    static const char *labels[7] = {
-        "\u65f6\u949f\u98ce\u683c", "\u65e0\u64cd\u4f5c\u8fdb\u5165\u65f6\u949f", "\u65f6\u949f\u663e\u793a\u65f6\u957f", "\u8bed\u97f3\u7ed3\u675f\u56de\u65f6\u949f", "\u5f85\u673a\u65f6\u949f\u5f00\u5173", "\u4f4e\u7535\u91cf\u7701\u7535", "\u65f6\u949f\u6c38\u4e45\u663e\u793a"
+    /* 两张白色圆角卡片 */
+    ui_round_panel(24, SET_CARD_Y, 362, SET_CARD_H, 24, c_card, c_line);
+    ui_round_panel(404, SET_CARD_Y, 372, SET_CARD_H, 24, c_card, c_line);
+
+    ui_fill_circle(48, 110, 6, c_pink);
+    ui_draw_text(64, 98, "时钟显示", 18, c_ink);
+    ui_fill_rect(40, 128, 330, 1, c_line);
+    ui_fill_circle(428, 110, 6, c_mint);
+    ui_draw_text(444, 98, "待机与省电", 18, c_ink);
+    ui_fill_rect(420, 128, 340, 1, c_line);
+
+    static const char *labels[SET_ROW_COUNT] = {
+        "时钟风格", "无操作进入时钟", "时钟显示时长", "语音结束回时钟", "常亮显示",
+        "待机时钟", "低电量省电", "低电量阈值", "省电显示时长", "休眠模式"
     };
-    char val[64];
 
-    for (int i = 0; i < 7; i++) {
-        int y = SET_ROW_Y0 + i * SET_ROW_STEP;
-        int dis = (i == 2 && g_set_cfg.clock_always);
+    for (int i = 0; i < SET_ROW_COUNT; i++) {
+        int rx, ry, rw, rh;
+        settings_row_rect(i, &rx, &ry, &rw, &rh);
+        int dis = settings_row_disabled(i);
         int sel = (i == g_settings_sel) && !dis;
-        ui_round_panel(SET_ROW_X, y, SET_ROW_W, SET_ROW_H, 11,
-                       dis ? RGB565(17, 23, 34) : (sel ? c_card_sel : c_card),
-                       dis ? RGB565(38, 46, 60) : (sel ? c_accent : c_line));
-        if (sel)
-            ui_fill_round_rect(SET_ROW_X + 3, y + 8, 5, SET_ROW_H - 16, 2, c_accent);
+        uint16_t acc = accents[i % 5];
+        uint16_t soft = softs[i % 5];
+        uint16_t row_bg = dis ? c_dis_bg : (sel ? soft : c_row);
+        uint16_t row_bd = dis ? c_line : (sel ? acc : c_line);
 
-        ui_draw_text(54, y + 9, labels[i], 19,
-                     dis ? RGB565(88, 98, 116) : (sel ? c_txt : c_dim));
+        ui_round_panel(rx, ry, rw, rh, 12, row_bg, row_bd);
+        if (!dis) {
+            ui_fill_circle(rx + 18, ry + rh / 2, 5, soft);
+            ui_fill_circle(rx + 18, ry + rh / 2, 2, acc);
+        }
+        ui_draw_text(rx + 30, ry + 10, labels[i], 15,
+                     dis ? c_dis_txt : c_ink);
 
+        char val[64] = "";
+        int is_toggle = (i == 4 || i == 5 || i == 6 || i == 9);
+        int is_on = 0;
         if (i == 0) {
             snprintf(val, sizeof(val), "%s", g_themes[g_set_cfg.style].name);
         } else if (i == 1) {
-            snprintf(val, sizeof(val), "%d \u79d2", g_set_cfg.idle_sec);
+            snprintf(val, sizeof(val), "%d 秒", g_set_cfg.idle_sec);
         } else if (i == 2) {
-            snprintf(val, sizeof(val), "%d \u79d2", g_set_cfg.clock_sec);
+            snprintf(val, sizeof(val), "%d 秒", g_set_cfg.clock_sec);
         } else if (i == 3) {
-            snprintf(val, sizeof(val), "%d \u79d2", g_set_cfg.voice_end_sec);
+            snprintf(val, sizeof(val), "%d 秒", g_set_cfg.voice_end_sec);
         } else if (i == 4) {
-            snprintf(val, sizeof(val), "%s", g_set_cfg.enabled ? "\u5f00\u542f" : "\u5173\u95ed");
+            is_on = g_set_cfg.clock_always;
         } else if (i == 5) {
-            snprintf(val, sizeof(val), "%s", g_set_cfg.power_save ? "\u5f00\u542f" : "\u5173\u95ed");
-        } else {
-            snprintf(val, sizeof(val), "%s", g_set_cfg.clock_always ? "\u5f00\u542f" : "\u5173\u95ed");
+            is_on = g_set_cfg.enabled;
+        } else if (i == 6) {
+            is_on = g_set_cfg.power_save;
+        } else if (i == 7) {
+            snprintf(val, sizeof(val), "%d%%", g_set_cfg.power_save_pct);
+        } else if (i == 8) {
+            snprintf(val, sizeof(val), "%d 秒", g_set_cfg.power_save_clock_sec);
+        } else if (i == 9) {
+            is_on = g_set_cfg.sleep_mode;
         }
-        ui_draw_text_centered(404, y + 9, val, 19,
-                              dis ? RGB565(88, 98, 116) : (sel ? c_txt : c_val));
 
-        if (i >= 4) {
-            int on = (i == 4) ? g_set_cfg.enabled : ((i == 5) ? g_set_cfg.power_save : g_set_cfg.clock_always);
-            ui_fill_round_rect(572, y + 8, 62, 24, 12, on ? c_on : c_off);
-            int knob_x = on ? (572 + 62 - 12) : (572 + 12);
-            ui_fill_circle(knob_x, y + 20, 9, c_txt);
-            ui_draw_text(648, y + 10, on ? "开" : "关", 17, on ? c_mint : c_dim);
+        if (is_toggle) {
+            int sx = rx + rw - 68;
+            int sy = ry + 7;
+            uint16_t sw_bg = dis ? c_dis_bg : (is_on ? c_mint_soft : c_row);
+            uint16_t sw_bd = dis ? c_line : (is_on ? c_mint : c_line);
+            uint16_t sw_kn = dis ? c_dis_txt : (is_on ? c_mint : c_off);
+            ui_round_panel(sx, sy, 56, 24, 12, sw_bg, sw_bd);
+            int kx = is_on ? (sx + 56 - 12) : (sx + 12);
+            ui_fill_circle(kx, sy + 12, 8, sw_kn);
+            const char *st = is_on ? "开启" : "关闭";
+            int tw = ui_text_width(st, 13);
+            ui_draw_text(rx + rw - 76 - tw, ry + 12, st, 13,
+                         dis ? c_dis_txt : (is_on ? c_ink : c_dim));
         } else {
-            /* 左侧减号按钮、右侧加号按钮；点击行内其他任何位置默认加 */
-            uint16_t btn_bg = dis ? RGB565(24, 31, 44) : c_btn;
-            uint16_t btn_line = dis ? RGB565(42, 50, 64) : c_btn_line;
-            uint16_t plus_bg = dis ? RGB565(24, 31, 44) : c_plus;
-            uint16_t plus_line = dis ? RGB565(42, 50, 64) : c_plus_line;
-            uint16_t btn_txt = dis ? RGB565(76, 86, 102) : c_txt;
-            ui_round_panel(530, y + 4, 48, 32, 9, btn_bg, btn_line);
-            ui_draw_text_centered(554, y + 8, "-", 23, btn_txt);
-            ui_round_panel(590, y + 4, 48, 32, 9, plus_bg, plus_line);
-            ui_draw_text_centered(614, y + 8, "+", 23, btn_txt);
+            int vw = ui_text_width(val, 15);
+            int vx = rx + rw - 92 - vw;
+            if (vx < rx + 140) vx = rx + 140;
+            ui_draw_text(vx, ry + 10, val, 15, dis ? c_dis_txt : c_ink);
+
+            int mx = rx + rw - 82;
+            int px = rx + rw - 42;
+            ui_round_panel(mx, ry + 5, 34, 28, 10,
+                           dis ? c_dis_bg : c_blue_soft,
+                           dis ? c_line : c_blue);
+            ui_draw_text_centered(mx + 17, ry + 8, "-", 19, dis ? c_dis_txt : c_ink);
+            ui_round_panel(px, ry + 5, 34, 28, 10,
+                           dis ? c_dis_bg : c_yellow_soft,
+                           dis ? c_line : c_yellow);
+            ui_draw_text_centered(px + 17, ry + 8, "+", 19, dis ? c_dis_txt : c_ink);
         }
     }
 
-    /* 底部按钮 */
-    int by = 400;
-    if (g_settings_sel == 7) {
-        ui_fill_round_rect(432, by, 150, 46, 12, c_accent);
-        ui_fill_round_rect(434, by + 2, 146, 42, 10, RGB565(35, 45, 62));
-    } else {
-        ui_round_panel(432, by, 150, 46, 12, RGB565(35, 45, 62), c_line);
-    }
-    ui_draw_text_centered(507, by + 10, "取消", 21, c_txt);
+    /* 底部取消 / 保存并返回按钮 */
+    int by = 390;
+    int cancel_sel = (g_settings_sel == SET_BTN_CANCEL);
+    ui_round_panel(430, by, 160, 46, 16,
+                   cancel_sel ? c_blue : c_card,
+                   cancel_sel ? c_blue : c_line);
+    ui_draw_text_centered(510, by + 11, "取消", 19, cancel_sel ? c_top : c_ink);
 
-    if (g_settings_sel == 8) {
-        ui_fill_round_rect(596, by, 180, 46, 12, RGB565(255, 214, 130));
-        ui_fill_round_rect(598, by + 2, 176, 42, 10, RGB565(26, 112, 190));
-    } else {
-        ui_fill_round_rect(596, by, 180, 46, 12, RGB565(26, 112, 190));
-    }
-    ui_draw_text_centered(686, by + 10, "保存并返回", 21, c_txt);
+    int save_sel = (g_settings_sel == SET_BTN_SAVE);
+    ui_round_panel(600, by, 176, 46, 16,
+                   save_sel ? c_mint : c_mint_soft,
+                   c_mint);
+    ui_draw_text_centered(688, by + 11, "保存并返回", 19, save_sel ? c_top : c_ink);
 
-    ui_draw_text(34, 415, "HOME 下一项", 14, RGB565(104, 124, 152));
+    ui_draw_text(34, 406, "HOME 下一项 · BACK 保存返回", 14, c_dim);
 }
 
 static void render_settings_ui(void)
@@ -11025,7 +11092,9 @@ static void settings_finish(int save)
                                       1, g_themes[style_i].id,
                                       1, g_set_cfg.power_save, g_set_cfg.power_save_pct,
                                       g_set_cfg.power_save_bright, g_set_cfg.power_save_clock_sec,
-                                      0, NULL, 0, 0, 0, 0,
+                                      0, NULL,
+                                      1, g_set_cfg.sleep_mode,
+                                      1, g_set_cfg.low_power_sec,
                                       1, g_set_cfg.clock_always);
         log_msg("settings saved rc=%d: ENABLE=%d IDLE=%d CLOCK=%d VOICE=%d STYLE=%s",
                 rc, g_set_cfg.enabled, g_set_cfg.idle_sec, g_set_cfg.clock_sec,
@@ -11056,7 +11125,7 @@ static void settings_finish(int save)
 static void settings_adjust(int i, int dir)
 {
     int left = (dir < 0);
-    if (i == 2 && g_set_cfg.clock_always) return; /* 永久显示时，显示时长无效 */
+    if (settings_row_disabled(i)) return;
     if (i == 0) {
         if (left) g_set_cfg.style = (style_id_t)((g_set_cfg.style + STYLE_COUNT - 1) % STYLE_COUNT);
         else g_set_cfg.style = (style_id_t)((g_set_cfg.style + 1) % STYLE_COUNT);
@@ -11073,11 +11142,21 @@ static void settings_adjust(int i, int dir)
         if (g_set_cfg.voice_end_sec < 0) g_set_cfg.voice_end_sec = 0;
         if (g_set_cfg.voice_end_sec > 120) g_set_cfg.voice_end_sec = 120;
     } else if (i == 4) {
-        g_set_cfg.enabled = !g_set_cfg.enabled;
-    } else if (i == 5) {
-        g_set_cfg.power_save = !g_set_cfg.power_save;
-    } else if (i == 6) {
         g_set_cfg.clock_always = !g_set_cfg.clock_always;
+    } else if (i == 5) {
+        g_set_cfg.enabled = !g_set_cfg.enabled;
+    } else if (i == 6) {
+        g_set_cfg.power_save = !g_set_cfg.power_save;
+    } else if (i == 7) {
+        g_set_cfg.power_save_pct += left ? -5 : 5;
+        if (g_set_cfg.power_save_pct < 5) g_set_cfg.power_save_pct = 5;
+        if (g_set_cfg.power_save_pct > 50) g_set_cfg.power_save_pct = 50;
+    } else if (i == 8) {
+        g_set_cfg.power_save_clock_sec += left ? -2 : 2;
+        if (g_set_cfg.power_save_clock_sec < 2) g_set_cfg.power_save_clock_sec = 2;
+        if (g_set_cfg.power_save_clock_sec > CLOCK_SEC_MAX) g_set_cfg.power_save_clock_sec = CLOCK_SEC_MAX;
+    } else if (i == 9) {
+        g_set_cfg.sleep_mode = !g_set_cfg.sleep_mode;
     }
 }
 
@@ -11085,38 +11164,40 @@ static void settings_handle_tap(int x, int y)
 {
     g_settings_last_touch_ms = mono_ms();
 
-    /* 底部取消/保存区域 */
-    if (y >= 392) {
-        if (x < 588) settings_finish(0);
-        else settings_finish(1);
+    /* 底部取消 / 保存按钮 */
+    if (ui_pt_in(x, y, 430, 388, 160, 50)) {
+        settings_finish(0);
+        return;
+    }
+    if (ui_pt_in(x, y, 600, 388, 176, 50)) {
+        settings_finish(1);
         return;
     }
 
-    /* 7 行设置项：点击行可选中，数值行只有明确点击 - / + 按钮才调整，其他区域不修改数值 */
-    if (y < SET_ROW_Y0 || y >= SET_ROW_Y0 + SET_ROW_STEP * 7) return;
-    if (x < 8 || x >= LS_W - 8) return;
-    int row = (y - SET_ROW_Y0) / SET_ROW_STEP;
-    if (row < 0 || row > 6) return;
-    g_settings_sel = row;
-    if (row == 2 && g_set_cfg.clock_always) {
+    /* 两列卡片中的 10 行设置项 */
+    for (int i = 0; i < SET_ROW_COUNT; i++) {
+        int rx, ry, rw, rh;
+        settings_row_rect(i, &rx, &ry, &rw, &rh);
+        if (!ui_pt_in(x, y, rx, ry, rw, rh)) continue;
+        g_settings_sel = i;
+        if (settings_row_disabled(i)) {
+            render_settings_ui();
+            return;
+        }
+        int is_toggle = (i == 4 || i == 5 || i == 6 || i == 9);
+        if (is_toggle) {
+            settings_adjust(i, 1);
+        } else {
+            int mx = rx + rw - 82;
+            int px = rx + rw - 42;
+            if (ui_pt_in(x, y, mx - 3, ry + 2, 40, rh - 4))
+                settings_adjust(i, -1);
+            else if (ui_pt_in(x, y, px - 3, ry + 2, 40, rh - 4))
+                settings_adjust(i, 1);
+        }
         render_settings_ui();
         return;
     }
-
-    if (row >= 4) {
-        /* 开关项：点击行内任何位置都切换 */
-        settings_adjust(row, 1);
-    } else {
-        int ry = SET_ROW_Y0 + row * SET_ROW_STEP;
-        /* 减号按钮区域（含少量边缘容差） */
-        if (ui_pt_in(x, y, 528, ry + 2, 54, 36))
-            settings_adjust(row, -1);
-        /* 加号按钮区域（含少量边缘容差） */
-        else if (ui_pt_in(x, y, 586, ry + 2, 56, 36))
-            settings_adjust(row, 1);
-        /* 其他区域仅选中该行，不改变数值 */
-    }
-    render_settings_ui();
 }
 
 static void enter_settings(void)
@@ -13813,6 +13894,11 @@ int main(int argc, char **argv)
             }
         }
         if (g_settings_request && g_sair_idle && !sair_active) {
+            if (g_state == ST_HOME) {
+                g_settings_request = 0;
+                enter_settings();
+                continue;
+            }
             if (g_state == ST_CLOCK) {
                 g_settings_request = 0;
                 enter_settings();
@@ -14750,22 +14836,22 @@ int main(int argc, char **argv)
             }
             if (key_input) {
                 if (key_code == GOODIX_KEY_HOME) {
-                    if (g_settings_sel == 7) {
+                    if (g_settings_sel == SET_BTN_CANCEL) {
                         settings_finish(0);
                         continue;
                     }
-                    if (g_settings_sel == 8) {
+                    if (g_settings_sel == SET_BTN_SAVE) {
                         settings_finish(1);
                         continue;
                     }
-                    g_settings_sel = (g_settings_sel + 1) % 9;
+                    g_settings_sel = (g_settings_sel + 1) % SET_ITEM_COUNT;
                     g_settings_last_touch_ms = now;
                     log_msg("settings HOME select=%d", g_settings_sel);
                     render_settings_ui();
                     continue;
                 }
                 if (key_code == 114 || key_code == 115) {
-                    if (g_settings_sel < 7)
+                    if (g_settings_sel < SET_ROW_COUNT)
                         settings_adjust(g_settings_sel, key_code == 115 ? 1 : -1);
                     g_settings_last_touch_ms = now;
                     log_msg("settings key=%d row=%d dir=%d", key_code, g_settings_sel, key_code == 115 ? 1 : -1);
