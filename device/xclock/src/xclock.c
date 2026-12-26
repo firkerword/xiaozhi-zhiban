@@ -12423,6 +12423,7 @@ static uint64_t g_radio_last_activity_ms = 0;
 static int g_radio_saw_playing = 0;
 static uint64_t g_radio_play_started_ms = 0;
 static uint64_t g_radio_ui_ms = 0;
+static uint64_t g_radio_anim_ms = 0;
 static uint64_t g_radio_poll_ms = 0;
 static uint64_t g_radio_touch_guard_ms = 0;
 static char g_radio_msg[64] = "";
@@ -13005,6 +13006,93 @@ static void radio_draw_nav_button(int x, int y, int w, int h, int dir, const cha
     ui_draw_text_centered(x + w / 2, y + 40, label, 14, RGB565(34, 50, 84));
 }
 
+static void radio_dial_colors(uint16_t *ring_bg, uint16_t *ring_fg)
+{
+    uint16_t c_pink = RGB565(255, 128, 170);
+    uint16_t c_pink_soft = RGB565(255, 224, 236);
+    uint16_t c_mint = RGB565(72, 202, 178);
+    uint16_t c_mint_soft = RGB565(214, 248, 240);
+    uint16_t c_blue = RGB565(115, 178, 252);
+    uint16_t c_blue_soft = RGB565(222, 238, 255);
+    uint16_t c_yellow = RGB565(255, 196, 92);
+    uint16_t c_yellow_soft = RGB565(255, 241, 208);
+    uint16_t c_hot = RGB565(255, 82, 112);
+    uint16_t c_hot_bg = RGB565(255, 236, 240);
+    *ring_bg = c_blue_soft;
+    *ring_fg = c_blue;
+    if (g_radio_phase == 2) { *ring_bg = c_pink_soft; *ring_fg = c_pink; }
+    else if (g_radio_phase == 3) { *ring_bg = c_yellow_soft; *ring_fg = c_yellow; }
+    else if (g_radio_phase == 1) { *ring_bg = c_blue_soft; *ring_fg = c_blue; }
+    else if (g_radio_phase == 4) { *ring_bg = c_hot_bg; *ring_fg = c_hot; }
+}
+
+/* 圆圈内动态画面：播放时律动频谱、连接时旋转等待、停止时呼吸播放键 */
+static void radio_draw_dial_inner(int cx, int cy, uint64_t now)
+{
+    uint16_t ring_bg, ring_fg;
+    radio_dial_colors(&ring_bg, &ring_fg);
+    (void)ring_bg;
+    ui_fill_circle(cx, cy, 64, RGB565(255, 255, 255));
+    ui_draw_text_centered(cx, cy - 45, radio_phase_text(g_radio_phase), 13, ring_fg);
+
+    if (g_radio_phase == 2) {
+        static const uint16_t cols[5] = {
+            RGB565(255, 128, 170), RGB565(72, 202, 178), RGB565(115, 178, 252),
+            RGB565(255, 196, 92), RGB565(164, 144, 248)
+        };
+        float t = (float)(now % 100000) / 120.0f;
+        int n = 7, bw = 8, gap = 4;
+        int total = n * bw + (n - 1) * gap;
+        int x0 = cx - total / 2;
+        for (int i = 0; i < n; i++) {
+            float a = sinf(t + i * 0.92f) * 0.5f + 0.5f;
+            float b = sinf(t * 0.57f + i * 1.73f) * 0.5f + 0.5f;
+            int h = 16 + (int)((a * 0.62f + b * 0.38f) * 40.0f);
+            if (h > 58) h = 58;
+            ui_fill_round_rect(x0 + i * (bw + gap), cy + 40 - h, bw, h, 4, cols[i % 5]);
+        }
+    } else if (g_radio_phase == 1) {
+        int head = (int)((now / 110) % 8);
+        for (int i = 0; i < 8; i++) {
+            float ang = i * 0.785398f;
+            int dx = (int)(cosf(ang) * 29.0f);
+            int dy = (int)(sinf(ang) * 29.0f);
+            int behind = (head - i + 8) % 8;
+            int rad = (i == head) ? 6 : (behind <= 2 ? 4 : 3);
+            uint16_t col = (i == head) ? ring_fg : (behind <= 2 ? RGB565(160, 205, 250) : RGB565(208, 228, 248));
+            ui_fill_circle(cx + dx, cy + 8 + dy, rad, col);
+        }
+    } else if (g_radio_phase == 4) {
+        ui_fill_circle(cx, cy + 8, 28, RGB565(255, 224, 230));
+        ui_draw_text_centered(cx, cy - 6, "!", 44, ring_fg);
+    } else {
+        float pulse = sinf((float)(now % 1400) / 1400.0f * 6.2831853f) * 0.5f + 0.5f;
+        int r = 28 + (int)(pulse * 4.0f);
+        ui_fill_circle(cx, cy + 8, r + 5, RGB565(214, 248, 240));
+        ui_fill_circle(cx, cy + 8, r, RGB565(72, 202, 178));
+        for (int dy = -11; dy <= 11; dy++) {
+            int ady = dy < 0 ? -dy : dy;
+            int ww = 22 - (ady * 22) / 11;
+            if (ww <= 0) continue;
+            ui_fill_rect(cx - 7, cy + 8 + dy, ww, 1, RGB565(255, 255, 255));
+        }
+    }
+}
+
+static void render_radio_dial_anim_only(void)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) fb_select_page(g_clock_front);
+    else fb_select_page(0);
+    uint16_t ring_bg, ring_fg;
+    radio_dial_colors(&ring_bg, &ring_fg);
+    int cx = 205, cy = 236;
+    ui_fill_circle(cx, cy, 78, ring_bg);
+    ui_fill_circle(cx, cy, 71, ring_fg);
+    ui_fill_circle(cx, cy, 64, RGB565(255, 255, 255));
+    radio_draw_dial_inner(cx, cy, mono_ms());
+}
+
 static void render_radio_page(void)
 {
     if (!g_page) return;
@@ -13065,25 +13153,13 @@ static void render_radio_page(void)
     ui_draw_text_centered(cx, 104, st->name, 23, c_ink);
     ui_draw_text_centered(cx, 132, st->sub, 12, c_dim);
 
-    uint16_t ring_bg = c_blue_soft, ring_fg = c_blue;
-    if (g_radio_phase == 2) { ring_bg = c_pink_soft; ring_fg = c_pink; }
-    else if (g_radio_phase == 3) { ring_bg = c_yellow_soft; ring_fg = c_yellow; }
-    else if (g_radio_phase == 1) { ring_bg = c_blue_soft; ring_fg = c_blue; }
-    else if (g_radio_phase == 4) { ring_bg = c_hot_bg; ring_fg = c_hot; }
-
-    ui_fill_circle(cx, cy, 78, ring_bg);
-    ui_fill_circle(cx, cy, 71, ring_fg);
-    ui_fill_circle(cx, cy, 64, c_card);
-    ui_draw_text_centered(cx, cy - 45, radio_phase_text(g_radio_phase), 14, ring_fg);
     {
-        int nsz = 34;
-        if (ui_text_width(st->short_name, nsz) > 108) nsz = 27;
-        ui_draw_text_centered(cx, cy - 22, st->short_name, nsz, c_ink);
-    }
-    {
-        char ftxt[24];
-        radio_station_freq_text(st, ftxt, sizeof(ftxt));
-        ui_draw_text_centered(cx, cy + 20, ftxt, 12, c_dim);
+        uint16_t ring_bg, ring_fg;
+        radio_dial_colors(&ring_bg, &ring_fg);
+        ui_fill_circle(cx, cy, 78, ring_bg);
+        ui_fill_circle(cx, cy, 71, ring_fg);
+        ui_fill_circle(cx, cy, 64, c_card);
+        radio_draw_dial_inner(cx, cy, mono_ms());
     }
     radio_draw_nav_button(RADIO_BTN_PREV_X, RADIO_BTN_PREV_Y, RADIO_BTN_PREV_W, RADIO_BTN_PREV_H, -1, "上一台");
     radio_draw_nav_button(RADIO_BTN_NEXT_X, RADIO_BTN_NEXT_Y, RADIO_BTN_NEXT_W, RADIO_BTN_NEXT_H, 1, "下一台");
@@ -13214,6 +13290,7 @@ static int enter_radio(void)
     g_radio_msg[0] = '\0';
     g_radio_msg_until_ms = 0;
     g_radio_ui_ms = mono_ms();
+    g_radio_anim_ms = 0;
     g_radio_poll_ms = 0;
     g_radio_touch_guard_ms = mono_ms() + 250;
     g_abs_tap_armed = 0;
@@ -16642,6 +16719,9 @@ int main(int argc, char **argv)
             if (now - g_radio_ui_ms >= 500) {
                 g_radio_ui_ms = now;
                 render_radio_ui();
+            } else if ((g_radio_phase == 1 || g_radio_phase == 2) && now - g_radio_anim_ms >= 110) {
+                g_radio_anim_ms = now;
+                render_radio_dial_anim_only();
             }
             {
                 int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
