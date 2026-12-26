@@ -12996,14 +12996,14 @@ static void radio_station_freq_text(const radio_station_t *st, char *out, int ou
 
 static void radio_draw_nav_button(int x, int y, int w, int h, int dir)
 {
-    ui_round_panel(x, y, w, h, 18, RGB565(222, 238, 255), RGB565(96, 168, 250));
+    ui_round_panel(x, y, w, h, 18, RGB565(240, 245, 255), RGB565(196, 210, 236));
     int acx = x + w / 2, acy = y + h / 2;
     for (int dy = -13; dy <= 13; dy++) {
         int ady = dy < 0 ? -dy : dy;
         int ww = 26 - (ady * 26) / 13;
         if (ww <= 0) continue;
         int bx = (dir < 0) ? (acx + 13 - ww) : (acx - 13);
-        ui_fill_rect(bx, acy + dy, ww, 1, RGB565(58, 138, 238));
+        ui_fill_rect(bx, acy + dy, ww, 1, RGB565(98, 132, 190));
     }
 }
 

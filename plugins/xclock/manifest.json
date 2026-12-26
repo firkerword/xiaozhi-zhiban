@@ -1,7 +1,7 @@
 {
   "id": "xclock",
   "name": "待机时钟",
-  "version": "2026.12.26.23",
+  "version": "2026.12.26.24",
   "type": "xclock",
   "description": "待机时钟与开机动画：支持 xclock 风格、待机省电、自定义时钟、launcher 更新、联网提示音、看门狗续期和电台收藏，保存后写入 xclock.conf",
   "files": [
