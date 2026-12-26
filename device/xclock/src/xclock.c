@@ -10635,7 +10635,8 @@ static void home_launch_official(const char *app)
 {
     log_msg("home launch official app: %s", app);
     g_home_official_seen = 0;
-    set_backlight_off();
+    int alt_launch = launcher_alt_mode();
+    if (!alt_launch) set_backlight_off();
 
     /* 记录自定义 HOME 画面，退出 HOME 后等 launcher 画出自己的桌面作为参考帧 */
     static uint16_t home_sig[XWAKE_SIG_N];
@@ -10645,9 +10646,9 @@ static void home_launch_official(const char *app)
     if (hp < 0) hp = 0;
     int have_home = (xwake_sample_page(hp, home_sig, NULL, NULL) == 0);
 
-    leave_home_to_launcher_ex(app, 1);
+    leave_home_to_launcher_ex(app, alt_launch ? 0 : 1);
 
-    if (launcher_alt_mode()) {
+    if (alt_launch) {
         FILE *cf = fopen(LAUNCHER_ALT_CMD, "w");
         if (cf) {
             fprintf(cf, "%s\n", app);
@@ -10665,24 +10666,10 @@ static void home_launch_official(const char *app)
         }
         if (active) {
             g_home_official_seen = 1;
-            int painted = 0;
-            if (have_home) {
-                for (int i = 0; i < 300; i++) {
-                    int p = fb_read_pan_page();
-                    if (p < 0) p = 0;
-                    if (xwake_sample_page(p, cur_sig, NULL, NULL) == 0 &&
-                        xwake_diff(cur_sig, home_sig, 10) >= XWAKE_SIG_N / 25) {
-                        painted = 1;
-                        break;
-                    }
-                    msleep(10);
-                }
-            }
-            if (!painted)
-                log_msg("home launch official (alt): UI frame wait%s (%s)",
-                        have_home ? " timeout" : " skipped", app);
-            msleep(painted ? 180 : 450);
-            g_home_hold_until_ms = mono_ms() + 150;
+            g_home_hold_until_ms = mono_ms() + 200;
+            /* 保持背光不灭：自定义桌面帧留在可见页，官方模块首帧就绪后直接覆盖，
+             * 避免先关背光再等加载造成黑屏闪一下。 */
+            log_msg("home launch official (alt) ready: %s", app);
         } else {
             log_msg("home launch official (alt) timeout loading app: %s", app);
             g_home_hold_until_ms = mono_ms() + 1500;
