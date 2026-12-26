@@ -376,6 +376,9 @@ static uint64_t g_home_msg_until_ms = 0;
 static uint64_t g_home_fail_log_ms = 0;
 static uint64_t g_home_last_tick_ms = 0;
 static char g_home_msg[96] = "";
+#define LAUNCHER_ALT_READY "/tmp/xclock_launcher_ready"
+#define LAUNCHER_ALT_CMD   "/tmp/xclock_launcher_cmd"
+static int launcher_alt_mode(void) { return access(LAUNCHER_ALT_READY, F_OK) == 0; }
 static int g_home_volume_cache = -1;
 static int g_home_render_min = -1;
 static int g_home_render_date = -1;
@@ -9106,8 +9109,10 @@ static void leave_home_to_launcher_ex(const char *reason, int keep_backlight_off
     g_key_input = 0;
     g_last_key_code = 0;
     g_home_swipe_dir = 0;
-    fb_backup_free();
-    fb_write_pan_page(g_launcher_fb_page);
+    if (!launcher_alt_mode()) {
+        fb_backup_free();
+        fb_write_pan_page(g_launcher_fb_page);
+    }
     g_clock_front = -1;
     if (g_launcher_pid > 0) {
         kill(g_launcher_pid, SIGCONT);
@@ -10516,8 +10521,9 @@ static int enter_home(const char *reason)
         fb_backup_free();
         int pid = find_pid_by_comm("launcher");
         if (pid <= 0) { fb_backup_free(); return -1; }
+        int alt_launcher = launcher_alt_mode();
         int64_t wd = launcher_watchdog_remaining_ms(pid, "launcher");
-        if (wd >= 0 && wd < 12000) { fb_backup_free(); return -2; }
+        if (!alt_launcher && wd >= 0 && wd < 12000) { fb_backup_free(); return -2; }
         grab_inputs(1);
         int dummy = 0;
         drain_inputs(&dummy);
@@ -10533,13 +10539,17 @@ static int enter_home(const char *reason)
             g_abs_tap_armed = 0; g_abs_tap_ready = 0; g_abs_active = 0; g_abs_fired = 0;
             g_abs_have_xy = 0; g_abs_have_x = 0; g_abs_have_y = 0; g_touch_down = 0;
         }
-        if (kill(pid, SIGSTOP) != 0) {
-            log_msg("home: SIGSTOP launcher(%d) failed: %s", pid, strerror(errno));
-            grab_inputs(0);
-            fb_backup_free();
-            return -1;
+        if (!alt_launcher) {
+            if (kill(pid, SIGSTOP) != 0) {
+                log_msg("home: SIGSTOP launcher(%d) failed: %s", pid, strerror(errno));
+                grab_inputs(0);
+                fb_backup_free();
+                return -1;
+            }
+            wait_launcher_stopped(pid, 200);
+        } else {
+            log_msg("home: alt launcher mode, keep launcher(%d) running", pid);
         }
-        wait_launcher_stopped(pid, 200);
         g_launcher_pid = pid;
         launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
         applist_watchdog_extend_all(60000);
@@ -10636,6 +10646,50 @@ static void home_launch_official(const char *app)
     int have_home = (xwake_sample_page(hp, home_sig, NULL, NULL) == 0);
 
     leave_home_to_launcher_ex(app, 1);
+
+    if (launcher_alt_mode()) {
+        FILE *cf = fopen(LAUNCHER_ALT_CMD, "w");
+        if (cf) {
+            fprintf(cf, "%s\n", app);
+            fclose(cf);
+        } else {
+            log_msg("home launch official (alt): open cmd failed: %s", app);
+            set_backlight_on();
+            g_home_hold_until_ms = mono_ms() + 1200;
+            return;
+        }
+        int active = 0;
+        for (int i = 0; i < 600; i++) {
+            if (home_launcher_app_active()) { active = 1; break; }
+            msleep(10);
+        }
+        if (active) {
+            g_home_official_seen = 1;
+            int painted = 0;
+            if (have_home) {
+                for (int i = 0; i < 300; i++) {
+                    int p = fb_read_pan_page();
+                    if (p < 0) p = 0;
+                    if (xwake_sample_page(p, cur_sig, NULL, NULL) == 0 &&
+                        xwake_diff(cur_sig, home_sig, 10) >= XWAKE_SIG_N / 25) {
+                        painted = 1;
+                        break;
+                    }
+                    msleep(10);
+                }
+            }
+            if (!painted)
+                log_msg("home launch official (alt): UI frame wait%s (%s)",
+                        have_home ? " timeout" : " skipped", app);
+            msleep(painted ? 180 : 450);
+            g_home_hold_until_ms = mono_ms() + 150;
+        } else {
+            log_msg("home launch official (alt) timeout loading app: %s", app);
+            g_home_hold_until_ms = mono_ms() + 1500;
+        }
+        set_backlight_on();
+        return;
+    }
 
     uint64_t t0 = mono_ms();
     while (mono_ms() - t0 < 700) {

@@ -42,6 +42,7 @@ done
 
 # 5) 删除增强组件目录与文件
 rm -rf /var/upgrade/clock /var/upgrade/menu_plugin /var/upgrade/plugins /var/upgrade/eyes /var/upgrade/wxbridge 2>/dev/null
+rm -f /var/upgrade/launcher /var/upgrade/wifi_persist.sh 2>/dev/null
 rm -f /var/upgrade/xwebd /var/upgrade/xwebd_old /var/upgrade/xwebd_new /var/upgrade/xwebd.bak /var/upgrade/xwebd_persist.conf 2>/dev/null
 rm -f /var/upgrade/sair /var/upgrade/sair_backup /var/upgrade/sair_new /var/upgrade/sair_old /var/upgrade/sair.pid 2>/dev/null
 rm -f /var/upgrade/libsair_asr.so /var/upgrade/dui_auth_patch.sh /var/upgrade/saveprofile.txt 2>/dev/null

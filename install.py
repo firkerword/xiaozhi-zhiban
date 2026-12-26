@@ -547,7 +547,7 @@ done
 # 3) 清空 /var/upgrade 改造分区内容（保留挂载点和原厂空的 download 目录），不创建备份
 for x in /var/upgrade/*; do
   case "$x" in
-    /var/upgrade/download) continue ;;
+    /var/upgrade/download|/var/upgrade/wifi_saved.cfg) continue ;;
   esac
   rm -rf "$x" 2>/dev/null
 done
@@ -592,7 +592,7 @@ fi
 # 保留一份修改前备份（含旧插件/旧启动项），便于回查
 cp -f "$TSH" /var/upgrade/test.sh.before_install.bak 2>/dev/null || true
 # 去掉本工具管理的旧启动行，避免重装/旧改造设备出现重复启动项；其它非本工具行保留
-grep -v -E '小智·智伴 标准启动项|# Telnet 服务|# 保持 USB ADB|# DUI 授权 profile 复制|# Web 控制台|# 启动看门狗 / 日志采集|# 待机时钟（supervisor 守护）|# 菜单入口插件|# 内存/launcher 监控|# 静音原厂 say_hi|telnetd -p 23|usb\.sh ADD_FUNCTIONS|saveprofile\.txt /tmp/saveprofile\.txt|/var/upgrade/xwebd|/var/upgrade/boot_watchdog\.sh|/var/upgrade/eventlogd_init\.sh|/var/upgrade/clock/xclock|/var/upgrade/menu_plugin_apply\.sh|/var/upgrade/memwatch\.sh|/var/upgrade/boot_diag\.sh|/var/upgrade/power_evt\.sh|# boot completeness diagnostics|启动完整性诊断|# power source plug|/var/upgrade/say_hi_mute\.sh' "$TSH" > "$TSH.tmp" 2>/dev/null || true
+grep -v -E '小智·智伴 标准启动项|# Telnet 服务|# 保持 USB ADB|# DUI 授权 profile 复制|# Web 控制台|# 启动看门狗 / 日志采集|# 待机时钟（supervisor 守护）|# 菜单入口插件|# 内存/launcher 监控|# 静音原厂 say_hi|telnetd -p 23|usb\.sh ADD_FUNCTIONS|saveprofile\.txt /tmp/saveprofile\.txt|/var/upgrade/xwebd|/var/upgrade/boot_watchdog\.sh|/var/upgrade/eventlogd_init\.sh|/var/upgrade/clock/xclock|/var/upgrade/menu_plugin_apply\.sh|/var/upgrade/memwatch\.sh|/var/upgrade/wifi_persist\.sh|/var/upgrade/boot_diag\.sh|/var/upgrade/power_evt\.sh|# boot completeness diagnostics|启动完整性诊断|# power source plug|/var/upgrade/say_hi_mute\.sh' "$TSH" > "$TSH.tmp" 2>/dev/null || true
 if ! head -n 1 "$TSH.tmp" 2>/dev/null | grep -q '^#!'; then
   printf '#!/bin/sh\n' > "$TSH.new"
   cat "$TSH.tmp" >> "$TSH.new" 2>/dev/null || true
@@ -604,6 +604,8 @@ rm -f "$TSH.tmp"
 cat >> "$TSH" <<'XZ_MANAGED_EOF'
 
 # ---------------- 小智·智伴 标准启动项（install.py 管理） ----------------
+# WiFi 配置持久化（尽早恢复 /tmp/wpa.cfg，避免换 WiFi 重启丢配置）
+if [ -x /var/upgrade/wifi_persist.sh ]; then /var/upgrade/wifi_persist.sh; fi
 # Telnet 服务（远程调试 / 无线安装）
 if [ -x /bin/busybox ]; then busybox telnetd -p 23 -l /bin/sh; fi
 # 保持 USB ADB 调试可用
@@ -646,7 +648,7 @@ fi
 if [ -x /var/upgrade/wakecfg ]; then
   /var/upgrade/wakecfg show 2>/dev/null | grep -qF 'MAIN_WAKE_WORD = []' && /var/upgrade/wakecfg set 'zhi ban zhi ban' '0.28' >/dev/null 2>&1 || true
 fi
-for f in /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/boot_diag.sh /var/upgrade/power_evt.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
+for f in /var/upgrade/launcher /var/upgrade/wifi_persist.sh /var/upgrade/xwebd /var/upgrade/sair /var/upgrade/clock/xclock /var/upgrade/clock/xclock_supervisor.sh /var/upgrade/eventlogd /var/upgrade/eventlogd_init.sh /var/upgrade/wakecfg /var/upgrade/boot_watchdog.sh /var/upgrade/watchdog_guard.sh /var/upgrade/memwatch.sh /var/upgrade/boot_diag.sh /var/upgrade/power_evt.sh /var/upgrade/menu_plugin_apply.sh /var/upgrade/dui_auth_patch.sh; do
   [ -f "$f" ] && chmod 755 "$f" 2>/dev/null || true
 done
 mkdir -p /var/upgrade/music /var/upgrade/music_cache 2>/dev/null || true
@@ -973,9 +975,16 @@ def main():
             except OSError:
                 pass
 
+    # 0. 替换原厂 launcher 的轻量启动器（桌面由 xclock 接管，官方应用按需加载原厂模块）
+    launcher_bin = ROOT / "device" / "launcher" / "prebuilt" / "launcher"
+    if launcher_bin.is_file():
+        upload_file(transport, launcher_bin, UPGRADE + "/launcher", 755, args.dry_run)
     # 1. xwebd + watchdog
     upload_file(transport, ROOT / "device" / "xwebd" / "prebuilt" / "xwebd",
                 UPGRADE + "/xwebd", 755, args.dry_run)
+    wifi_persist = ROOT / "device" / "xwebd" / "scripts" / "wifi_persist.sh"
+    if wifi_persist.is_file():
+        upload_file(transport, wifi_persist, UPGRADE + "/wifi_persist.sh", 755, args.dry_run)
     for script in ("boot_watchdog.sh", "watchdog_guard.sh", "restore_stock.sh"):
         p = ROOT / "device" / "xwebd" / "scripts" / script
         if p.exists():
