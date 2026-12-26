@@ -1117,6 +1117,9 @@ def main():
     silent_hi = ROOT / "device" / "assistant" / "resources" / "silent_hi.wav"
     if silent_hi.exists():
         upload_file(transport, silent_hi, UPGRADE + "/silent_hi.wav", 644, args.dry_run)
+    net_prompt = ROOT / "device" / "assistant" / "resources" / "net_connected.mp3"
+    if net_prompt.exists():
+        upload_file(transport, net_prompt, UPGRADE + "/net_connected.mp3", 644, args.dry_run)
     # 内置唤醒提示音（固定 5 种，供唤醒回复插件切换；不随机/不占常驻内存）
     wake_tone_dir = ROOT / "device" / "assistant" / "resources" / "wake_tones"
     if wake_tone_dir.is_dir():

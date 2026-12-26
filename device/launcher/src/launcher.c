@@ -39,6 +39,7 @@ extern int unregister_srv_dispatcher(const char *name);
 extern int applib_run_module(const char *name);
 
 static volatile sig_atomic_t g_wake_tick = 0;
+static volatile sig_atomic_t g_watcher_pause = 0;
 
 /* 原厂 launcher 导出的符号：libcommonui.so / 官方模块(setting.so 等)依赖 */
 int check_lock_state(void)
@@ -147,6 +148,7 @@ int main(int argc, char **argv)
         memset(dummy, 0, sizeof(dummy));
         for (;;) {
             usleep(100000);
+            if (g_watcher_pause) continue;
             if (q == (mqd_t)-1)
                 q = mq_open("/launcher_mq", O_WRONLY | O_NONBLOCK);
             if (q != (mqd_t)-1)
@@ -176,12 +178,12 @@ int main(int argc, char **argv)
             if (app[0]) {
                 launcher_log("[launcher] load module: %s", app);
                 unlink(DONE_FILE);
-                if (watcher > 0) kill(watcher, SIGSTOP);
+                g_watcher_pause = 1;
                 int r = applib_run_module(app);
+                g_watcher_pause = 0;
                 launcher_log("[launcher] module returned: %s ret=%d inited=%d", app, r, is_applib_inited());
                 setup_applib(argc, argv);
                 write_marker(DONE_FILE, r);
-                if (watcher > 0) kill(watcher, SIGCONT);
             }
         }
         memset(msg, 0, sizeof(msg));

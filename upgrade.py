@@ -422,6 +422,8 @@ def main():
             (ROOT / "device" / "assistant" / "say_hi_mute.sh", UPGRADE + "/say_hi_mute.sh", 755),
             (ROOT / "device" / "assistant" / "resources" / "silent_hi.wav",
              UPGRADE + "/silent_hi.wav", 644),
+            (ROOT / "device" / "assistant" / "resources" / "net_connected.mp3",
+             UPGRADE + "/net_connected.mp3", 644),
         ]
         wake_tone_dir = ROOT / "device" / "assistant" / "resources" / "wake_tones"
         if wake_tone_dir.is_dir():

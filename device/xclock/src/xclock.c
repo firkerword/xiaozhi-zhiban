@@ -390,6 +390,7 @@ static char g_home_msg[96] = "";
 #define LAUNCHER_ALT_READY "/tmp/xclock_launcher_ready"
 #define LAUNCHER_ALT_CMD   "/tmp/xclock_launcher_cmd"
 #define BOOT_ANIM_MARKER   "/tmp/xclock_boot_anim_done"
+#define NET_PROMPT_MP3     "/var/upgrade/net_connected.mp3"
 #define BOOT_ANIM_MIN_MS   3200ull
 #define BOOT_ANIM_MAX_MS   6500ull
 #define BOOT_ANIM_HARD_MS  10000ull
@@ -11163,6 +11164,11 @@ static void boot_pick_prompt_audio(int *is_file, char *out, size_t outsz)
     if (is_file) *is_file = 0;
     if (!out || outsz == 0) return;
     out[0] = '\0';
+    if (access(NET_PROMPT_MP3, R_OK) == 0) {
+        snprintf(out, outsz, "%s", NET_PROMPT_MP3);
+        if (is_file) *is_file = 0;
+        return;
+    }
     int tone = 1;
     FILE *f = fopen("/var/upgrade/xwplug_wake_reply.conf", "r");
     if (f) {
@@ -14888,7 +14894,7 @@ int main(int argc, char **argv)
 
     setvbuf(stdout, NULL, _IOLBF, 0);
     g_startup_ms = mono_ms();
-    g_boot_quiet_until_ms = g_startup_ms + 12000;
+    g_boot_quiet_until_ms = g_startup_ms + 16000;
     log_msg("xclock starting (pid=%d)", (int)getpid());
     home_weather_start();
     load_config();
@@ -15026,6 +15032,14 @@ int main(int argc, char **argv)
             if (now - g_last_screen_timer_reset_ms >= 10000) {
                 g_last_screen_timer_reset_ms = now;
                 msg_server_send_cmd(0x2c2e);
+            }
+        } else if (g_state == ST_NORMAL && !g_boot_active) {
+            /* 语音/原厂应用模块运行期间 launcher 主循环不处理命令且 watcher 暂停，
+             * 由 xclock 持续续期 launcher 看门狗，避免长时间对话被 manager 误判超时重启 */
+            if (now - g_last_wd_refresh_ms >= 1000) {
+                g_last_wd_refresh_ms = now;
+                int lpid = find_pid_by_comm("launcher");
+                if (lpid > 0) launcher_watchdog_extend(lpid, "launcher", 45000);
             }
         }
 
