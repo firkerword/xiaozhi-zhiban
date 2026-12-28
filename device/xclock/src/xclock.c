@@ -357,9 +357,6 @@ static int g_prev_sair_active = 0;
 static uint64_t g_voice_end_ms = 0;
 static uint64_t g_sair_active_since_ms = 0;
 static int g_sleep_active = 0;
-static int g_sleep_saved_max = 0;
-static pid_t g_sleep_sair_pid = 0;
-static pid_t g_sleep_launcher_pid = 0;
 static uint64_t g_sleep_wd_refresh_ms = 0;
 static uint64_t g_all_wd_refresh_ms = 0;
 static int g_pwr_charging = 0;
@@ -716,7 +713,7 @@ static void load_config(void)
     g_cfg.power_save_bright = 200;
     g_cfg.power_save_clock_sec = 10;
     g_cfg.low_power_sec = 60;
-    g_cfg.sleep_mode = 1;
+    g_cfg.sleep_mode = 0;
     g_cfg.top_bar = 1;
     g_cfg.show_weather = 1;
     g_cfg.show_city = 1;
@@ -1090,82 +1087,29 @@ static void sleep_mode_recover(void)
     unlink(SLEEP_MARKER);
 }
 
+/* 2026-12-28: non-freezing SLEEP: keep sair/launcher/audio_service running,
+ * do not change CPU max_freq; only screen/key LED off to avoid long-SLEEP
+ * audio loopback/kernel memory leak and unstable resume. */
 static int sleep_mode_enter(int force)
 {
     if (g_sleep_active) return 0;
     if (!g_cfg.sleep_mode && !force) return -1;
-    int cur = read_file_int(CPUFREQ_MAX_PATH, 0);
-    if (cur <= 0) {
-        log_msg("sleep: cannot read cpu max_freq");
-        return -1;
-    }
-    int spid = find_sair_pid();
-    if (spid <= 0) {
-        log_msg("sleep: sair process not found, cancel");
-        return -1;
-    }
-    int lpid = find_pid_by_comm("launcher");
-    if (lpid <= 0) lpid = 0;
-    int target = cur > SLEEP_CPU_MAX ? SLEEP_CPU_MAX : cur;
-    g_sleep_saved_max = cur;
-    g_sleep_sair_pid = spid;
-    g_sleep_launcher_pid = lpid;
-    FILE *fp = fopen(SLEEP_MARKER, "w");
-    if (fp) { fprintf(fp, "%d %d %d\n", cur, spid, lpid); fclose(fp); }
-    applist_watchdog_extend_all(60000);
-    launcher_watchdog_extend(spid, "sair", 60000);
-    if (lpid > 0) {
-        launcher_watchdog_extend(lpid, "launcher", 60000);
-        kill(lpid, SIGSTOP);
-    }
-    if (kill(spid, SIGSTOP) != 0) {
-        log_msg("sleep: SIGSTOP sair(%d) failed: %s", spid, strerror(errno));
-        if (lpid > 0) kill(lpid, SIGCONT);
-        g_sleep_sair_pid = 0;
-        g_sleep_launcher_pid = 0;
-        g_sleep_saved_max = 0;
-        unlink(SLEEP_MARKER);
-        return -1;
-    }
-    if (write_sysfs_int(CPUFREQ_MAX_PATH, target) != 0) {
-        log_msg("sleep: set cpu max_freq failed: %s", strerror(errno));
-        kill(spid, SIGCONT);
-        if (lpid > 0) kill(lpid, SIGCONT);
-        g_sleep_sair_pid = 0;
-        g_sleep_launcher_pid = 0;
-        g_sleep_saved_max = 0;
-        unlink(SLEEP_MARKER);
-        return -1;
-    }
     set_key_backlight(0);
     if (lights_led_master_enabled()) set_top_led(0);
     g_sleep_active = 1;
     g_sleep_wd_refresh_ms = mono_ms();
     g_all_wd_refresh_ms = g_sleep_wd_refresh_ms;
-    log_msg("enter SLEEP (screen off idle, cpu max %d -> %d, frozen sair=%d launcher=%d, pct=%d critical=%d)",
-            cur, target, spid, lpid, g_pwr_pct, g_pwr_critical);
+    log_msg("enter SLEEP (screen off idle, non-freezing, pct=%d critical=%d)",
+            g_pwr_pct, g_pwr_critical);
     return 0;
 }
 
 static void sleep_mode_leave(const char *reason)
 {
-    if (!g_sleep_active) {
-        unlink(SLEEP_MARKER);
-        return;
-    }
-    int restore = g_sleep_saved_max > 0 ? g_sleep_saved_max : 900000;
-    if (write_sysfs_int(CPUFREQ_MAX_PATH, restore) != 0)
-        log_msg("sleep: restore cpu max_freq failed: %s", strerror(errno));
-    unlink("/tmp/sair_cmd.json");
-    if (g_sleep_sair_pid > 0) kill(g_sleep_sair_pid, SIGCONT);
-    if (g_sleep_launcher_pid > 0) kill(g_sleep_launcher_pid, SIGCONT);
+    if (!g_sleep_active) return;
     if (lights_led_master_enabled()) set_top_led(1);
-    log_msg("leave SLEEP (%s, cpu max -> %d, resumed sair=%d launcher=%d)",
-            reason ? reason : "wake", restore, (int)g_sleep_sair_pid, (int)g_sleep_launcher_pid);
+    log_msg("leave SLEEP (%s, non-freezing)", reason ? reason : "wake");
     g_sleep_active = 0;
-    g_sleep_sair_pid = 0;
-    g_sleep_launcher_pid = 0;
-    g_sleep_saved_max = 0;
     unlink(SLEEP_MARKER);
 }
 
@@ -18143,10 +18087,6 @@ int main(int argc, char **argv)
         if ((g_sleep_active || g_launcher_pid > 0) && now - g_all_wd_refresh_ms >= 5000) {
             g_all_wd_refresh_ms = now;
             g_sleep_wd_refresh_ms = now;
-            if (g_sleep_sair_pid > 0)
-                launcher_watchdog_extend(g_sleep_sair_pid, "sair", 60000);
-            if (g_sleep_launcher_pid > 0)
-                launcher_watchdog_extend(g_sleep_launcher_pid, "launcher", 60000);
             applist_watchdog_extend_all(60000);
         }
         if (g_launcher_pid > 0) {

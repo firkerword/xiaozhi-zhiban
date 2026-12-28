@@ -1202,14 +1202,14 @@ static void *recorder_thread_func(void *arg)
 
     prctl(PR_SET_NAME, "audio_rec");
 
-    /* 配置录音参数：PCM单声道格式，3通道（2mic+1ref），16kHz采样率 */
+    /* 配置录音参数：2mic（2通道），不请求硬件回环；第3通道由软件填恒定参考-176 */
     audio_recorder_config_t rec_config;
     memset(&rec_config, 0, sizeof(rec_config));
     rec_config.format = RECORDER_FORMAT_PCM_MONO;
-    rec_config.type = RECORDER_TYPE_CAPTURE_5;
-    rec_config.channels = 3;
+    rec_config.type = RECORDER_TYPE_CAPTURE_3;
+    rec_config.channels = 2;
     rec_config.mic_num = 2;
-    rec_config.ref_num = 1;
+    rec_config.ref_num = 0;
     rec_config.sample_rate = 16000;
 
     void *handle = audio_recorder_open(&rec_config);
@@ -1230,23 +1230,34 @@ static void *recorder_thread_func(void *arg)
     }
 
     app->recorder_handle = handle;
-    PLOG_I("REC", "录音器已启动 (16kHz, 2mic+1ref)");
+    PLOG_I("REC", "录音器已启动 (16kHz, 2mic, 软件参考通道)");
 
-    char buf[6144];
+    char inbuf[4096];
+    int16_t outbuf[3072];
 
     /* 持续读取录音数据并分发
      * (Q7 诊断统计已移除, 2026-08-31: 每5s一条 INFO 常驻写 NAND, 30s fsync,
      * 空闲期闪存永不静默, 设备发烫贡献源; 问题已定论不再需要) */
     while (app->recorder_running && g_running)
     {
-        int n = audio_recorder_read(handle, buf, sizeof(buf));
+        int n = audio_recorder_read(handle, inbuf, sizeof(inbuf));
         if (n <= 0)
         {
             usleep(10000);
         }
         else
         {
-            audio_dispatcher_dispatch(&app->audio_disp, (const int16_t *)buf, n / 2);
+            int frames = n / 4; /* 2ch * int16 */
+            if (frames > 1024) frames = 1024;
+            const int16_t *src = (const int16_t *)inbuf;
+            for (int i = 0; i < frames; i++)
+            {
+                outbuf[i * 3 + 0] = src[i * 2 + 0];
+                outbuf[i * 3 + 1] = src[i * 2 + 1];
+                outbuf[i * 3 + 2] = (int16_t)-176;
+            }
+            if (frames > 0)
+                audio_dispatcher_dispatch(&app->audio_disp, outbuf, frames * 3);
         }
     }
 
@@ -1256,6 +1267,53 @@ static void *recorder_thread_func(void *arg)
 
     PLOG_I("REC", "录音器已停止");
     return NULL;
+}
+
+/* SLEEP 音频暂停/恢复:
+ * xclock 进入 SLEEP(SIGSTOP sair) 前用 /tmp/sair_audio_pause 通知本进程停止录音线程，
+ * 释放 audio_service 的 3 通道采集/硬件回环流，避免长时间休眠期间音频驱动持续泄漏；
+ * 唤醒(SIGCONT)后 xclock 删除标记，这里重新拉起录音线程。 */
+static int g_recorder_thread_started = 0;
+
+static void recorder_thread_start_managed(app_context_t *app)
+{
+    if (g_recorder_thread_started)
+        return;
+    app->recorder_running = 1;
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, 64 * 1024);
+    if (pthread_create(&app->recorder_thread, &attr, recorder_thread_func, app) != 0)
+    {
+        pthread_attr_destroy(&attr);
+        app->recorder_running = 0;
+        PLOG_E("REC", "音频录音线程创建失败");
+        return;
+    }
+    pthread_attr_destroy(&attr);
+    g_recorder_thread_started = 1;
+    {
+        struct sched_param sp;
+        sp.sched_priority = 12;
+        if (pthread_setschedparam(app->recorder_thread, SCHED_RR, &sp) == 0)
+            PLOG_I("INIT", "录音线程已设置 SCHED_RR 优先级 12");
+        else
+            PLOG_W("INIT", "录音线程设置调度策略失败");
+    }
+    PLOG_I("INIT", "音频录音线程已启动 (64KB栈)");
+}
+
+static void recorder_thread_stop_managed(app_context_t *app)
+{
+    if (!g_recorder_thread_started)
+    {
+        app->recorder_running = 0;
+        return;
+    }
+    app->recorder_running = 0;
+    pthread_join(app->recorder_thread, NULL);
+    g_recorder_thread_started = 0;
+    PLOG_I("REC", "音频录音线程已停止 (采集/回环释放)");
 }
 
 /**
@@ -4265,23 +4323,9 @@ int main(int argc, char *argv[])
 
     PLOG_I("INIT", "主循环将使用poll超时驱动定时检查");
 
-    app->recorder_running = 1;
-    {
-        pthread_attr_t attr;
-        pthread_attr_init(&attr);
-        pthread_attr_setstacksize(&attr, 64 * 1024);
-        pthread_create(&app->recorder_thread, &attr, recorder_thread_func, app);
-        pthread_attr_destroy(&attr);
-        {
-            struct sched_param sp;
-            sp.sched_priority = 12;
-            if (pthread_setschedparam(app->recorder_thread, SCHED_RR, &sp) == 0)
-                PLOG_I("INIT", "录音线程已设置 SCHED_RR 优先级 12");
-            else
-                PLOG_W("INIT", "录音线程设置调度策略失败");
-        }
-        PLOG_I("INIT", "音频录音线程已启动 (64KB栈)");
-    }
+    if (access("/tmp/sair_audio_pause", F_OK) != 0)
+        unlink("/tmp/sair_audio_paused");
+    recorder_thread_start_managed(app);
 
     /* 启动OTA线程 */
     {
@@ -4325,9 +4369,36 @@ int main(int argc, char *argv[])
     PLOG_I("MAIN", "进入事件循环 (非阻塞)");
 
     uint64_t last_slow_check_ms = 0;
+    int audio_paused_by_sleep = 0;
 
     while (g_running)
     {
+        /* SLEEP 音频暂停协调: xclock 冻结 sair 前写 /tmp/sair_audio_pause,
+         * 这里释放录音线程(关闭 audio_service 采集/回环流)并写 ack;
+         * 唤醒后 xclock 删除标记并 SIGCONT, 这里重新拉起录音线程。 */
+        {
+            int want_pause = (access("/tmp/sair_audio_pause", F_OK) == 0);
+            if (want_pause && !audio_paused_by_sleep)
+            {
+                recorder_thread_stop_managed(app);
+                int afd = open("/tmp/sair_audio_paused", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+                if (afd >= 0)
+                {
+                    (void)!write(afd, "1\n", 2);
+                    close(afd);
+                }
+                audio_paused_by_sleep = 1;
+                PLOG_I("REC", "SLEEP音频已暂停 (录音/回环释放)");
+            }
+            else if (!want_pause && audio_paused_by_sleep)
+            {
+                recorder_thread_start_managed(app);
+                unlink("/tmp/sair_audio_paused");
+                audio_paused_by_sleep = 0;
+                PLOG_I("REC", "SLEEP音频已恢复 (录音线程重启)");
+            }
+        }
+
         /* 清空self-pipe（消费所有待处理通知） */
         {
             char pipe_buf[64];
@@ -4707,7 +4778,11 @@ int main(int argc, char *argv[])
 
     /* 等待录音线程结束 */
     app->recorder_running = 0;
-    pthread_join(app->recorder_thread, NULL);
+    if (g_recorder_thread_started)
+    {
+        pthread_join(app->recorder_thread, NULL);
+        g_recorder_thread_started = 0;
+    }
 
     /* 清理所有模块资源 */
     wait_connect_thread_exit(app);
