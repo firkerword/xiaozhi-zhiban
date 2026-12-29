@@ -413,6 +413,9 @@ static int g_home_render_date = -1;
 static int g_home_render_pct = -1;
 static int g_home_render_wifi = -1;
 static int g_home_render_sec = -1;
+static int g_home_render_charging = -1;
+static uint64_t g_home_charge_anim_ms = 0;
+static uint64_t g_clock_charge_anim_ms = 0;
 static int g_home_page = 0;
 static int g_home_swipe_dir = 0;
 static int g_home_swipe_vert = 0;
@@ -5234,6 +5237,26 @@ static void draw_glow_ring(const glyph_t *g, int x, int y, uint16_t col, int sca
     }
 }
 
+/* ---------- 充电图标动画：脉冲/呼吸，供桌面与各时钟主题共用 ---------- */
+static int charge_anim_level(void)
+{
+    uint64_t t = mono_ms() % 1200ull;
+    if (t > 600ull) t = 1200ull - t;
+    return (int)(t * 100ull / 600ull);   /* 0..100 三角波，周期 1.2s */
+}
+
+static uint16_t charge_mix565(uint16_t a, uint16_t b, int t)
+{
+    if (t < 0) t = 0;
+    if (t > 100) t = 100;
+    int ar = (a >> 11) & 31, ag = (a >> 5) & 63, ab = a & 31;
+    int br = (b >> 11) & 31, bg = (b >> 5) & 63, bb = b & 31;
+    int r = (ar * (100 - t) + br * t) / 100;
+    int g = (ag * (100 - t) + bg * t) / 100;
+    int bl = (ab * (100 - t) + bb * t) / 100;
+    return (uint16_t)((r << 11) | (g << 5) | bl);
+}
+
 static void draw_status_wifi(const clock_theme_t *th, int cx, int top, int wifi)
 {
     if (wifi)
@@ -5246,6 +5269,7 @@ static void draw_status_wifi(const clock_theme_t *th, int cx, int top, int wifi)
 
 static void draw_status_battery(const clock_theme_t *th, int cx, int top, int pct, int charging)
 {
+    int ca = charging ? charge_anim_level() : 0;
     int battX = cx - (BATT_W - 10) / 2;
     blend_mask(g_assets + ASSET_BATT_OUT_OFF, BATT_W, BATT_H, battX, top, th->col_icon, 242);
 
@@ -5262,12 +5286,14 @@ static void draw_status_battery(const clock_theme_t *th, int cx, int top, int pc
             for (int x = fminx; x < maxCol && x < BATT_W; x++)
                 clipped[y * BATT_W + x] = fm[y * BATT_W + x];
         blend_mask(clipped, BATT_W, BATT_H, battX, top,
-                   charging ? th->col_charge : th->col_fill, 242);
+                   charging ? th->col_charge : th->col_fill,
+                   charging ? (170 + ca * 85 / 100) : 242);
     }
     if (charging) {
         int bx = battX + (BATT_W - 8 - BOLT_W) / 2;
         int by = top + (BATT_H - BOLT_H) / 2;
-        blend_mask(g_assets + ASSET_BOLT_OFF, BOLT_W, BOLT_H, bx, by, th->col_bolt, 230);
+        blend_mask(g_assets + ASSET_BOLT_OFF, BOLT_W, BOLT_H, bx, by, th->col_bolt,
+                   70 + ca * 185 / 100);
     }
 }
 
@@ -5284,6 +5310,7 @@ static void draw_status_wifi_scaled(const clock_theme_t *th, int cx, int top, in
 
 static void draw_status_battery_scaled(const clock_theme_t *th, int cx, int top, int pct, int charging, int sp)
 {
+    int ca = charging ? charge_anim_level() : 0;
     int dw = (BATT_W * sp + 50) / 100;
     int dh = (BATT_H * sp + 50) / 100;
     int nub = (10 * sp + 50) / 100;
@@ -5302,14 +5329,16 @@ static void draw_status_battery_scaled(const clock_theme_t *th, int cx, int top,
             for (int x = fminx; x < maxCol && x < BATT_W; x++)
                 clipped[y * BATT_W + x] = fm[y * BATT_W + x];
         blend_mask_scaled(clipped, BATT_W, BATT_H, battX, top, dw, dh,
-                          charging ? th->col_charge : th->col_fill, 242);
+                          charging ? th->col_charge : th->col_fill,
+                          charging ? (170 + ca * 85 / 100) : 242);
     }
     if (charging) {
         int bw = (BOLT_W * sp + 50) / 100;
         int bh = (BOLT_H * sp + 50) / 100;
         int bx = battX + (dw - (8 * sp + 50) / 100 - bw) / 2;
         int by = top + (dh - bh) / 2;
-        blend_mask_scaled(g_assets + ASSET_BOLT_OFF, BOLT_W, BOLT_H, bx, by, bw, bh, th->col_bolt, 230);
+        blend_mask_scaled(g_assets + ASSET_BOLT_OFF, BOLT_W, BOLT_H, bx, by, bw, bh, th->col_bolt,
+                          70 + ca * 185 / 100);
     }
 }
 
@@ -5717,7 +5746,7 @@ static void draw_status_battery_pixel_sz(const clock_theme_t *th, int left_x, in
     draw_pixel_block(x + 18 * ps, y, ps, 9 * ps, outline);
 
     if (charging) {
-        /* 像素闪电（6 列 × 7 行） */
+        /* 充电闪电：亮度呼吸脉冲（周期 1.2s），像素风格 60ms 重绘因此能平滑闪动 */
         static const char *bolt[7] = {
             "..##..",
             ".##...",
@@ -5727,12 +5756,15 @@ static void draw_status_battery_pixel_sz(const clock_theme_t *th, int left_x, in
             ".##...",
             "##....",
         };
+        int ca = charge_anim_level();
+        uint16_t dimc = charge_mix565(th->col_charge, RGB565(0, 0, 0), 82);
+        uint16_t bc = charge_mix565(dimc, th->col_charge, ca);
         int bx = x + 6 * ps;
         int by = y + 1 * ps;
         for (int r = 0; r < 7; r++)
             for (int c = 0; c < 6; c++)
                 if (bolt[r][c] == '#')
-                    draw_pixel_block(bx + c * ps, by + r * ps, ps, ps, th->col_charge);
+                    draw_pixel_block(bx + c * ps, by + r * ps, ps, ps, bc);
     } else {
         static const int bar_cols[5] = { 3, 6, 9, 12, 15 };
         int lit = (pct * 5 + 50) / 100;
@@ -6210,7 +6242,7 @@ static void draw_status_battery_led(const clock_theme_t *th, int x, int y, int p
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
     int lit = (pct * 5 + 99) / 100;
-    if (lit < 1 && pct > 0) lit = 1;
+    if (lit < 1 && (pct > 0 || charging)) lit = 1;
     if (lit > 5) lit = 5;
     int ix = x + wall, iy = y + wall, iw = w - 2 * wall, ih = h - 2 * wall;
     int bw = 8, bgap = 4;
@@ -6219,8 +6251,14 @@ static void draw_status_battery_led(const clock_theme_t *th, int x, int y, int p
     uint16_t litc = charging ? th->col_charge : th->col_icon;
     uint16_t offc = RGB565(10, 26, 34);
     for (int i = 0; i < 5; i++) {
-        fill_round_rect_aa(bx + i * (bw + bgap), iy, bw, ih, 2,
-                           i < lit ? litc : offc, 255);
+        uint16_t col = (i < lit) ? litc : offc;
+        if (charging && i < lit) {
+            /* 充电时电量格波浪式明暗变化 */
+            int ph = (int)((mono_ms() / 130ull + (uint64_t)i) % 8ull);
+            int lv = (ph < 4) ? ph * 25 : (8 - ph) * 25;
+            col = charge_mix565(RGB565(12, 34, 42), th->col_charge, 25 + lv * 75 / 100);
+        }
+        fill_round_rect_aa(bx + i * (bw + bgap), iy, bw, ih, 2, col, 255);
     }
 }
 
@@ -7318,6 +7356,7 @@ static void draw_custom_battery_icon(int x, int cy, int pct, int charging)
 {
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
+    int ca = charging ? charge_anim_level() : 0;
     int w = 28, h = 18;
     int y = cy - h / 2;
     c_round_rect(x - 1, y - 1, w + 2, h + 2, 5, RGB565(4, 8, 16), 130);
@@ -7332,7 +7371,11 @@ static void draw_custom_battery_icon(int x, int cy, int pct, int charging)
     int fw = iw * pct / 100;
     if (pct > 0 && fw < 1) fw = 1;
     uint16_t fc, fhi, flo;
-    if (charging) { fc = RGB565(96, 224, 146); fhi = RGB565(196, 255, 218); flo = RGB565(38, 148, 92); }
+    if (charging) {
+        fc = charge_mix565(RGB565(24, 96, 62), RGB565(96, 224, 146), ca);
+        fhi = charge_mix565(fc, RGB565(220, 255, 236), 60);
+        flo = charge_mix565(RGB565(14, 52, 34), fc, 70);
+    }
     else if (pct > 50) { fc = RGB565(92, 220, 132); fhi = RGB565(184, 255, 208); flo = RGB565(34, 148, 84); }
     else if (pct > 20) { fc = RGB565(255, 190, 72); fhi = RGB565(255, 236, 164); flo = RGB565(182, 118, 24); }
     else { fc = RGB565(255, 96, 84); fhi = RGB565(255, 176, 164); flo = RGB565(172, 42, 38); }
@@ -7342,7 +7385,7 @@ static void draw_custom_battery_icon(int x, int cy, int pct, int charging)
         c_rect(x + 4, y + h - 5, fw > 2 ? fw - 2 : fw, 1, flo, 210);
     }
     if (charging) {
-        uint16_t bolt = RGB565(255, 244, 140);
+        uint16_t bolt = charge_mix565(RGB565(132, 96, 24), RGB565(255, 244, 140), ca);
         c_line(x + w / 2 + 3, y + 3, x + w / 2 - 3, y + 9, 3, bolt, 255);
         c_line(x + w / 2 - 3, y + 9, x + w / 2 + 3, y + 9, 3, bolt, 255);
         c_line(x + w / 2 + 3, y + 9, x + w / 2 - 2, y + 15, 3, bolt, 255);
@@ -11170,6 +11213,7 @@ static void render_home_page(void)
     int pct = read_battery_pct(&charging);
     if (pct < 0) pct = 0;
     if (pct > 100) pct = 100;
+    g_home_render_charging = charging;
     uint16_t c_icon = RGB565(44, 66, 104);
     home_draw_wifi(608, 35, wifi, wifi ? RGB565(32, 130, 224) : RGB565(142, 152, 174));
     int bx = 640, by = 26, bw = 44, bh = 20;
@@ -11178,8 +11222,21 @@ static void render_home_page(void)
     home_fill_round_aa(bx + bw, by + 5, 4, 10, 2, c_icon);
     int fillw = (bw - 8) * pct / 100;
     if (fillw < 2) fillw = 2;
-    home_fill_round_aa(bx + 4, by + 4, fillw, bh - 8, 3,
-                       pct <= 20 ? RGB565(246, 110, 100) : RGB565(64, 196, 142));
+    int ca = charging ? charge_anim_level() : 0;
+    uint16_t fill_col;
+    if (charging)
+        fill_col = charge_mix565(RGB565(26, 122, 88), RGB565(64, 214, 152), ca);
+    else
+        fill_col = (pct <= 20) ? RGB565(246, 110, 100) : RGB565(64, 196, 142);
+    home_fill_round_aa(bx + 4, by + 4, fillw, bh - 8, 3, fill_col);
+    if (charging) {
+        /* 桌面电池充电闪电：明暗呼吸闪烁 */
+        uint16_t bolt_col = charge_mix565(RGB565(196, 118, 16), RGB565(255, 206, 64), ca);
+        int cx = bx + bw / 2, btop = by + 3, bbot = by + bh - 3;
+        c_line(cx + 3, btop, cx - 3, btop + 7, 2, bolt_col, 255);
+        c_line(cx - 3, btop + 7, cx + 3, btop + 7, 2, bolt_col, 255);
+        c_line(cx + 3, btop + 7, cx - 2, bbot, 2, bolt_col, 255);
+    }
     char btxt[32];
     snprintf(btxt, sizeof(btxt), "%d%%", pct);
     ui_draw_text(692, 26, btxt, 16, c_ink);
@@ -19314,6 +19371,10 @@ int main(int argc, char **argv)
                                  pct != g_render_pct || wifi != g_render_wifi || charging != g_render_charging ||
                                  (int)g_cfg.style != g_render_style);
                 if (g_weather_update_pending) { g_weather_update_pending = 0; full_need = 1; }
+                if (!full_need && charging && now - g_clock_charge_anim_ms >= 450) {
+                    g_clock_charge_anim_ms = now;
+                    full_need = 1;   /* 充电图标动画：每 ~0.45s 重绘一次 */
+                }
                 if (full_need) {
                     g_cat_phase_ms = (now >= g_clock_start_ms) ? ((now - g_clock_start_ms) % 10000ull) : 0;
                     render_clock_into_fb();
@@ -19464,13 +19525,19 @@ int main(int argc, char **argv)
                 int secChanged = !low_power_now && second != g_home_render_sec;
                 int need_full = (minute != g_home_render_min ||
                                  dateKey != g_home_render_date ||
-                                 pct != g_home_render_pct || wifi != g_home_render_wifi);
+                                 pct != g_home_render_pct || wifi != g_home_render_wifi ||
+                                 charging != g_home_render_charging);
+                if (!need_full && charging && now - g_home_charge_anim_ms >= 250) {
+                    g_home_charge_anim_ms = now;
+                    need_full = 1;
+                }
                 if (need_full) {
                     g_home_render_min = minute;
                     g_home_render_sec = second;
                     g_home_render_date = dateKey;
                     g_home_render_pct = pct;
                     g_home_render_wifi = wifi;
+                    g_home_render_charging = charging;
                     render_home_ui();
                 } else if (secChanged) {
                     g_home_render_sec = second;
