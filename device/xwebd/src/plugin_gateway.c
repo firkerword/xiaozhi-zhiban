@@ -311,18 +311,18 @@ int xwplug_forward(int client_fd, const char *method, const char *plugin_path,
 
     if (!p || p->disabled) {
         snprintf(err, sizeof(err), "{\"error\":\"plugin %s not installed\"}", name);
-        return send_json(client_fd, 404, err), 1;
+        return send_json(client_fd, 404, err);
     }
     if (!p->online) {
         snprintf(err, sizeof(err), "{\"error\":\"plugin %s offline\",\"plugin\":\"%s\",\"restarts\":%d}",
                  name, name, p->restarts);
-        return send_json(client_fd, 503, err), 1;
+        return send_json(client_fd, 503, err);
     }
 
     char sock_path[72];
     sock_path_of(name, sock_path, sizeof(sock_path));
     int fd = socket(AF_UNIX, SOCK_STREAM, 0);
-    if (fd < 0) return send_json(client_fd, 502, "{\"error\":\"gateway socket fail\"}"), 1;
+    if (fd < 0) return send_json(client_fd, 502, "{\"error\":\"gateway socket fail\"}");
 
     struct sockaddr_un addr;
     memset(&addr, 0, sizeof(addr));
@@ -331,7 +331,7 @@ int xwplug_forward(int client_fd, const char *method, const char *plugin_path,
     if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0) {
         close(fd);
         p->online = 0; /* 转发失败立即降级, 下轮 tick 重探 */
-        return send_json(client_fd, 503, "{\"error\":\"plugin connect fail\"}"), 1;
+        return send_json(client_fd, 503, "{\"error\":\"plugin connect fail\"}");
     }
 
     /* 组请求: sub 带 query 拼回 */
@@ -370,21 +370,21 @@ int xwplug_forward(int client_fd, const char *method, const char *plugin_path,
 
         if (timed_out) {
             XLOG_W(TAG, "插件 %s 响应超时", name);
-            return send_json(client_fd, 504, "{\"error\":\"plugin timeout\"}"), 1;
+            return send_json(client_fd, 504, "{\"error\":\"plugin timeout\"}");
         }
         int code, body_off, body_len2;
         if (total == 0 || parse_plug_response(rbuf, total, &code, &body_off, &body_len2) != 0) {
             XLOG_W(TAG, "插件 %s 响应不可解析(%dB)", name, total);
-            return send_json(client_fd, 502, "{\"error\":\"plugin bad response\"}"), 1;
+            return send_json(client_fd, 502, "{\"error\":\"plugin bad response\"}");
         }
         int avail = total - body_off;
         if (body_len2 > avail) body_len2 = avail;
-        return send_response(client_fd, code, "application/json", rbuf + body_off, body_len2) == 0 ? 1 : -1;
+        return send_response(client_fd, code, "application/json", rbuf + body_off, body_len2);
     }
 
 fwd_fail:
     close(fd);
-    return send_json(client_fd, 502, "{\"error\":\"plugin write fail\"}"), 1;
+    return send_json(client_fd, 502, "{\"error\":\"plugin write fail\"}");
 }
 
 /* ---- 内部插件请求(2026-08-31, 灯控三灯聚合用): 不走 client socket ----

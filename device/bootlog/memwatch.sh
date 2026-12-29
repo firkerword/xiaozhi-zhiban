@@ -86,46 +86,6 @@ tune_oom() {
     done
 }
 
-wifi_reload_now() {
-    # 2026-12-29: wlan_8189fs leaks order-2 compound pages during normal traffic;
-    # reloading the module frees them. wpa_supplicant reconnects automatically (~5s).
-    log_line "WIFI_RELOAD start avail=${avail}kB free=${free}kB cached=${cache}kB"
-    rmmod wlan_8189fs 2>/dev/null
-    rc=$?
-    if [ $rc -ne 0 ]; then
-        log_line "WIFI_RELOAD rmmod failed rc=$rc"
-        return 1
-    fi
-    sleep 1
-    insmod /lib/modules/3.10.0/wlan_8189fs.ko 2>/dev/null
-    rc=$?
-    if [ $rc -ne 0 ]; then
-        log_line "WIFI_RELOAD insmod failed rc=$rc; rebooting"
-        sync
-        reboot
-        return 1
-    fi
-    sleep 3
-    ifconfig wlan0 up 2>/dev/null
-    i=0
-    while [ $i -lt 25 ]; do
-        if /usr/sbin/wpa_cli -i wlan0 -p /var/run/wpa_supplicant status 2>/dev/null | grep -q 'wpa_state=COMPLETED' \
-           && ifconfig wlan0 2>/dev/null | grep -q 'inet addr:'; then
-            break
-        fi
-        sleep 1
-        i=$((i + 1))
-    done
-    if [ $i -ge 25 ]; then
-        log_line "WIFI_RELOAD reconnect timeout (${i}s); rebooting"
-        sync
-        reboot
-        return 1
-    fi
-    log_line "WIFI_RELOAD ok (${i}s)"
-    return 0
-}
-
 now=$(date +%s)
 read_mem; free=$MEMFREE; cache=$MEMCACHED; avail=$MEMAVAIL
 lp=$(launcher_pids); set -- $lp; n=$#
@@ -137,7 +97,6 @@ last_alert=$now
 last_beat=$now
 last_reclaim=0
 last_tune=0
-last_wifi_reload=$now
 
 while true; do
     now=$(date +%s)
@@ -160,13 +119,6 @@ while true; do
         read_mem; free2=$MEMFREE; avail2=$MEMAVAIL; cache2=$MEMCACHED
         log_line "EMERGENCY reclaim free_before=${free}kB free_after=${free2}kB avail_before=${avail}kB avail_after=${avail2}kB cached_before=${cache}kB cached_after=${cache2}kB"
         free=$free2; avail=$avail2; cache=$cache2
-    fi
-
-    # Reload WiFi driver periodically to release leaked compound pages (2h, or early if low memory).
-    if [ $((now - last_wifi_reload)) -ge 7200 ] || { [ -n "$avail" ] && [ "$avail" -lt 12000 ] && [ $((now - last_wifi_reload)) -ge 1800 ]; }; then
-        last_wifi_reload=$now
-        wifi_reload_now
-        read_mem; free=$MEMFREE; cache=$MEMCACHED; avail=$MEMAVAIL
     fi
 
     lp=$(launcher_pids); set -- $lp; n=$#
