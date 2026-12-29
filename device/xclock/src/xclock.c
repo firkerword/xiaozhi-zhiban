@@ -12279,45 +12279,83 @@ typedef struct {
     uint16_t bg;
     uint16_t fg;
     int font;
+    int key;   /* calc_input_key 语义键值（与布局顺序解耦） */
 } calc_btn_t;
 
+/* 经典手机算式布局：
+ *   顶部功能行(8键): C 退格 ( ) % 平方 开方 ANS
+ *   左侧数字区(3列×4行大键): 7 8 9 / 4 5 6 / 1 2 3 / 0 . +/-
+ *   右侧运算列(1列×5行): + - × ÷ = */
 static const calc_btn_t g_calc_btns[25] = {
-    { "C",    RGB565(255, 220, 228), RGB565(190, 58, 88),  24 },
-    { "(",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24 },
-    { ")",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24 },
-    { "%",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24 },
-    { "退格", RGB565(242, 236, 255), RGB565(104, 76, 170), 16 },
-    { "7",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "8",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "9",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "÷",    RGB565(255, 236, 214), RGB565(190, 104, 30), 26 },
-    { "平方", RGB565(224, 248, 238), RGB565(34, 132, 108), 16 },
-    { "4",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "5",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "6",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "×",    RGB565(255, 236, 214), RGB565(190, 104, 30), 26 },
-    { "开方", RGB565(224, 248, 238), RGB565(34, 132, 108), 16 },
-    { "1",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "2",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "3",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "-",    RGB565(255, 236, 214), RGB565(190, 104, 30), 26 },
-    { "+/-",  RGB565(242, 236, 255), RGB565(104, 76, 170), 16 },
-    { "0",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { ".",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
-    { "=",    RGB565(64, 156, 255),  RGB565(255, 255, 255), 26 },
-    { "+",    RGB565(255, 236, 214), RGB565(190, 104, 30), 26 },
-    { "ANS",  RGB565(242, 236, 255), RGB565(104, 76, 170), 16 },
+    /* 0..7 顶部功能行 */
+    { "C",    RGB565(255, 220, 228), RGB565(190, 58, 88),  20, 0 },
+    { "退格", RGB565(242, 236, 255), RGB565(104, 76, 170), 18, 4 },
+    { "(",    RGB565(232, 242, 255), RGB565(54, 106, 184), 20, 1 },
+    { ")",    RGB565(232, 242, 255), RGB565(54, 106, 184), 20, 2 },
+    { "%",    RGB565(232, 242, 255), RGB565(54, 106, 184), 20, 3 },
+    { "平方", RGB565(224, 248, 238), RGB565(34, 132, 108), 18, 9 },
+    { "开方", RGB565(224, 248, 238), RGB565(34, 132, 108), 18, 14 },
+    { "ANS",  RGB565(242, 236, 255), RGB565(104, 76, 170), 18, 24 },
+    /* 8..12 右侧运算列 */
+    { "+",    RGB565(255, 232, 200), RGB565(190, 90, 16),  40, 23 },
+    { "-",    RGB565(255, 232, 200), RGB565(190, 90, 16),  40, 18 },
+    { "×",    RGB565(255, 236, 214), RGB565(190, 104, 30), 38, 13 },
+    { "÷",    RGB565(255, 236, 214), RGB565(190, 104, 30), 38, 8 },
+    { "=",    RGB565(64, 156, 255),  RGB565(255, 255, 255), 40, 22 },
+    /* 13..24 左侧数字区 4行×3列 */
+    { "7",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 5 },
+    { "8",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 6 },
+    { "9",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 7 },
+    { "4",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 10 },
+    { "5",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 11 },
+    { "6",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 12 },
+    { "1",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 15 },
+    { "2",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 16 },
+    { "3",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 17 },
+    { "0",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 20 },
+    { ".",    RGB565(255, 255, 255), RGB565(48, 64, 96),   44, 21 },
+    { "+/-",  RGB565(242, 236, 255), RGB565(104, 76, 170), 24, 19 },
 };
+
+#define CALC_MX   15
+#define CALC_GAP  6
+#define CALC_MAIN_TOP 192
+#define CALC_MAIN_BOTTOM 472
+#define CALC_FUNC_TOP 150
+#define CALC_FUNC_H   38
+#define CALC_FUNC_GAP 4
 
 static void calc_button_rect(int idx, int *x, int *y, int *w, int *h)
 {
-    int row = idx / 5;
-    int col = idx % 5;
-    int bw = 145, bh = 48, gap = 8;
-    *x = 21 + col * (bw + gap);
-    *y = 196 + row * (bh + gap);
-    *w = bw;
-    *h = bh;
+    int bw4=(LS_W - 2 * CALC_MX - 3 * CALC_GAP) / 4;   /* 188: 4列主区 */
+    int avail=CALC_MAIN_BOTTOM - CALC_MAIN_TOP;         /* 280 */
+    if (idx < 8) {
+        /* 顶部 8 个功能键 */
+        int bw=(LS_W - 2 * CALC_MX - 7 * CALC_FUNC_GAP) / 8; /* 92 */
+        int total=8 * bw + 7 * CALC_FUNC_GAP;
+        int x0=(LS_W - total) / 2;
+        *x = x0 + idx * (bw + CALC_FUNC_GAP);
+        *y = CALC_FUNC_TOP;
+        *w = bw;
+        *h = CALC_FUNC_H;
+    } else if (idx < 13) {
+        /* 右侧运算列: + - × ÷ = */
+        int row=idx - 8;
+        int bh=(avail - 4 * CALC_GAP) / 5;              /* 51 */
+        *x = CALC_MX + 3 * (bw4 + CALC_GAP);
+        *y = CALC_MAIN_TOP + row * (bh + CALC_GAP);
+        *w = bw4;
+        *h = bh;
+    } else {
+        /* 左侧数字区: 4行×3列大键 */
+        int i=idx - 13;
+        int row=i / 3, col=i % 3;
+        int bh=(avail - 3 * CALC_GAP) / 4;              /* 65 */
+        *x = CALC_MX + col * (bw4 + CALC_GAP);
+        *y = CALC_MAIN_TOP + row * (bh + CALC_GAP);
+        *w = bw4;
+        *h = bh;
+    }
 }
 
 static void calc_draw_right_text(int right_x, int top_y, const char *s, int size, uint16_t color, int maxw)
@@ -12341,31 +12379,35 @@ static void render_calc_page(void)
     uint16_t errc = RGB565(214, 66, 80);
 
     ui_fill_rect(0, 0, LS_W, LS_H, bg);
-    ui_draw_rainbow_bar(20, 5, 760, 5);
+    ui_draw_rainbow_bar(20, 4, 760, 5);
 
-    ui_round_panel(20, 14, 96, 38, 12, RGB565(255, 255, 255), line);
-    ui_draw_text_centered(68, ui_text_top_center(14, 38, 16), "< 返回", 16, RGB565(72, 108, 164));
-    ui_draw_text(136, 18, "儿童全能计算器", 24, ink);
-    ui_draw_text(624, 24, "算一算 真棒", 15, RGB565(232, 136, 76));
+    ui_round_panel(18, 10, 100, 38, 12, RGB565(255, 255, 255), line);
+    ui_draw_text_centered(68, ui_text_top_center(10, 38, 17), "< 返回", 17, RGB565(72, 108, 164));
+    ui_draw_text(132, 14, "儿童全能计算器", 24, ink);
+    {
+        const char *tag = "算一算 真棒";
+        ui_draw_text(782 - ui_text_width(tag, 15), 20, tag, 15, RGB565(232, 136, 76));
+    }
 
-    ui_round_panel(20, 62, 760, 124, 18, card, line);
+    ui_round_panel(18, 52, 764, 92, 18, card, line);
     if (g_calc_expr[0]) {
-        calc_draw_right_text(758, 75, g_calc_expr, 30, ink, 708);
+        calc_draw_right_text(764, 58, g_calc_expr, 38, ink, 730);
     } else {
-        ui_draw_text(736, 75, "0", 30, ink);
+        int w0 = ui_text_width("0", 38);
+        ui_draw_text(764 - w0, 58, "0", 38, ink);
     }
     if (g_calc_error) {
-        calc_draw_right_text(758, 142, "算式有误，请检查", 20, errc, 708);
+        calc_draw_right_text(764, 104, "算式有误，请检查", 20, errc, 730);
     } else if (g_calc_just_eval && g_calc_result[0]) {
         char rbuf[96];
         snprintf(rbuf, sizeof(rbuf), "= %s", g_calc_result);
-        calc_draw_right_text(758, 140, rbuf, 24, accent, 708);
+        calc_draw_right_text(764, 102, rbuf, 29, accent, 730);
     } else if (g_calc_preview[0]) {
         char rbuf[96];
         snprintf(rbuf, sizeof(rbuf), "= %s", g_calc_preview);
-        calc_draw_right_text(758, 144, rbuf, 19, dim, 708);
+        calc_draw_right_text(764, 106, rbuf, 23, dim, 730);
     } else {
-        calc_draw_right_text(758, 144, "输入算式后按 = 计算", 17, dim, 708);
+        calc_draw_right_text(764, 108, "输入算式后按 = 计算", 18, dim, 730);
     }
 
     for (int i = 0; i < 25; i++) {
@@ -12373,10 +12415,13 @@ static void render_calc_page(void)
         calc_button_rect(i, &x, &y, &w, &h);
         const calc_btn_t *b = &g_calc_btns[i];
         uint16_t border = RGB565(226, 234, 246);
-        if (i == 22) border = RGB565(48, 132, 232);
-        else if (i == 0) border = RGB565(244, 196, 208);
-        else if (i == 8 || i == 13 || i == 18 || i == 23) border = RGB565(248, 216, 184);
-        ui_round_panel(x, y, w, h, 12, b->bg, border);
+        int rad = (i < 8) ? 10 : 13;
+        if (i == 12) border = RGB565(48, 132, 232);          /* = */
+        else if (i == 0) border = RGB565(244, 196, 208);     /* C */
+        else if (i == 8 || i == 9) border = RGB565(240, 172, 96); /* + - */
+        else if (i == 10 || i == 11) border = RGB565(248, 216, 184); /* × ÷ */
+        else if (i == 1 || i == 7 || i == 24) border = RGB565(214, 200, 242);
+        ui_round_panel(x, y, w, h, rad, b->bg, border);
         ui_draw_text_centered(x + w / 2, ui_text_top_center(y, h, b->font), b->label, b->font, b->fg);
     }
 }
@@ -12416,7 +12461,7 @@ static void calc_leave(const char *reason)
 static void calc_handle_tap(int x, int y)
 {
     g_last_calc_tap_ms = mono_ms();
-    if (ui_pt_in(x, y, 20, 14, 96, 38)) {
+    if (ui_pt_in(x, y, 18, 10, 100, 38)) {
         calc_leave("tap-back");
         return;
     }
@@ -12424,8 +12469,8 @@ static void calc_handle_tap(int x, int y)
         int bx, by, bw, bh;
         calc_button_rect(i, &bx, &by, &bw, &bh);
         if (!ui_pt_in(x, y, bx, by, bw, bh)) continue;
-        log_msg("calc key=%d (%s)", i, g_calc_btns[i].label);
-        calc_input_key(i);
+        log_msg("calc key=%d (%s)", g_calc_btns[i].key, g_calc_btns[i].label);
+        calc_input_key(g_calc_btns[i].key);
         render_calc_ui();
         return;
     }
