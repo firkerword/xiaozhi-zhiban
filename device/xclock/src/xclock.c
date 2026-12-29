@@ -12094,6 +12094,9 @@ static void calc_append(const char *s)
 
 /* ---------- 计算器语音播报：走 HA 控制台自然语音 TTS，后台下载后交给 sair 播放 ---------- */
 static pid_t g_calc_tts_pid = 0;
+static pid_t g_calc_pre_pid = 0;
+static char g_calc_pre_text[256] = "";
+static int g_calc_pre_pending_play = 0;
 
 static void calc_tts_cancel(void)
 {
@@ -12102,6 +12105,46 @@ static void calc_tts_cancel(void)
         waitpid(g_calc_tts_pid, NULL, WNOHANG);
         g_calc_tts_pid = 0;
     }
+}
+
+static void calc_pre_kill(void)
+{
+    if (g_calc_pre_pid > 0) {
+        kill(g_calc_pre_pid, SIGKILL);
+        waitpid(g_calc_pre_pid, NULL, WNOHANG);
+        g_calc_pre_pid = 0;
+    }
+}
+
+static void calc_pre_clear(void)
+{
+    calc_pre_kill();
+    g_calc_pre_pending_play = 0;
+    g_calc_pre_text[0] = '\0';
+    unlink("/tmp/calc_pre.mp3.tmp");
+    unlink("/tmp/calc_pre.mp3");
+}
+
+static int calc_tts_file_ok(const char *path)
+{
+    struct stat st;
+    return (stat(path, &st) == 0 && st.st_size > 200);
+}
+
+static void calc_play_mp3_file(const char *path)
+{
+    if (!path || !path[0]) return;
+    char buf[160];
+    int n = snprintf(buf, sizeof(buf), "{\"cmd\":\"play_mp3\",\"path\":\"%s\"}", path);
+    if (n <= 0 || n >= (int)sizeof(buf)) return;
+    int fd = open("/tmp/sair_cmd.json.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) return;
+    if (write(fd, buf, (size_t)n) != n) { close(fd); unlink("/tmp/sair_cmd.json.tmp"); return; }
+    close(fd);
+    if (rename("/tmp/sair_cmd.json.tmp", "/tmp/sair_cmd.json") != 0) return;
+    int spid = find_pid_by_comm("sair");
+    if (spid <= 0) spid = find_pid_by_comm("sair_main");
+    if (spid > 0) kill(spid, SIGUSR1);
 }
 
 static int calc_read_tts_base(char *out, int osz)
@@ -12189,10 +12232,9 @@ static void calc_build_speech(const char *expr, const char *result, int is_error
     }
 }
 
-static void calc_speak_text(const char *text)
+static void calc_speak_fetch(const char *text)
 {
     if (!text || !text[0]) return;
-    calc_tts_cancel();
     char base[200];
     if (calc_read_tts_base(base, sizeof(base)) != 0) return;
     char enc[768];
@@ -12217,6 +12259,83 @@ static void calc_speak_text(const char *text)
     if (p > 0) {
         g_calc_tts_pid = p;
         log_msg("calc speak: %s", text);
+    }
+}
+
+/* 每输入一个键就按预览结果预取自然语音；按 = 时命中即秒播，未完成则等预取完成再播，减少等待 */
+static void calc_prefetch_from_preview(void)
+{
+    if (!g_calc_expr[0] || !g_calc_preview[0] || g_calc_error) { calc_pre_clear(); return; }
+    char sp[256];
+    calc_build_speech(g_calc_expr, g_calc_preview, 0, sp, sizeof(sp));
+    if (!sp[0]) { calc_pre_clear(); return; }
+    if (strcmp(sp, g_calc_pre_text) == 0) return;
+    char base[200];
+    if (calc_read_tts_base(base, sizeof(base)) != 0) { calc_pre_clear(); return; }
+    calc_pre_clear();
+    char enc[768];
+    calc_url_encode(sp, enc, sizeof(enc));
+    char url[1024];
+    snprintf(url, sizeof(url), "%s%stext=%s", base, strchr(base, '?') ? "&" : "?", enc);
+    char cmd[1200];
+    snprintf(cmd, sizeof(cmd),
+             "rm -f /tmp/calc_pre.mp3.tmp; /usr/bin/wget -q -T 15 -O /tmp/calc_pre.mp3.tmp '%s' && "
+             "mv /tmp/calc_pre.mp3.tmp /tmp/calc_pre.mp3",
+             url);
+    snprintf(g_calc_pre_text, sizeof(g_calc_pre_text), "%s", sp);
+    pid_t p = fork();
+    if (p == 0) {
+        int nullfd = open("/dev/null", O_RDWR);
+        if (nullfd >= 0) { dup2(nullfd, 0); dup2(nullfd, 1); dup2(nullfd, 2); close(nullfd); }
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    if (p > 0) g_calc_pre_pid = p;
+    else g_calc_pre_text[0] = '\0';
+}
+
+static void calc_speak_text(const char *text)
+{
+    if (!text || !text[0]) return;
+    calc_tts_cancel();
+    int same_pre = (g_calc_pre_text[0] && strcmp(text, g_calc_pre_text) == 0);
+    if (same_pre) {
+        if (calc_tts_file_ok("/tmp/calc_pre.mp3")) {
+            calc_pre_kill();
+            calc_play_mp3_file("/tmp/calc_pre.mp3");
+            log_msg("calc speak(pre): %s", text);
+            return;
+        }
+        if (g_calc_pre_pid > 0) {
+            g_calc_pre_pending_play = 1;
+            log_msg("calc speak(wait-pre): %s", text);
+            return;
+        }
+    }
+    calc_pre_clear();
+    calc_speak_fetch(text);
+}
+
+/* ST_CALC 主循环每 50ms 调用：回收预取子进程，并在预取完成后立即播放 */
+static void calc_tts_tick(void)
+{
+    if (g_calc_pre_pid > 0) {
+        pid_t r = waitpid(g_calc_pre_pid, NULL, WNOHANG);
+        if (r == g_calc_pre_pid) g_calc_pre_pid = 0;
+    }
+    if (!g_calc_pre_pending_play) return;
+    if (calc_tts_file_ok("/tmp/calc_pre.mp3")) {
+        g_calc_pre_pending_play = 0;
+        calc_pre_kill();
+        calc_play_mp3_file("/tmp/calc_pre.mp3");
+        log_msg("calc speak(pre-ready)");
+    } else if (g_calc_pre_pid == 0) {
+        char txt[256];
+        snprintf(txt, sizeof(txt), "%s", g_calc_pre_text);
+        g_calc_pre_pending_play = 0;
+        g_calc_pre_text[0] = '\0';
+        unlink("/tmp/calc_pre.mp3.tmp");
+        if (txt[0]) calc_speak_fetch(txt);
     }
 }
 
@@ -12606,6 +12725,7 @@ static void calc_leave(const char *reason)
 {
     if (g_state != ST_CALC) return;
     calc_tts_cancel();
+    calc_pre_clear();
     g_abs_tap_ready = 0;
     g_tap_pending = 0;
     g_abs_tap_armed = 0;
@@ -12630,10 +12750,15 @@ static void calc_handle_tap(int x, int y)
         int bx, by, bw, bh;
         calc_button_rect(i, &bx, &by, &bw, &bh);
         if (!ui_pt_in(x, y, bx, by, bw, bh)) continue;
-        log_msg("calc key=%d (%s)", g_calc_btns[i].key, g_calc_btns[i].label);
-        if (g_calc_btns[i].key != 22) calc_tts_cancel();
-        calc_input_key(g_calc_btns[i].key);
+        int key = g_calc_btns[i].key;
+        log_msg("calc key=%d (%s)", key, g_calc_btns[i].label);
+        if (key != 22) {
+            calc_tts_cancel();
+            g_calc_pre_pending_play = 0;
+        }
+        calc_input_key(key);
         render_calc_ui();
+        if (key != 22) calc_prefetch_from_preview();
         return;
     }
 }
@@ -20740,6 +20865,7 @@ int main(int argc, char **argv)
             }
             wait_for_events(50);
         } else if (g_state == ST_CALC) {
+            calc_tts_tick();
             if (g_abs_tap_ready) {
                 int tx = g_abs_tap_x, ty = g_abs_tap_y;
                 g_abs_tap_ready = 0;
