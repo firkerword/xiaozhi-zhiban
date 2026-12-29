@@ -3497,6 +3497,8 @@ static void process_pending_wakeup(app_context_t *app)
         return;
     }
     app->pending_wakeup = 0;
+    /* 取消进行中的点歌后台下载，避免用户开始新对话后旧歌曲突然起播 */
+    mcp_music_cancel_pending_download();
     /* 唤醒小智时先停掉正在播放的歌曲/提示音并取消待播，避免歌声盖住对话 */
     if (platform_media_is_playing() || platform_song_has_pending())
     {
@@ -4284,6 +4286,8 @@ int main(int argc, char *argv[])
         app->mcp_initialized = 1;
         mcp_handler_set_send_cb(&app->mcp, mcp_send_handler, app);
         PLOG_I("INIT", "mcp_handler_init 成功");
+        /* 恢复上次保存的系统音量(音频服务启动后默认回到 0，不恢复会出现“重启后声音没了”) */
+        sys_volume_restore_saved(&app->mcp);
     }
     else
     {
@@ -4714,6 +4718,8 @@ int main(int argc, char *argv[])
             {
                 last_slow_check_ms = now_ms;
                 api_server_check_commands();
+                if (app->mcp_initialized)
+                    sys_volume_sync_tick(&app->mcp); /* 物理音量键/原厂界面改音量后同步落盘 */
                 use_limit_tick(); /* 空闲态跨日解锁(达限锁自锁事故 2026-10-09) */
                 {
                     xiaozhi_state_t _st = state_machine_get_state(&app->sm);

@@ -21,6 +21,7 @@
 #include "display_ctrl.h"
 #include "tls_transport.h"
 #include "applib_api.h"
+#include "mcp_handler.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -463,10 +464,9 @@ void api_server_check_commands(void)
             int val = -1;
             if (parse_json_int(buf, "volume", &val) == 0 && val >= 0 && val <= 40)
             {
-                if (g_app.mcp.sound_set_sys_volume)
+                if (sys_volume_set_level(&g_app.mcp, val) >= 0)
                 {
-                    g_app.mcp.sound_set_sys_volume(val);
-                    PLOG_I(TAG, "volume=%d 已设置(原生音量)", val);
+                    PLOG_I(TAG, "volume=%d 已设置(原生音量, 持久化)", val);
                     api_server_write_config();
                 }
                 else

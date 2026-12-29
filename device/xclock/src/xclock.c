@@ -14428,6 +14428,8 @@ static void leave_radio_screen(const char *reason)
  * 播放由 sair 的 music_player 通道完成（/tmp/sair_cmd.json + /tmp/sair_media.json）。 */
 #define MUSIC_SAIR_CMD_FILE    "/tmp/sair_cmd.json"
 #define MUSIC_SAIR_STATUS_FILE "/tmp/sair_media.json"
+/* 语音点歌异步下载标记：sair 下载完成后起播，xclock 看到标记且歌曲在播时自动进播放器 */
+#define VOICE_SONG_MARKER "/tmp/sair_voice_song"
 #define MUSIC_MAX_TRACKS       128
 #define MUSIC_MAX_LRC          80
 #define MUSIC_ROW_H            38
@@ -16511,6 +16513,7 @@ static int enter_music(void)
         set_key_backlight(1);
     }
     g_state = ST_MUSIC;
+    unlink(VOICE_SONG_MARKER);
     g_music_from_screen_off = from_screen_off;
     g_music_from_home = from_home;
     g_music_from_clock = from_clock;
@@ -16564,6 +16567,32 @@ static int enter_music(void)
     log_msg("enter MUSIC queue=%d (HA=%d TF=%d) playing=%d title=%s mode=%s",
             g_music_track_n, g_music_ha_n, g_music_tf_cache_n, g_music_playing, g_music_title,
             music_mode_name(g_music_mode));
+    return 0;
+}
+
+/* 语音点歌改为后台下载后，歌曲可能在语音结束几秒后才起播：
+ * 只在存在 sair 标记(本次是语音点歌)且确实在播放时才自动切入播放器，
+ * 不会影响用户从播放器手动退出到时钟后继续后台听歌。 */
+static uint64_t g_voice_song_check_ms = 0;
+static int maybe_enter_music_for_voice_song(uint64_t now)
+{
+    if (now - g_voice_song_check_ms < 500) return 0;
+    g_voice_song_check_ms = now;
+    struct stat mst;
+    if (stat(VOICE_SONG_MARKER, &mst) != 0) return 0;
+    if (time(NULL) - mst.st_mtime > 120) {
+        unlink(VOICE_SONG_MARKER);
+        return 0;
+    }
+    if (!g_sair_idle || !music_plugin_ready() || !music_song_playing_now()) return 0;
+    int mr = enter_music();
+    if (mr == 0) {
+        g_voice_end_ms = 0;
+        log_msg("enter MUSIC (voice-song-ready)");
+        load_config();
+        return 1;
+    }
+    if (mr == -2) g_voice_song_check_ms = 0;
     return 0;
 }
 
@@ -19310,6 +19339,7 @@ int main(int argc, char **argv)
                     continue;
                 }
             }
+            if (maybe_enter_music_for_voice_song(now)) continue;
             wait_for_events((g_pwr_low || g_pwr_critical) ? 500 : (((int)g_cfg.style == STYLE_PIXEL) ? 40 : (((int)g_cfg.style == STYLE_FLIP && flip_anim_active(now)) ? 35 : (((int)g_cfg.style == STYLE_LED) ? 50 : (((int)g_cfg.style == STYLE_AQUARIUM) ? 100 : 100)))));
         } else if (g_state == ST_HOME) {
             if (g_web_show_request) {
@@ -20481,6 +20511,7 @@ int main(int argc, char **argv)
             wait_for_events(50);
         } else { /* ST_SCREEN_OFF */
             int manual_wake = (input_event || key_input || g_tap_pending || g_abs_tap_ready);
+            if (!g_sleep_active && !manual_wake && maybe_enter_music_for_voice_song(now)) continue;
             if (g_sleep_active) {
                 if (!manual_wake) {
                     g_tap_pending = 0;

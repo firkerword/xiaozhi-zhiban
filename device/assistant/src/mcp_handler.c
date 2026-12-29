@@ -28,6 +28,7 @@
 #include <strings.h>
 #include <time.h>
 #include <poll.h>
+#include <pthread.h>
 #include <linux/input.h>
 #include <sys/socket.h>
 #include <sys/time.h>
@@ -207,53 +208,153 @@ static int read_proc_int(const char *path, const char *key)
     return val;
 }
 
-static int inject_key_event(int key_code)
+/* ======================= 系统音量(0-40, 对应 0-100%) =======================
+ * 语音调音量统一走原生 sound 库并读回实际值，不再注入物理音量键：
+ *  - 注入按键在桌面/音乐界面由 xclock 按 +2 处理，在语音界面由原厂服务按 +4 处理，
+ *    步进不一致，而且工具返回值只是假设值，模型会反复调用直到卡住；
+ *  - 音频服务重启后系统音量会回到 0，持久化到 clock/volume.conf 启动恢复。 */
+#define SYS_VOLUME_MAX 40
+#define SYS_VOLUME_CONF "/var/upgrade/clock/volume.conf"
+
+static pthread_mutex_t g_sys_vol_mu = PTHREAD_MUTEX_INITIALIZER;
+static int g_sys_vol_known = -1;
+
+static int sys_volume_pct(int level)
 {
-    int fd = open("/dev/input/event2", O_WRONLY | O_NONBLOCK);
-    if (fd < 0)
-    {
-        PLOG_W("MCP", "inject_key: 打开/dev/input/event2失败: %m");
-        return -1;
-    }
-    struct input_event ev;
-    memset(&ev, 0, sizeof(ev));
-    gettimeofday(&ev.time, NULL);
-    ev.type = EV_KEY;
-    ev.code = key_code;
-    ev.value = 1;
-    write(fd, &ev, sizeof(ev));
-    memset(&ev, 0, sizeof(ev));
-    gettimeofday(&ev.time, NULL);
-    ev.type = EV_SYN;
-    ev.code = SYN_REPORT;
-    ev.value = 0;
-    write(fd, &ev, sizeof(ev));
-    memset(&ev, 0, sizeof(ev));
-    gettimeofday(&ev.time, NULL);
-    ev.type = EV_KEY;
-    ev.code = key_code;
-    ev.value = 0;
-    write(fd, &ev, sizeof(ev));
-    memset(&ev, 0, sizeof(ev));
-    gettimeofday(&ev.time, NULL);
-    ev.type = EV_SYN;
-    ev.code = SYN_REPORT;
-    ev.value = 0;
-    write(fd, &ev, sizeof(ev));
-    close(fd);
-    return 0;
+    if (level < 0) return 0;
+    if (level > SYS_VOLUME_MAX) level = SYS_VOLUME_MAX;
+    return (level * 100 + SYS_VOLUME_MAX / 2) / SYS_VOLUME_MAX;
 }
 
-static int inject_key_repeat(int key_code, int count)
+static void sys_volume_save_locked(int level)
 {
-    for (int i = 0; i < count; i++)
+    if (level < 0) return;
+    if (level > SYS_VOLUME_MAX) level = SYS_VOLUME_MAX;
+    FILE *f = fopen(SYS_VOLUME_CONF, "w");
+    if (!f) return;
+    fprintf(f, "%d\n", level);
+    fclose(f);
+}
+
+static int sys_volume_read_locked(mcp_handler_t *mcp)
+{
+    if (!mcp || !mcp->sound_get_sys_volume) return -1;
+    int v = mcp->sound_get_sys_volume();
+    if (v < 0) return -1;
+    if (v > SYS_VOLUME_MAX) v = SYS_VOLUME_MAX;
+    return v;
+}
+
+int sys_volume_get(mcp_handler_t *mcp)
+{
+    pthread_mutex_lock(&g_sys_vol_mu);
+    int v = sys_volume_read_locked(mcp);
+    if (v >= 0) g_sys_vol_known = v;
+    pthread_mutex_unlock(&g_sys_vol_mu);
+    return v;
+}
+
+int sys_volume_set_level(mcp_handler_t *mcp, int level)
+{
+    if (level < 0) level = 0;
+    if (level > SYS_VOLUME_MAX) level = SYS_VOLUME_MAX;
+    pthread_mutex_lock(&g_sys_vol_mu);
+    int ret = -1;
+    if (mcp && mcp->sound_set_sys_volume)
+        ret = mcp->sound_set_sys_volume(level);
+    int actual = sys_volume_read_locked(mcp);
+    if (actual < 0) actual = (ret == 0) ? level : g_sys_vol_known;
+    if (actual >= 0 && actual != g_sys_vol_known)
     {
-        if (inject_key_event(key_code) < 0)
-            return -1;
-        if (i < count - 1)
-            usleep(80000);
+        g_sys_vol_known = actual;
+        sys_volume_save_locked(actual);
     }
-    PLOG_I("MCP", "inject_key_repeat: code=%d count=%d", key_code, count);
+    pthread_mutex_unlock(&g_sys_vol_mu);
+    PLOG_I("VOL", "set level %d -> actual=%d (%d%%) ret=%d", level, actual, sys_volume_pct(actual), ret);
+    return actual;
+}
+
+int sys_volume_set_percent(mcp_handler_t *mcp, int percent)
+{
+    if (percent < 0) percent = 0;
+    if (percent > 100) percent = 100;
+    int level = (percent * SYS_VOLUME_MAX + 50) / 100;
+    return sys_volume_set_level(mcp, level);
+}
+
+void sys_volume_restore_saved(mcp_handler_t *mcp)
+{
+    if (!mcp || !mcp->sound_set_sys_volume) return;
+    pthread_mutex_lock(&g_sys_vol_mu);
+    int saved = -1;
+    FILE *f = fopen(SYS_VOLUME_CONF, "r");
+    if (f)
+    {
+        if (fscanf(f, "%d", &saved) != 1) saved = -1;
+        fclose(f);
+    }
+    if (saved >= 0 && saved <= SYS_VOLUME_MAX)
+    {
+        mcp->sound_set_sys_volume(saved);
+        int actual = sys_volume_read_locked(mcp);
+        if (actual < 0) actual = saved;
+        g_sys_vol_known = actual;
+        PLOG_I("VOL", "restore saved volume=%d -> actual=%d (%d%%)", saved, actual, sys_volume_pct(actual));
+    }
+    else
+    {
+        int cur = sys_volume_read_locked(mcp);
+        if (cur >= 0)
+        {
+            g_sys_vol_known = cur;
+            sys_volume_save_locked(cur);
+            PLOG_I("VOL", "no saved volume, init from native=%d (%d%%)", cur, sys_volume_pct(cur));
+        }
+    }
+    pthread_mutex_unlock(&g_sys_vol_mu);
+}
+
+/* 主循环低频同步：物理音量键/原厂界面直接改原生音量时，把最新值落盘 */
+void sys_volume_sync_tick(mcp_handler_t *mcp)
+{
+    if (!mcp || !mcp->sound_get_sys_volume) return;
+    pthread_mutex_lock(&g_sys_vol_mu);
+    int cur = sys_volume_read_locked(mcp);
+    if (cur >= 0 && cur != g_sys_vol_known)
+    {
+        PLOG_I("VOL", "external volume change %d -> %d (%d%%), persist", g_sys_vol_known, cur, sys_volume_pct(cur));
+        g_sys_vol_known = cur;
+        sys_volume_save_locked(cur);
+    }
+    pthread_mutex_unlock(&g_sys_vol_mu);
+}
+
+static int sys_volume_step(mcp_handler_t *mcp, int delta, int *out_before, int *out_after)
+{
+    pthread_mutex_lock(&g_sys_vol_mu);
+    int cur = sys_volume_read_locked(mcp);
+    if (cur < 0)
+    {
+        pthread_mutex_unlock(&g_sys_vol_mu);
+        return -1;
+    }
+    int want = cur + delta;
+    if (want < 0) want = 0;
+    if (want > SYS_VOLUME_MAX) want = SYS_VOLUME_MAX;
+    int ret = -1;
+    if (want != cur && mcp->sound_set_sys_volume)
+        ret = mcp->sound_set_sys_volume(want);
+    int actual = sys_volume_read_locked(mcp);
+    if (actual < 0) actual = (ret == 0) ? want : cur;
+    if (actual != g_sys_vol_known)
+    {
+        g_sys_vol_known = actual;
+        sys_volume_save_locked(actual);
+    }
+    pthread_mutex_unlock(&g_sys_vol_mu);
+    if (out_before) *out_before = cur;
+    if (out_after) *out_after = actual;
+    PLOG_I("VOL", "step %+d: %d -> %d (%d%% -> %d%%)", delta, cur, actual, sys_volume_pct(cur), sys_volume_pct(actual));
     return 0;
 }
 
@@ -265,48 +366,28 @@ int mcp_handler_try_voice_command(mcp_handler_t *mcp, const char *word)
 
     if (strcmp(word, "sheng yin da yi dian") == 0)
     {
-        int vol = mcp->sound_get_sys_volume ? mcp->sound_get_sys_volume() : 0;
-        int steps = (vol < 40) ? 2 : 0;
-        int ret = -1;
-        if (steps > 0)
-            ret = inject_key_repeat(INJECT_KEY_VOLUP, steps);
-        if (ret < 0 && mcp->sound_set_sys_volume && vol < 40)
-            mcp->sound_set_sys_volume(vol + 2);
-        PLOG_I("VOICE", "??+: vol=%d steps=%d ret=%d", vol, steps, ret);
+        int b = -1, a = -1;
+        if (sys_volume_step(mcp, 2, &b, &a) == 0)
+            PLOG_I("VOICE", "volume+ %d -> %d", b, a);
         return 1;
     }
     if (strcmp(word, "sheng yin xiao yi dian") == 0)
     {
-        int vol = mcp->sound_get_sys_volume ? mcp->sound_get_sys_volume() : 0;
-        int steps = (vol > 0) ? 2 : 0;
-        int ret = -1;
-        if (steps > 0)
-            ret = inject_key_repeat(INJECT_KEY_VOLDOWN, steps);
-        if (ret < 0 && mcp->sound_set_sys_volume && vol > 0)
-            mcp->sound_set_sys_volume(vol - 2);
-        PLOG_I("VOICE", "??-: vol=%d steps=%d ret=%d", vol, steps, ret);
+        int b = -1, a = -1;
+        if (sys_volume_step(mcp, -2, &b, &a) == 0)
+            PLOG_I("VOICE", "volume- %d -> %d", b, a);
         return 1;
     }
     if (strcmp(word, "sheng yin tiao dao zui da") == 0)
     {
-        if (mcp->sound_set_sys_volume)
-        {
-            mcp->sound_set_sys_volume(40);
-            PLOG_I("VOICE", "volume set to max (40)");
-        }
-        else
-            PLOG_W("VOICE", "volume max failed: sound_set_sys_volume unavailable");
+        int a = sys_volume_set_level(mcp, 40);
+        PLOG_I("VOICE", "volume max -> %d", a);
         return 1;
     }
     if (strcmp(word, "sheng yin tiao dao zui xiao") == 0)
     {
-        if (mcp->sound_set_sys_volume)
-        {
-            mcp->sound_set_sys_volume(0);
-            PLOG_I("VOICE", "volume set to min (0)");
-        }
-        else
-            PLOG_W("VOICE", "volume min failed: sound_set_sys_volume unavailable");
+        int a = sys_volume_set_level(mcp, 0);
+        PLOG_I("VOICE", "volume min -> %d", a);
         return 1;
     }
     return 0;
@@ -855,20 +936,27 @@ static int music_http_get_text(const char *url, char *out, int outsz)
 }
 
 /* 下载歌曲到闪存缓存文件（流式写盘，不在内存里放大文件） */
-static int music_http_download(const char *url, const char *out_path)
+static int music_http_download(const char *url, const char *out_path, unsigned int gen)
 {
     char host[128], path[512];
     int port = 80;
     if (music_parse_url(url, host, sizeof(host), &port, path, sizeof(path)) != 0) return -1;
     int fd = music_tcp_connect(host, port, 2500);
     if (fd < 0) return -1;
+    {
+        /* 下载在后台线程进行，仍给 read 设超时，避免 HA 卡住时线程永久挂起 */
+        struct timeval rtv;
+        rtv.tv_sec = 15;
+        rtv.tv_usec = 0;
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &rtv, sizeof(rtv));
+    }
     if (music_http_send_get(fd, host, path) != 0)
     {
         close(fd);
         return -1;
     }
-    char tmp[256];
-    snprintf(tmp, sizeof(tmp), "%s.tmp", out_path);
+    char tmp[280];
+    snprintf(tmp, sizeof(tmp), "%s.tmp.%u", out_path, gen);
     int ofd = -1, hlen = 0, body = 0, status_ok = 0, complete = 0, total = 0;
     char hdr[2048];
     unsigned char rbuf[2048];
@@ -1149,6 +1237,94 @@ static int music_ha_lookup(const char *base, const char *query, char *title, int
     return 0;
 }
 
+/* 语音点歌自动进播放器标记：异步下载期间由 sair 写入，xclock 看到标记且歌曲起播后
+ * 自动切到播放器界面；进播放器/取消/失败时删除。 */
+#define MUSIC_VOICE_AUTO_FILE "/tmp/sair_voice_song"
+
+static pthread_mutex_t g_music_dl_mu = PTHREAD_MUTEX_INITIALIZER;
+static unsigned int g_music_dl_gen = 0;
+static char g_music_dl_path[256] = "";
+
+static uint64_t music_dl_now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)ts.tv_nsec / 1000000u;
+}
+
+static void music_voice_auto_mark(const char *title)
+{
+    FILE *f = fopen(MUSIC_VOICE_AUTO_FILE, "w");
+    if (!f) return;
+    fprintf(f, "%lld %s\n", (long long)time(NULL), title ? title : "");
+    fclose(f);
+}
+
+static void music_voice_auto_clear(void)
+{
+    unlink(MUSIC_VOICE_AUTO_FILE);
+}
+
+void mcp_music_cancel_pending_download(void)
+{
+    pthread_mutex_lock(&g_music_dl_mu);
+    g_music_dl_gen++;
+    g_music_dl_path[0] = '\0';
+    pthread_mutex_unlock(&g_music_dl_mu);
+    music_voice_auto_clear();
+}
+
+typedef struct
+{
+    unsigned int gen;
+    char url[1024];
+    char cache_path[256];
+    char title[128];
+} music_dl_job_t;
+
+/* 后台下载线程：不阻塞云端对话回合，下载完成后在 Idle 态自动起播 */
+static void *music_download_thread(void *arg)
+{
+    music_dl_job_t *job = (music_dl_job_t *)arg;
+    uint64_t t0 = music_dl_now_ms();
+    PLOG_I("MUSIC", "async download start: %s gen=%u", job->title, job->gen);
+    int rc = music_http_download(job->url, job->cache_path, job->gen);
+    uint64_t ms = music_dl_now_ms() - t0;
+    int queued = 0, dropped = 0, failed = 0;
+    pthread_mutex_lock(&g_music_dl_mu);
+    if (job->gen == g_music_dl_gen)
+    {
+        if (rc == 0)
+        {
+            platform_song_queue(job->cache_path, job->title);
+            queued = 1;
+        }
+        else
+        {
+            failed = 1;
+            music_voice_auto_clear();
+        }
+    }
+    else
+    {
+        dropped = 1;
+        if (rc == 0 && strcmp(job->cache_path, g_music_dl_path) != 0)
+            unlink(job->cache_path);
+    }
+    pthread_mutex_unlock(&g_music_dl_mu);
+    if (queued)
+        PLOG_I("MUSIC", "async download done in %llums, queued: %s (%s)",
+               (unsigned long long)ms, job->title, job->cache_path);
+    else if (failed)
+        PLOG_W("MUSIC", "async download failed in %llums: %s (%s)",
+               (unsigned long long)ms, job->title, job->url);
+    else if (dropped)
+        PLOG_I("MUSIC", "async download stale gen=%u (cur=%u), discarded: %s",
+               job->gen, g_music_dl_gen, job->title);
+    free(job);
+    return NULL;
+}
+
 static int music_tool_sing(const char *args, size_t alen, char *result, int result_size)
 {
     char query[128] = "", title[128] = "";
@@ -1161,6 +1337,7 @@ static int music_tool_sing(const char *args, size_t alen, char *result, int resu
     if (music_local_find(query, random_pick, local_path, sizeof(local_path), title, sizeof(title)))
     {
         platform_song_queue(local_path, title);
+        music_voice_auto_mark(title);
         snprintf(result, result_size, "好的，马上播放《%s》", title);
         PLOG_I("MUSIC", "local sing: %s (%s)", title, local_path);
         return 0;
@@ -1174,25 +1351,51 @@ static int music_tool_sing(const char *args, size_t alen, char *result, int resu
             mkdir(MUSIC_CACHE_DIR, 0755);
             char cache_path[256];
             snprintf(cache_path, sizeof(cache_path), "%s/%s.mp3", MUSIC_CACHE_DIR, id);
-            /* 下载前先清掉旧缓存/残留临时文件，保证有足够闪存空间 */
+            /* 新请求生效：旧的下载线程结果作废；清理旧缓存/残留临时文件腾出空间 */
+            pthread_mutex_lock(&g_music_dl_mu);
+            g_music_dl_gen++;
+            unsigned int gen = g_music_dl_gen;
+            snprintf(g_music_dl_path, sizeof(g_music_dl_path), "%s", cache_path);
+            pthread_mutex_unlock(&g_music_dl_mu);
             music_cache_keep_only(cache_path);
             struct stat st;
-            if (!(stat(cache_path, &st) == 0 && st.st_size > 200))
+            if (stat(cache_path, &st) == 0 && st.st_size > 200)
             {
-                char url[1024];
-                snprintf(url, sizeof(url), "%s%s", base, ha_path);
-                PLOG_I("MUSIC", "download from HA: %s -> %s", url, cache_path);
-                if (music_http_download(url, cache_path) != 0)
+                platform_song_queue(cache_path, title);
+                music_voice_auto_mark(title);
+                snprintf(result, result_size, "好的，马上播放《%s》", title);
+                PLOG_I("MUSIC", "HA sing cached: %s (%s)", title, cache_path);
+                return 0;
+            }
+            char url[1024];
+            snprintf(url, sizeof(url), "%s%s", base, ha_path);
+            music_dl_job_t *job = (music_dl_job_t *)calloc(1, sizeof(*job));
+            if (job)
+            {
+                job->gen = gen;
+                snprintf(job->url, sizeof(job->url), "%s", url);
+                snprintf(job->cache_path, sizeof(job->cache_path), "%s", cache_path);
+                snprintf(job->title, sizeof(job->title), "%s", title);
+                music_voice_auto_mark(title);
+                pthread_t tid;
+                pthread_attr_t attr;
+                pthread_attr_init(&attr);
+                pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+                pthread_attr_setstacksize(&attr, 32 * 1024);
+                int pr = pthread_create(&tid, &attr, music_download_thread, job);
+                pthread_attr_destroy(&attr);
+                if (pr == 0)
                 {
-                    snprintf(result, result_size, "《%s》下载失败或文件超过1.6MB，请检查 HA 小智控制台", title);
-                    PLOG_W("MUSIC", "download failed: %s", url);
+                    /* 立即返回，不让慢速下载卡住语音回合；下载完成后自动起播 */
+                    snprintf(result, result_size, "好的，正在准备《%s》，马上播放", title);
+                    PLOG_I("MUSIC", "HA sing async start: %s gen=%u url=%s", title, gen, url);
                     return 0;
                 }
+                free(job);
             }
-            music_cache_keep_only(cache_path);
-            platform_song_queue(cache_path, title);
-            snprintf(result, result_size, "好的，马上播放《%s》", title);
-            PLOG_I("MUSIC", "HA sing: %s (%s)", title, cache_path);
+            music_voice_auto_clear();
+            snprintf(result, result_size, "《%s》下载任务创建失败，请稍后再试", title);
+            PLOG_W("MUSIC", "async download thread create failed: %s", url);
             return 0;
         }
     }
@@ -1222,6 +1425,7 @@ int music_api_play(const char *query, char *result, int result_size)
 
 static int music_tool_stop(char *result, int result_size)
 {
+    mcp_music_cancel_pending_download();
     platform_song_cancel();
     platform_media_stop();
     snprintf(result, result_size, "好的，已停止唱歌");
@@ -1234,9 +1438,7 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
     /* 获取设备状态：音量、亮度、充电状态、电池、CPU负载、内存 */
     if (strcmp(name, "self.get_device_status") == 0)
     {
-        int vol = 0, charge_st = 0, battery = 0;
-        if (mcp->sound_get_sys_volume)
-            vol = mcp->sound_get_sys_volume();
+        int vol = sys_volume_get(mcp), charge_st = 0, battery = 0;
         if (mcp->power_get_charge_status)
             mcp->power_get_charge_status(&charge_st);
         if (mcp->power_get_battery_cap)
@@ -1258,11 +1460,11 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
             *sp = '\0';
 
         int mem_used_kb = (mem_total > 0 && mem_free >= 0) ? (mem_total - mem_free - (cached > 0 ? cached : 0)) : 0;
-        int vol_pct = (vol >= 0 && vol <= 40) ? vol * 100 / 40 : 0;
+        int vol_pct = (vol >= 0) ? (vol * 100 + 20) / 40 : 0;
 
         snprintf(result, result_size,
-                 "volume=%d%% charging=%s battery=%d%% cpu_load=%s mem_used=%dKB mem_free=%dKB mem_total=%dKB",
-                 vol_pct, charge_st ? "yes" : "no", battery,
+                 "volume=%d%% (level %d/40) charging=%s battery=%d%% cpu_load=%s mem_used=%dKB mem_free=%dKB mem_total=%dKB",
+                 vol_pct, vol >= 0 ? vol : 0, charge_st ? "yes" : "no", battery,
                  loadbuf[0] ? loadbuf : "N/A",
                  mem_used_kb, mem_free >= 0 ? mem_free : 0, mem_total >= 0 ? mem_total : 0);
         return 0;
@@ -1270,45 +1472,71 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
 
     if (strcmp(name, "self.audio_speaker.volume_up") == 0)
     {
-        int vol = 0;
-        if (mcp->sound_get_sys_volume)
-            vol = mcp->sound_get_sys_volume();
-        int steps = (vol < 40) ? 2 : 0;
-        int ret = -1;
-        if (steps > 0)
-            ret = inject_key_repeat(INJECT_KEY_VOLUP, steps);
-        if (ret < 0 && mcp->sound_set_sys_volume && vol < 40)
+        int before = -1, after = -1;
+        if (sys_volume_step(mcp, 2, &before, &after) != 0)
         {
-            mcp->sound_set_sys_volume(vol + 2);
-            PLOG_I("MCP", "volume_up: 按键注入失败, 后备sound_set %d->%d", vol, vol + 2);
+            snprintf(result, result_size, "volume control unavailable");
+            return -1;
         }
+        if (after >= 40)
+            snprintf(result, result_size, "volume up: %d%% -> %d%% (level %d/40); already at maximum, do NOT call volume_up again",
+                     sys_volume_pct(before), sys_volume_pct(after), after);
         else
-        {
-            PLOG_I("MCP", "volume_up: 按键注入%d步 (vol=%d)", steps, vol);
-        }
-        snprintf(result, result_size, "volume up (%d->%d)", vol, vol < 40 ? vol + 2 : vol);
+            snprintf(result, result_size, "volume up: %d%% -> %d%% (level %d/40 -> %d/40)",
+                     sys_volume_pct(before), sys_volume_pct(after), before, after);
+        PLOG_I("MCP", "volume_up: %d -> %d", before, after);
         return 0;
     }
 
     if (strcmp(name, "self.audio_speaker.volume_down") == 0)
     {
-        int vol = 0;
-        if (mcp->sound_get_sys_volume)
-            vol = mcp->sound_get_sys_volume();
-        int steps = (vol > 0) ? 2 : 0;
-        int ret = -1;
-        if (steps > 0)
-            ret = inject_key_repeat(INJECT_KEY_VOLDOWN, steps);
-        if (ret < 0 && mcp->sound_set_sys_volume && vol > 0)
+        int before = -1, after = -1;
+        if (sys_volume_step(mcp, -2, &before, &after) != 0)
         {
-            mcp->sound_set_sys_volume(vol - 2);
-            PLOG_I("MCP", "volume_down: 按键注入失败, 后备sound_set %d->%d", vol, vol - 2);
+            snprintf(result, result_size, "volume control unavailable");
+            return -1;
+        }
+        if (after <= 0)
+            snprintf(result, result_size, "volume down: %d%% -> %d%% (level %d/40); already at minimum, do NOT call volume_down again",
+                     sys_volume_pct(before), sys_volume_pct(after), after);
+        else
+            snprintf(result, result_size, "volume down: %d%% -> %d%% (level %d/40 -> %d/40)",
+                     sys_volume_pct(before), sys_volume_pct(after), before, after);
+        PLOG_I("MCP", "volume_down: %d -> %d", before, after);
+        return 0;
+    }
+
+    if (strcmp(name, "self.audio_speaker.set_volume") == 0 ||
+        strcmp(name, "self.audio_speaker.volume_set") == 0)
+    {
+        long long pct = -1, level = -1, volume = -1;
+        int after = -1;
+        if (json_object_get_int64(args_json, args_len, "percent", &pct) == 1 ||
+            json_object_get_int64(args_json, args_len, "volume", &volume) == 1)
+        {
+            if (pct < 0 && volume >= 0) pct = volume;
+            if (pct < 0) pct = 0;
+            if (pct > 100) pct = 100;
+            after = sys_volume_set_percent(mcp, (int)pct);
+        }
+        else if (json_object_get_int64(args_json, args_len, "level", &level) == 1)
+        {
+            if (level < 0) level = 0;
+            if (level > 40) level = 40;
+            after = sys_volume_set_level(mcp, (int)level);
         }
         else
         {
-            PLOG_I("MCP", "volume_down: 按键注入%d步 (vol=%d)", steps, vol);
+            snprintf(result, result_size, "missing percent (0-100)");
+            return -1;
         }
-        snprintf(result, result_size, "volume down (%d->%d)", vol, vol > 0 ? vol - 2 : vol);
+        if (after < 0)
+        {
+            snprintf(result, result_size, "volume control unavailable");
+            return -1;
+        }
+        snprintf(result, result_size, "volume set to %d%% (level %d/40)", sys_volume_pct(after), after);
+        PLOG_I("MCP", "set_volume: percent=%lld level=%lld -> %d", pct, level, after);
         return 0;
     }
 
@@ -1508,17 +1736,15 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
     /* 获取系统信息 */
     if (strcmp(name, "self.get_system_info") == 0)
     {
-        int vol = 0, charge_st = 0, battery = 0;
-        if (mcp->sound_get_sys_volume)
-            vol = mcp->sound_get_sys_volume();
+        int vol = sys_volume_get(mcp), charge_st = 0, battery = 0;
         if (mcp->power_get_charge_status)
             mcp->power_get_charge_status(&charge_st);
         if (mcp->power_get_battery_cap)
             battery = mcp->power_get_battery_cap();
 
         snprintf(result, result_size,
-                 "xiaozhi-assistant P5 | vol=%d/40 chg=%d bat=%d%%",
-                 vol, charge_st, battery);
+                 "xiaozhi-assistant P5 | vol=%d%% (%d/40) chg=%d bat=%d%%",
+                 vol >= 0 ? (vol * 100 + 20) / 40 : 0, vol >= 0 ? vol : 0, charge_st, battery);
         return 0;
     }
 
@@ -1578,8 +1804,9 @@ static int exec_tool(mcp_handler_t *mcp, const char *name, const char *args_json
                  "3.self.stop_song - Stop the playing song (别唱了/停/停止唱歌); "
                  "4.self.get_gravity - Gravity/accelerometer state and shake count (重力感应/摇晃/姿势); "
                  "5.self.get_device_status - Get device status (volume%%,battery,CPU,memory); "
-                 "5.self.audio_speaker.volume_up - Increase volume by one step (shows native volume bar); "
-                 "6.self.audio_speaker.volume_down - Decrease volume by one step (shows native volume bar); "
+                 "5.self.audio_speaker.set_volume percent - Set absolute volume percent 0-100; "
+                 "6.self.audio_speaker.volume_up - Increase volume by 5%% one step; "
+                 "7.self.audio_speaker.volume_down - Decrease volume by 5%% one step; "
                  "4.self.get_system_info - Get system info; "
                  "5.self.clean_junk - Clean temp files and drop caches; "
                  "6.self.get_mcp_tools - List all MCP tools; "
@@ -1693,8 +1920,9 @@ void mcp_handler_process_message(mcp_handler_t *mcp, const char *json, size_t le
                                  "{\"type\":\"mcp\",\"payload\":{\"jsonrpc\":\"2.0\",\"id\":%lld,"
                                  "\"result\":{\"tools\":["
                                  "{\"name\":\"self.get_device_status\",\"description\":\"Device status: volume, battery, charging, CPU, memory. 问设备状态/电量/音量\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                                 "{\"name\":\"self.audio_speaker.volume_up\",\"description\":\"Volume up one step, native volume bar shown. 大点声/调大音量\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
-                                 "{\"name\":\"self.audio_speaker.volume_down\",\"description\":\"Volume down one step, native volume bar shown. 小点声/调小音量\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.audio_speaker.set_volume\",\"description\":\"Set ABSOLUTE system volume to a percent 0-100. MUST use this when user gives a target volume such as 声音调到60/音量60/调到一半/调到最大/调到最小. Call once; do not repeat volume_up.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"percent\":{\"type\":\"integer\",\"minimum\":0,\"maximum\":100,\"description\":\"target volume percent 0-100\"}},\"required\":[\"percent\"]}},"
+                                 "{\"name\":\"self.audio_speaker.volume_up\",\"description\":\"Increase volume by 5%% one step. Use for 大点声/声音大一点 when no target number is given. Max 100%%; stop calling once result says maximum.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
+                                 "{\"name\":\"self.audio_speaker.volume_down\",\"description\":\"Decrease volume by 5%% one step. Use for 小点声/声音小一点 when no target number is given. Min 0%%; stop calling once result says minimum.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.get_system_info\",\"description\":\"System info: version, volume, battery. 查版本/系统信息\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.clean_junk\",\"description\":\"Clean temp files and caches to free memory. 清理垃圾/清理内存\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
                                  "{\"name\":\"self.get_mcp_tools\",\"description\":\"List all device MCP tools. 有哪些工具\",\"inputSchema\":{\"type\":\"object\",\"properties\":{}}},"
