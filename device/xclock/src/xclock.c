@@ -11518,28 +11518,38 @@ static void home_launch_official(const char *app)
     leave_home_to_launcher_ex(app, alt_launch ? 0 : 1);
 
     if (alt_launch) {
+        /* 加载官方模块需要数百毫秒：期间继续抓住输入，避免用户以为没点上再次点击，
+         * 把刚加载一半的 stock 应用误关掉（实测二次触摸会让 setting 立即退出）。 */
+        grab_inputs(1);
         FILE *cf = fopen(LAUNCHER_ALT_CMD, "w");
         if (cf) {
             fprintf(cf, "%s\n", app);
             fclose(cf);
         } else {
+            grab_inputs(0);
             log_msg("home launch official (alt): open cmd failed: %s", app);
             set_backlight_on();
             g_home_hold_until_ms = mono_ms() + 1200;
             return;
         }
+        uint64_t t0 = mono_ms();
         int active = 0;
-        for (int i = 0; i < 600; i++) {
+        for (int i = 0; i < 1200; i++) {
             if (home_launcher_app_active()) { active = 1; break; }
-            msleep(10);
+            msleep(5);
         }
         if (active) {
             g_home_official_seen = 1;
-            g_home_hold_until_ms = mono_ms() + 200;
-            /* 保持背光不灭：自定义桌面帧留在可见页，官方模块首帧就绪后直接覆盖，
-             * 避免先关背光再等加载造成黑屏闪一下。 */
-            log_msg("home launch official (alt) ready: %s", app);
+            /* stock 模块 dlopen/初始化约需 0.3~0.6s：短暂继续抓住输入，防止加载中误触关闭 */
+            msleep(550);
+            grab_inputs(0);
+            int dummy = 0;
+            drain_inputs(&dummy);
+            g_home_hold_until_ms = mono_ms() + 150;
+            log_msg("home launch official (alt) ready: %s load=%llums", app,
+                    (unsigned long long)(mono_ms() - t0));
         } else {
+            grab_inputs(0);
             log_msg("home launch official (alt) timeout loading app: %s", app);
             g_home_hold_until_ms = mono_ms() + 1500;
         }
