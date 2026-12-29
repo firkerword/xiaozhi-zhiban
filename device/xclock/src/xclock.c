@@ -12581,9 +12581,9 @@ static const calc_btn_t g_calc_btns[26] = {
 
 #define CALC_MX   15
 #define CALC_GAP  6
-#define CALC_FUNC_TOP 78
+#define CALC_FUNC_TOP 108
 #define CALC_FUNC_H   42
-#define CALC_MAIN_TOP 126
+#define CALC_MAIN_TOP 156
 #define CALC_MAIN_BOTTOM 472
 
 static void calc_button_rect(int idx, int *x, int *y, int *w, int *h)
@@ -12659,26 +12659,26 @@ static void render_calc_page(void)
     ui_fill_rect(0, 0, LS_W, LS_H, bg);
     ui_draw_rainbow_bar(20, 2, 760, 3);
 
-    /* 无标题栏：宽而短的显示框置顶，右侧对齐，显示更多位数 */
-    ui_round_panel(15, 6, 770, 66, 14, card, line);
+    /* 无标题栏：全宽显示框，增高并放大数字，算式/结果更清晰 */
+    ui_round_panel(15, 6, 770, 96, 16, card, line);
     if (g_calc_expr[0]) {
-        calc_draw_right_text(772, 9, g_calc_expr, 32, ink, 742);
+        calc_draw_right_text(772, 12, g_calc_expr, 40, ink, 742);
     } else {
-        int w0 = ui_text_width("0", 32);
-        ui_draw_text(772 - w0, 9, "0", 32, ink);
+        int w0 = ui_text_width("0", 40);
+        ui_draw_text(772 - w0, 12, "0", 40, ink);
     }
     if (g_calc_error) {
-        calc_draw_right_text(772, 41, "算式有误，请检查", 18, errc, 742);
+        calc_draw_right_text(772, 58, "算式有误，请检查", 21, errc, 742);
     } else if (g_calc_just_eval && g_calc_result[0]) {
         char rbuf[96];
         snprintf(rbuf, sizeof(rbuf), "= %s", g_calc_result);
-        calc_draw_right_text(772, 39, rbuf, 23, accent, 742);
+        calc_draw_right_text(772, 55, rbuf, 30, accent, 742);
     } else if (g_calc_preview[0]) {
         char rbuf[96];
         snprintf(rbuf, sizeof(rbuf), "= %s", g_calc_preview);
-        calc_draw_right_text(772, 42, rbuf, 19, dim, 742);
+        calc_draw_right_text(772, 59, rbuf, 24, dim, 742);
     } else {
-        calc_draw_right_text(772, 44, "输入算式后按 = 计算", 15, dim, 742);
+        calc_draw_right_text(772, 62, "输入算式后按 = 计算", 18, dim, 742);
     }
 
     for (int i = 0; i < 26; i++) {
