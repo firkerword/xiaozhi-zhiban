@@ -438,6 +438,7 @@ static uint64_t g_home_drag_edge_ms = 0;
 static uint64_t g_home_drag_edge_cooldown_ms = 0;
 static uint64_t g_home_drag_last_render_ms = 0;
 static int g_clock_swipe_dir = 0;
+static int g_calc_swipe_back = 0;
 static int g_alarm_swipe_dir = 0;
 static int g_radio_swipe_dir = 0;
 static int g_music_swipe_back = 0;
@@ -1311,6 +1312,10 @@ static void touch_check_left_swipe(uint64_t now_ms)
             g_alarm_swipe_dir = (dx < 0) ? 1 : -1;
             log_msg("alarm swipe dx=%d dy=%d dur=%llums -> dir=%d",
                     dx, dy, (unsigned long long)dur, g_alarm_swipe_dir);
+        }
+        if (g_state == ST_CALC && horiz && dx > 0) {
+            g_calc_swipe_back = 1;
+            log_msg("calc swipe back dx=%d dy=%d dur=%llums", dx, dy, (unsigned long long)dur);
         }
         if (g_state == ST_RADIO && g_radio_drag_active) {
             /* 右侧列表拖拽滚动已由主循环逐帧处理，不再触发翻页/返回手势 */
@@ -12535,22 +12540,23 @@ typedef struct {
     int key;   /* calc_input_key 语义键值（与布局顺序解耦） */
 } calc_btn_t;
 
-/* 经典手机算式布局（行对齐，顶部功能键加大）：
- *   顶部功能行(5键大按钮): 退格 ( ) % C(最右)
- *   主区 5行×4列等大键:
+/* 无标题栏布局：宽而短的显示框置顶，底部「返回」键 + 侧滑返回
+ *   顶部功能行(6键): ( ) % ANS 退格 C
+ *   主区 5行×4列大键:
  *     7 8 9 +
  *     4 5 6 -
  *     1 2 3 ×
  *     0 . +/- ÷
- *     平方 开方 ANS = */
-static const calc_btn_t g_calc_btns[25] = {
-    /* 0..4 顶部功能行：退格紧挨 C 左侧，C 在最右侧 */
-    { "(",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24, 1 },
-    { ")",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24, 2 },
-    { "%",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24, 3 },
-    { "退格", RGB565(242, 236, 255), RGB565(104, 76, 170), 21, 4 },
-    { "C",    RGB565(255, 220, 228), RGB565(190, 58, 88),  24, 0 },
-    /* 5..24 主区 5行×4列 */
+ *     返回 平方 开方 = */
+static const calc_btn_t g_calc_btns[26] = {
+    /* 0..5 顶部功能行：退格紧挨 C 左侧，C 在最右侧 */
+    { "(",    RGB565(232, 242, 255), RGB565(54, 106, 184), 22, 1 },
+    { ")",    RGB565(232, 242, 255), RGB565(54, 106, 184), 22, 2 },
+    { "%",    RGB565(232, 242, 255), RGB565(54, 106, 184), 22, 3 },
+    { "ANS",  RGB565(242, 236, 255), RGB565(104, 76, 170), 20, 24 },
+    { "退格", RGB565(242, 236, 255), RGB565(104, 76, 170), 20, 4 },
+    { "C",    RGB565(255, 220, 228), RGB565(190, 58, 88),  22, 0 },
+    /* 6..25 主区 5行×4列 */
     { "7",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 5 },
     { "8",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 6 },
     { "9",    RGB565(255, 255, 255), RGB565(48, 64, 96),   40, 7 },
@@ -12567,34 +12573,34 @@ static const calc_btn_t g_calc_btns[25] = {
     { ".",    RGB565(255, 255, 255), RGB565(48, 64, 96),   44, 21 },
     { "+/-",  RGB565(242, 236, 255), RGB565(104, 76, 170), 24, 19 },
     { "÷",    RGB565(255, 232, 200), RGB565(190, 90, 16),  40, 8 },
+    { "返回", RGB565(238, 240, 246), RGB565(72, 88, 122),  22, 100 },
     { "平方", RGB565(224, 248, 238), RGB565(34, 132, 108), 22, 9 },
     { "开方", RGB565(224, 248, 238), RGB565(34, 132, 108), 22, 14 },
-    { "ANS",  RGB565(242, 236, 255), RGB565(104, 76, 170), 21, 24 },
     { "=",    RGB565(64, 156, 255),  RGB565(255, 255, 255), 40, 22 },
 };
 
 #define CALC_MX   15
 #define CALC_GAP  6
-#define CALC_FUNC_TOP 92
-#define CALC_FUNC_H   48
-#define CALC_MAIN_TOP 146
+#define CALC_FUNC_TOP 78
+#define CALC_FUNC_H   42
+#define CALC_MAIN_TOP 126
 #define CALC_MAIN_BOTTOM 472
 
 static void calc_button_rect(int idx, int *x, int *y, int *w, int *h)
 {
-    if (idx < 5) {
-        /* 顶部 5 个功能键：149×46 大按钮 */
-        int bw=(LS_W - 2 * CALC_MX - 4 * CALC_GAP) / 5;     /* 149 */
+    if (idx < 6) {
+        /* 顶部 6 个功能键：123×42 */
+        int bw=(LS_W - 2 * CALC_MX - 5 * CALC_GAP) / 6;     /* 123 */
         *x = CALC_MX + idx * (bw + CALC_GAP);
         *y = CALC_FUNC_TOP;
         *w = bw;
         *h = CALC_FUNC_H;
     } else {
-        /* 主区 5行×4列等大键：188×52 */
-        int i=idx - 5;
+        /* 主区 5行×4列等大键：188×64 */
+        int i=idx - 6;
         int row=i / 4, col=i % 4;
         int bw=(LS_W - 2 * CALC_MX - 3 * CALC_GAP) / 4;     /* 188 */
-        int bh=(CALC_MAIN_BOTTOM - CALC_MAIN_TOP - 4 * CALC_GAP) / 5; /* 52 */
+        int bh=(CALC_MAIN_BOTTOM - CALC_MAIN_TOP - 4 * CALC_GAP) / 5; /* 64 */
         *x = CALC_MX + col * (bw + CALC_GAP);
         *y = CALC_MAIN_TOP + row * (bh + CALC_GAP);
         *w = bw;
@@ -12653,39 +12659,34 @@ static void render_calc_page(void)
     ui_fill_rect(0, 0, LS_W, LS_H, bg);
     ui_draw_rainbow_bar(20, 2, 760, 3);
 
-    /* 顶栏：左侧返回+标题，右侧紧凑显示框（不再占满整行，省出高度给按键） */
-    ui_round_panel(16, 10, 92, 32, 10, RGB565(255, 255, 255), line);
-    ui_draw_text_centered(62, ui_text_top_center(10, 32, 16), "< 返回", 16, RGB565(72, 108, 164));
-    ui_draw_text(118, 11, "儿童全能计算器", 22, ink);
-    ui_draw_text(120, 40, "算一算 真棒", 14, RGB565(232, 136, 76));
-
-    ui_round_panel(306, 8, 478, 70, 16, card, line);
+    /* 无标题栏：宽而短的显示框置顶，右侧对齐，显示更多位数 */
+    ui_round_panel(15, 6, 770, 66, 14, card, line);
     if (g_calc_expr[0]) {
-        calc_draw_right_text(772, 11, g_calc_expr, 32, ink, 448);
+        calc_draw_right_text(772, 9, g_calc_expr, 32, ink, 742);
     } else {
         int w0 = ui_text_width("0", 32);
-        ui_draw_text(772 - w0, 11, "0", 32, ink);
+        ui_draw_text(772 - w0, 9, "0", 32, ink);
     }
     if (g_calc_error) {
-        calc_draw_right_text(772, 47, "算式有误，请检查", 18, errc, 448);
+        calc_draw_right_text(772, 41, "算式有误，请检查", 18, errc, 742);
     } else if (g_calc_just_eval && g_calc_result[0]) {
         char rbuf[96];
         snprintf(rbuf, sizeof(rbuf), "= %s", g_calc_result);
-        calc_draw_right_text(772, 45, rbuf, 23, accent, 448);
+        calc_draw_right_text(772, 39, rbuf, 23, accent, 742);
     } else if (g_calc_preview[0]) {
         char rbuf[96];
         snprintf(rbuf, sizeof(rbuf), "= %s", g_calc_preview);
-        calc_draw_right_text(772, 47, rbuf, 19, dim, 448);
+        calc_draw_right_text(772, 42, rbuf, 19, dim, 742);
     } else {
-        calc_draw_right_text(772, 49, "输入算式后按 = 计算", 15, dim, 448);
+        calc_draw_right_text(772, 44, "输入算式后按 = 计算", 15, dim, 742);
     }
 
-    for (int i = 0; i < 25; i++) {
+    for (int i = 0; i < 26; i++) {
         int x, y, w, h;
         calc_button_rect(i, &x, &y, &w, &h);
         const calc_btn_t *b = &g_calc_btns[i];
         uint16_t border = RGB565(226, 234, 246);
-        int rad = (i < 5) ? 11 : 13;
+        int rad = (i < 6) ? 11 : 13;
         if (b->key == 22) border = RGB565(48, 132, 232);          /* = */
         else if (b->key == 0) border = RGB565(244, 196, 208);     /* C */
         else if (b->key == 23 || b->key == 18 || b->key == 13 || b->key == 8)
@@ -12694,6 +12695,8 @@ static void render_calc_page(void)
             border = RGB565(214, 200, 242);                       /* 退格 ANS +/- */
         else if (b->key == 9 || b->key == 14)
             border = RGB565(176, 232, 212);                       /* 平方 开方 */
+        else if (b->key == 100)
+            border = RGB565(202, 210, 226);                       /* 返回 */
         ui_round_panel(x, y, w, h, rad, b->bg, border);
         if (calc_is_op_key(b->key))
             calc_draw_op_symbol(b->key, x + w / 2, y + h / 2, b->fg);
@@ -12723,6 +12726,7 @@ static void calc_leave(const char *reason)
     if (g_state != ST_CALC) return;
     calc_tts_cancel();
     calc_pre_clear();
+    g_calc_swipe_back = 0;
     g_abs_tap_ready = 0;
     g_tap_pending = 0;
     g_abs_tap_armed = 0;
@@ -12739,16 +12743,16 @@ static void calc_leave(const char *reason)
 static void calc_handle_tap(int x, int y)
 {
     g_last_calc_tap_ms = mono_ms();
-    if (ui_pt_in(x, y, 16, 10, 92, 32)) {
-        calc_leave("tap-back");
-        return;
-    }
-    for (int i = 0; i < 25; i++) {
+    for (int i = 0; i < 26; i++) {
         int bx, by, bw, bh;
         calc_button_rect(i, &bx, &by, &bw, &bh);
         if (!ui_pt_in(x, y, bx, by, bw, bh)) continue;
         int key = g_calc_btns[i].key;
         log_msg("calc key=%d (%s)", key, g_calc_btns[i].label);
+        if (key == 100) {
+            calc_leave("tap-back");
+            return;
+        }
         if (key != 22) {
             calc_tts_cancel();
             g_calc_pre_pending_play = 0;
@@ -12778,6 +12782,7 @@ static int enter_calculator(void)
     g_abs_have_y = 0;
     g_tap_pending = 0;
     g_last_calc_tap_ms = 0;
+    g_calc_swipe_back = 0;
     write_sysfs_int(BL_POWER, 0);
     set_key_backlight(1);
     g_state = ST_CALC;
@@ -20863,6 +20868,12 @@ int main(int argc, char **argv)
             wait_for_events(50);
         } else if (g_state == ST_CALC) {
             calc_tts_tick();
+            if (g_calc_swipe_back) {
+                g_calc_swipe_back = 0;
+                calc_leave("swipe-back");
+                load_config();
+                continue;
+            }
             if (g_abs_tap_ready) {
                 int tx = g_abs_tap_x, ty = g_abs_tap_y;
                 g_abs_tap_ready = 0;
