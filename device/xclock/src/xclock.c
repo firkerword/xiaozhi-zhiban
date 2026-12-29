@@ -12092,6 +12092,134 @@ static void calc_append(const char *s)
     memcpy(g_calc_expr + n, s, l + 1);
 }
 
+/* ---------- 计算器语音播报：走 HA 控制台自然语音 TTS，后台下载后交给 sair 播放 ---------- */
+static pid_t g_calc_tts_pid = 0;
+
+static void calc_tts_cancel(void)
+{
+    if (g_calc_tts_pid > 0) {
+        kill(g_calc_tts_pid, SIGKILL);
+        waitpid(g_calc_tts_pid, NULL, WNOHANG);
+        g_calc_tts_pid = 0;
+    }
+}
+
+static int calc_read_tts_base(char *out, int osz)
+{
+    if (!out || osz < 16) return -1;
+    out[0] = '\0';
+    FILE *f = fopen("/var/upgrade/xwplug_alarm.conf", "r");
+    if (!f) return -1;
+    char line[256];
+    int ok = -1;
+    while (fgets(line, sizeof(line), f)) {
+        char *p = line;
+        while (*p == ' ' || *p == '\t') p++;
+        if (strncmp(p, "tts_base=", 9) != 0) continue;
+        p += 9;
+        size_t n = strlen(p);
+        while (n > 0 && (p[n - 1] == '\n' || p[n - 1] == '\r' || p[n - 1] == ' ' || p[n - 1] == '\t' || p[n - 1] == '/')) p[--n] = '\0';
+        if (strncmp(p, "http://", 7) == 0 && n > 7) {
+            snprintf(out, (size_t)osz, "%s", p);
+            ok = 0;
+            break;
+        }
+    }
+    fclose(f);
+    return ok;
+}
+
+static void calc_url_encode(const char *src, char *dst, int osz)
+{
+    static const char hex[] = "0123456789ABCDEF";
+    int o = 0;
+    if (!dst || osz <= 0) return;
+    for (const unsigned char *p = (const unsigned char *)(src ? src : ""); *p && o < osz - 4; p++) {
+        unsigned char c = *p;
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '-' || c == '_' || c == '.' || c == '~') {
+            dst[o++] = (char)c;
+        } else {
+            dst[o++] = '%';
+            dst[o++] = hex[c >> 4];
+            dst[o++] = hex[c & 15];
+        }
+    }
+    dst[o] = '\0';
+}
+
+static void calc_sb_append(char *out, int osz, int *o, const char *s)
+{
+    if (!s) return;
+    int n = (int)strlen(s);
+    if (*o + n >= osz) n = osz - 1 - *o;
+    if (n <= 0) return;
+    memcpy(out + *o, s, (size_t)n);
+    *o += n;
+    out[*o] = '\0';
+}
+
+static void calc_build_speech(const char *expr, const char *result, int is_error, char *out, int osz)
+{
+    if (!out || osz <= 0) return;
+    out[0] = '\0';
+    int o = 0;
+    if (is_error) {
+        calc_sb_append(out, osz, &o, "算式有误，请检查一下");
+        return;
+    }
+    if (expr) {
+        for (size_t i = 0; expr[i] && o < osz - 16; ) {
+            if (strncmp(expr + i, "sqrt(", 5) == 0) { calc_sb_append(out, osz, &o, "根号"); i += 5; continue; }
+            if (strncmp(expr + i, "^2", 2) == 0) { calc_sb_append(out, osz, &o, "的平方"); i += 2; continue; }
+            char c = expr[i];
+            if (c == '+') calc_sb_append(out, osz, &o, "加");
+            else if (c == '-') calc_sb_append(out, osz, &o, i == 0 ? "负" : "减");
+            else if (c == '*') calc_sb_append(out, osz, &o, "乘");
+            else if (c == '/') calc_sb_append(out, osz, &o, "除以");
+            else if (c == '(' || c == ')') { /* 括号不念，避免机械冗长 */ }
+            else { char t[2] = { c, '\0' }; calc_sb_append(out, osz, &o, t); }
+            i++;
+        }
+    }
+    calc_sb_append(out, osz, &o, "等于");
+    if (result && result[0]) {
+        if (result[0] == '-') { calc_sb_append(out, osz, &o, "负"); result++; }
+        calc_sb_append(out, osz, &o, result);
+    }
+}
+
+static void calc_speak_text(const char *text)
+{
+    if (!text || !text[0]) return;
+    calc_tts_cancel();
+    char base[200];
+    if (calc_read_tts_base(base, sizeof(base)) != 0) return;
+    char enc[768];
+    calc_url_encode(text, enc, sizeof(enc));
+    char url[1024];
+    snprintf(url, sizeof(url), "%s%stext=%s", base, strchr(base, '?') ? "&" : "?", enc);
+    char cmd[1400];
+    snprintf(cmd, sizeof(cmd),
+             "/usr/bin/wget -q -T 15 -O /tmp/calc_tts.mp3.tmp '%s' && "
+             "mv /tmp/calc_tts.mp3.tmp /tmp/calc_tts.mp3 && "
+             "printf '%%s' '{\"cmd\":\"play_mp3\",\"path\":\"/tmp/calc_tts.mp3\"}' > /tmp/sair_cmd.json.tmp && "
+             "mv /tmp/sair_cmd.json.tmp /tmp/sair_cmd.json && "
+             "kill -USR1 $(pidof sair 2>/dev/null || pidof sair_main 2>/dev/null) 2>/dev/null",
+             url);
+    pid_t p = fork();
+    if (p == 0) {
+        int nullfd = open("/dev/null", O_RDWR);
+        if (nullfd >= 0) { dup2(nullfd, 0); dup2(nullfd, 1); dup2(nullfd, 2); close(nullfd); }
+        execl("/bin/sh", "sh", "-c", cmd, (char *)NULL);
+        _exit(127);
+    }
+    if (p > 0) {
+        g_calc_tts_pid = p;
+        log_msg("calc speak: %s", text);
+    }
+}
+
 static void calc_input_key(int key)
 {
     if (key == 0) { /* C */
@@ -12117,6 +12245,7 @@ static void calc_input_key(int key)
             g_calc_error = 1;
             g_calc_result[0] = '\0';
             g_calc_preview[0] = '\0';
+            calc_speak_text("算式有误，请检查一下");
             return;
         }
         calc_format_num(v, g_calc_result, sizeof(g_calc_result));
@@ -12124,6 +12253,11 @@ static void calc_input_key(int key)
         g_calc_error = 0;
         g_calc_just_eval = 1;
         g_calc_preview[0] = '\0';
+        {
+            char sp[256];
+            calc_build_speech(g_calc_expr, g_calc_result, 0, sp, sizeof(sp));
+            calc_speak_text(sp);
+        }
         return;
     }
     if (key == 19) { /* +/- prefix */
@@ -12287,8 +12421,7 @@ typedef struct {
  *   左侧数字区(3列×4行大键): 7 8 9 / 4 5 6 / 1 2 3 / 0 . +/-
  *   右侧运算列(1列×5行): + - × ÷ = */
 static const calc_btn_t g_calc_btns[25] = {
-    /* 0..7 顶部功能行 */
-    { "C",    RGB565(255, 220, 228), RGB565(190, 58, 88),  20, 0 },
+    /* 0..7 顶部功能行：清除键放最右侧，方便右手操作 */
     { "退格", RGB565(242, 236, 255), RGB565(104, 76, 170), 18, 4 },
     { "(",    RGB565(232, 242, 255), RGB565(54, 106, 184), 20, 1 },
     { ")",    RGB565(232, 242, 255), RGB565(54, 106, 184), 20, 2 },
@@ -12296,6 +12429,7 @@ static const calc_btn_t g_calc_btns[25] = {
     { "平方", RGB565(224, 248, 238), RGB565(34, 132, 108), 18, 9 },
     { "开方", RGB565(224, 248, 238), RGB565(34, 132, 108), 18, 14 },
     { "ANS",  RGB565(242, 236, 255), RGB565(104, 76, 170), 18, 24 },
+    { "C",    RGB565(255, 220, 228), RGB565(190, 58, 88),  20, 0 },
     /* 8..12 右侧运算列 */
     { "+",    RGB565(255, 232, 200), RGB565(190, 90, 16),  40, 23 },
     { "-",    RGB565(255, 232, 200), RGB565(190, 90, 16),  40, 18 },
@@ -12370,23 +12504,23 @@ static void calc_draw_right_text(int right_x, int top_y, const char *s, int size
 /* 运算符统一矢量绘制：+ - × ÷ = 同尺寸同线宽，避免字体字形大小/高低不一致 */
 static void calc_draw_op_symbol(int idx, int cx, int cy, uint16_t col)
 {
-    const int half = 17, thick = 5;
+    const int half = 14, thick = 4;
     if (idx == 8) {            /* + */
         c_line(cx - half, cy, cx + half, cy, thick, col, 255);
         c_line(cx, cy - half, cx, cy + half, thick, col, 255);
     } else if (idx == 9) {     /* - */
         c_line(cx - half, cy, cx + half, cy, thick, col, 255);
     } else if (idx == 10) {    /* × */
-        int d = 14;
+        int d = 13;
         c_line(cx - d, cy - d, cx + d, cy + d, thick, col, 255);
         c_line(cx + d, cy - d, cx - d, cy + d, thick, col, 255);
     } else if (idx == 11) {    /* ÷ */
         c_line(cx - half, cy, cx + half, cy, thick, col, 255);
-        c_circle(cx, cy - half + 2, 4, col, 255);
-        c_circle(cx, cy + half - 2, 4, col, 255);
+        c_circle(cx, cy - 11, 3, col, 255);
+        c_circle(cx, cy + 11, 3, col, 255);
     } else if (idx == 12) {    /* = */
-        c_line(cx - half, cy - 8, cx + half, cy - 8, thick, col, 255);
-        c_line(cx - half, cy + 8, cx + half, cy + 8, thick, col, 255);
+        c_line(cx - half, cy - 7, cx + half, cy - 7, thick, col, 255);
+        c_line(cx - half, cy + 7, cx + half, cy + 7, thick, col, 255);
     }
 }
 
@@ -12440,10 +12574,10 @@ static void render_calc_page(void)
         uint16_t border = RGB565(226, 234, 246);
         int rad = (i < 8) ? 10 : 13;
         if (i == 12) border = RGB565(48, 132, 232);          /* = */
-        else if (i == 0) border = RGB565(244, 196, 208);     /* C */
+        else if (i == 7) border = RGB565(244, 196, 208);     /* C (最右) */
         else if (i == 8 || i == 9) border = RGB565(240, 172, 96); /* + - */
         else if (i == 10 || i == 11) border = RGB565(248, 216, 184); /* × ÷ */
-        else if (i == 1 || i == 7 || i == 24) border = RGB565(214, 200, 242);
+        else if (i == 0 || i == 6 || i == 24) border = RGB565(214, 200, 242);
         ui_round_panel(x, y, w, h, rad, b->bg, border);
         if (i >= 8 && i <= 12)
             calc_draw_op_symbol(i, x + w / 2, y + h / 2, b->fg);
@@ -12471,6 +12605,7 @@ static void render_calc_ui(void)
 static void calc_leave(const char *reason)
 {
     if (g_state != ST_CALC) return;
+    calc_tts_cancel();
     g_abs_tap_ready = 0;
     g_tap_pending = 0;
     g_abs_tap_armed = 0;
@@ -12496,6 +12631,7 @@ static void calc_handle_tap(int x, int y)
         calc_button_rect(i, &bx, &by, &bw, &bh);
         if (!ui_pt_in(x, y, bx, by, bw, bh)) continue;
         log_msg("calc key=%d (%s)", g_calc_btns[i].key, g_calc_btns[i].label);
+        if (g_calc_btns[i].key != 22) calc_tts_cancel();
         calc_input_key(g_calc_btns[i].key);
         render_calc_ui();
         return;
