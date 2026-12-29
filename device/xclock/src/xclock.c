@@ -39,6 +39,7 @@
 #include <linux/input.h>
 #include <pthread.h>
 #include <sys/wait.h>
+#include <sys/reboot.h>
 
 #include "assets.h"
 
@@ -521,6 +522,12 @@ static int g_tap_x = 0;
 static int g_tap_y = 0;
 static int g_key_input = 0;
 static int g_last_key_code = 0;
+static int g_power_key_down = 0;
+static int g_power_key_long_fired = 0;
+static uint64_t g_power_key_down_ms = 0;
+static int g_power_menu_active = 0;
+static int g_power_was_dark = 0;
+static uint64_t g_power_menu_open_ms = 0;
 static int g_swipe_clock_ready = 0;
 static int g_touch_start_x = -1;
 static int g_touch_start_y = -1;
@@ -1491,6 +1498,24 @@ static int drain_inputs(int *wake)
         g_abs_have_x = 0;
         g_abs_have_y = 0;
                         got = 1;
+                    }
+                } else if (ev.code == 116) {
+                    /* KEY_POWER 开关键：按下只计时，短按在抬起时按原逻辑触发，长按呼出电源菜单 */
+                    got = 1;
+                    if (ev.value == 1) {
+                        g_power_key_down = 1;
+                        g_power_key_down_ms = mono_ms();
+                        g_power_key_long_fired = 0;
+                    } else if (ev.value == 0) {
+                        if (g_power_key_down) {
+                            uint64_t held = mono_ms() - g_power_key_down_ms;
+                            g_power_key_down = 0;
+                            if (!g_power_key_long_fired && held < 900) {
+                                g_key_input = 1;
+                                g_last_key_code = ev.code;
+                            }
+                            g_power_key_long_fired = 0;
+                        }
                     }
                 } else if (ev.value == 1) {
                     got = 1;
@@ -18858,6 +18883,7 @@ static void web_server_accept(void)
 
 static void wait_for_events(int timeout_ms)
 {
+    if (g_power_key_down && !g_power_key_long_fired && timeout_ms > 40) timeout_ms = 40;
     struct pollfd pfd[3];
     int n = 0;
     for (int i = 0; i < g_in_count; i++) {
@@ -18884,6 +18910,132 @@ static void wait_for_events(int timeout_ms)
 }
 
 /* ---------------- 主循环 ---------------- */
+/* ---------------- 长按电源键菜单：关机 / 重启 / 取消 ---------------- */
+#define PM_BTN_X 220
+#define PM_BTN_W 360
+#define PM_BTN_H 64
+
+static void power_menu_draw(void)
+{
+    if (!g_fb && fb_open() != 0) return;
+    int vp = fb_read_pan_page();
+    if (vp < 0) vp = 0;
+    fb_select_page(vp);
+    ui_fill_rect(0, 0, LS_W, LS_H, RGB565(16, 20, 32));
+    uint16_t ink = RGB565(40, 52, 80);
+    ui_round_panel(160, 70, 480, 340, 22, RGB565(255, 255, 255), RGB565(210, 220, 238));
+    ui_draw_text_centered(400, 94, "电源选项", 28, ink);
+    ui_round_panel(PM_BTN_X, 150, PM_BTN_W, PM_BTN_H, 16, RGB565(255, 228, 228), RGB565(240, 170, 178));
+    ui_draw_text_centered(400, ui_text_top_center(150, PM_BTN_H, 26), "关机", 26, RGB565(190, 50, 60));
+    ui_round_panel(PM_BTN_X, 226, PM_BTN_W, PM_BTN_H, 16, RGB565(226, 240, 255), RGB565(162, 200, 246));
+    ui_draw_text_centered(400, ui_text_top_center(226, PM_BTN_H, 26), "重启", 26, RGB565(40, 110, 200));
+    ui_round_panel(PM_BTN_X, 302, PM_BTN_W, PM_BTN_H, 16, RGB565(236, 240, 246), RGB565(200, 210, 224));
+    ui_draw_text_centered(400, ui_text_top_center(302, PM_BTN_H, 26), "取消", 26, RGB565(70, 86, 112));
+}
+
+static void power_menu_open(void)
+{
+    if (g_power_menu_active) return;
+    if (g_state == ST_NORMAL) {
+        log_msg("power menu ignored in NORMAL (official UI active)");
+        return;
+    }
+    g_power_menu_active = 1;
+    g_power_menu_open_ms = mono_ms();
+    g_power_was_dark = (g_state == ST_SCREEN_OFF || g_sleep_active || read_file_int(BL_POWER, 0) == 1);
+    if (g_power_was_dark) {
+        int br = read_file_int(BL_BRIGHTNESS, 0);
+        if (br <= 0) br = g_saved_brightness > 0 ? g_saved_brightness : 400;
+        write_sysfs_int(BL_BRIGHTNESS, br);
+        write_sysfs_int(BL_POWER, 0);
+        set_key_backlight(1);
+    }
+    log_msg("power menu open (prev_dark=%d state=%d)", g_power_was_dark, g_state);
+    power_menu_draw();
+}
+
+static void power_menu_close(const char *reason)
+{
+    if (!g_power_menu_active) return;
+    g_power_menu_active = 0;
+    g_abs_tap_ready = 0;
+    g_tap_pending = 0;
+    g_tap_x = 0; g_tap_y = 0;
+    g_abs_tap_armed = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    log_msg("power menu close (%s)", reason);
+    if (g_power_was_dark) {
+        write_sysfs_int(BL_POWER, 1);
+        set_key_backlight(0);
+        return;
+    }
+    switch (g_state) {
+    case ST_HOME: render_home_ui(); break;
+    case ST_CLOCK: render_clock_into_fb(); break;
+    case ST_CALC: render_calc_ui(); break;
+    case ST_SETTINGS: render_settings_ui(); break;
+    case ST_RADIO: render_radio_ui(); break;
+    case ST_MUSIC: render_music_ui(); break;
+    case ST_ALARM: render_alarm_ui(); break;
+    case ST_MESSAGE: render_message_ui(); break;
+    case ST_CHAT: render_chat_ui(); break;
+    default: break;
+    }
+}
+
+static void power_menu_do_reboot(void)
+{
+    log_msg("power menu: reboot");
+    sync();
+    pid_t p = fork();
+    if (p == 0) {
+        sleep(1);
+        sync();
+        reboot(RB_AUTOBOOT);
+        _exit(0);
+    }
+    if (p < 0) {
+        usleep(200000);
+        reboot(RB_AUTOBOOT);
+    }
+}
+
+static void power_menu_do_poweroff(void)
+{
+    log_msg("power menu: poweroff");
+    int lf = open("/tmp/xiaozhi_poweroff.lock", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (lf >= 0) close(lf);
+    const char *cmd = "{\"cmd\":\"poweroff\"}";
+    int sent = 0;
+    int fd = open("/tmp/sair_cmd.json.tmp", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd >= 0) {
+        size_t cl = strlen(cmd);
+        if (write(fd, cmd, cl) == (ssize_t)cl) {
+            close(fd);
+            if (rename("/tmp/sair_cmd.json.tmp", "/tmp/sair_cmd.json") == 0) {
+                int sp = find_pid_by_comm("sair");
+                if (sp <= 0) sp = find_pid_by_comm("sair_main");
+                if (sp > 0) { kill(sp, SIGUSR1); sent = 1; }
+            }
+        } else {
+            close(fd);
+        }
+    }
+    pid_t p = fork();
+    if (p == 0) {
+        sleep(sent ? 9 : 1);
+        sync();
+        reboot(RB_POWER_OFF);
+        _exit(0);
+    }
+    if (!sent) {
+        usleep(200000);
+        sync();
+        reboot(RB_POWER_OFF);
+    }
+}
+
 static int parse_args(int argc, char **argv, int *daemonize)
 {
     *daemonize = 0;
@@ -19011,6 +19163,50 @@ int main(int argc, char **argv)
         g_key_input = 0;
         int key_code = g_last_key_code;
         g_last_key_code = 0;
+        /* 长按电源键 900ms 呼出电源菜单 */
+        if (!g_power_menu_active && g_power_key_down && !g_power_key_long_fired &&
+            now - g_power_key_down_ms >= 900) {
+            g_power_key_long_fired = 1;
+            power_menu_open();
+        }
+        if (g_power_menu_active) {
+            if (now - g_last_wd_refresh_ms >= 1000) {
+                g_last_wd_refresh_ms = now;
+                g_all_wd_refresh_ms = now;
+                if (g_launcher_pid > 0) launcher_watchdog_extend(g_launcher_pid, "launcher", 45000);
+                applist_watchdog_extend_all(60000);
+            }
+            if (key_input && (key_code == GOODIX_KEY_BACK || key_code == GOODIX_KEY_HOME)) {
+                power_menu_close("key");
+                wait_for_events(30);
+                continue;
+            }
+            if ((g_abs_tap_ready || g_tap_pending) && !g_abs_active) {
+                int tx = g_abs_tap_ready ? g_abs_tap_x : g_tap_x;
+                int ty = g_abs_tap_ready ? g_abs_tap_y : g_tap_y;
+                g_abs_tap_ready = 0;
+                g_tap_pending = 0;
+                log_msg("power menu tap x=%d y=%d", tx, ty);
+                if (ui_pt_in(tx, ty, PM_BTN_X, 150, PM_BTN_W, PM_BTN_H)) {
+                    power_menu_do_poweroff();
+                    wait_for_events(100);
+                    continue;
+                }
+                if (ui_pt_in(tx, ty, PM_BTN_X, 226, PM_BTN_W, PM_BTN_H)) {
+                    power_menu_do_reboot();
+                    wait_for_events(100);
+                    continue;
+                }
+                if (ui_pt_in(tx, ty, PM_BTN_X, 302, PM_BTN_W, PM_BTN_H)) {
+                    power_menu_close("cancel");
+                    wait_for_events(40);
+                    continue;
+                }
+            }
+            if (now - g_power_menu_open_ms > 15000) power_menu_close("timeout");
+            wait_for_events(60);
+            continue;
+        }
         if (g_in_count < 2 && now - g_in_retry_ms >= 2000) {
             g_in_retry_ms = now;
             open_input_devices();
