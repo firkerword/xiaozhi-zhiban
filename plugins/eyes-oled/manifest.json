@@ -1,7 +1,7 @@
 {
   "id": "eyes-oled",
   "name": "OLED 灵动大眼表情包",
-  "version": "3.1.1",
+  "version": "3.1.2",
   "type": "eyes_style",
   "description": "参考照片同款霓虹青纯色大眼与 esp32-sh1106-oled-emojis-web 的 18 种情绪眼型重新绘制：无瞳孔、圆弧凹底笑眼与圆角斜眼睑，800x480 平滑矢量 SWF；v3.1 优化对话默认表情与动态：更柔和的默认大眼造型、自然呼吸/平滑扫视/柔和眨眼，聆听时两侧三点脉冲光点，重新设计待机与问答默认动画；含 60 个动画与 18 张 PNG 预览；可与凯伦像素眼独立共存、切换；切换表情风格时自动清除唤醒首帧缓存，避免旧风格眼睛闪现。",
   "plugin_name": "eyes",
@@ -96,8 +96,8 @@
     {
       "path": "files/dizziness.swf",
       "target": "dizziness.swf",
-      "size": 5264,
-      "sha256": "884237b843e76dd634daff83da15b59c63e7b015bdb39df67aa689ba7a238a50"
+      "size": 2232,
+      "sha256": "755e314c3c685c318cc107d007cb9e975eef5652b16456e35ea1c4b99e0c23d1"
     },
     {
       "path": "files/fear.swf",
@@ -108,8 +108,8 @@
     {
       "path": "files/gsensor/dizziness.swf",
       "target": "gsensor/dizziness.swf",
-      "size": 5264,
-      "sha256": "884237b843e76dd634daff83da15b59c63e7b015bdb39df67aa689ba7a238a50"
+      "size": 2232,
+      "sha256": "755e314c3c685c318cc107d007cb9e975eef5652b16456e35ea1c4b99e0c23d1"
     },
     {
       "path": "files/gsensor/fear.swf",
@@ -654,8 +654,8 @@
         {
           "path": "files/dizziness.swf",
           "target": "dizziness.swf",
-          "size": 5264,
-          "sha256": "884237b843e76dd634daff83da15b59c63e7b015bdb39df67aa689ba7a238a50"
+          "size": 2232,
+          "sha256": "755e314c3c685c318cc107d007cb9e975eef5652b16456e35ea1c4b99e0c23d1"
         },
         {
           "path": "files/fear.swf",
@@ -666,8 +666,8 @@
         {
           "path": "files/gsensor/dizziness.swf",
           "target": "gsensor/dizziness.swf",
-          "size": 5264,
-          "sha256": "884237b843e76dd634daff83da15b59c63e7b015bdb39df67aa689ba7a238a50"
+          "size": 2232,
+          "sha256": "755e314c3c685c318cc107d007cb9e975eef5652b16456e35ea1c4b99e0c23d1"
         },
         {
           "path": "files/gsensor/fear.swf",
@@ -940,7 +940,7 @@
     "oled"
   ],
   "files_count": 60,
-  "size": 459053,
+  "size": 452989,
   "stickers_count": 18,
   "sticker_packs_count": 1
 }

@@ -649,7 +649,7 @@ def make_sleep_frames():
 def make_dizzy_frames():
     star = ["p.p", ".p.", "p.p"]
     frames = []
-    for i in range(8):
+    for i in range(4):
         eyes = DIZZY_EYES_A if i % 2 == 0 else DIZZY_EYES_B
         face = {'eyes': eyes}
         cells = cells_for_face(face)

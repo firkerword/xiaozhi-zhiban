@@ -1,7 +1,7 @@
 {
   "id": "eyes-karen",
   "name": "凯伦像素眼表情包",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "type": "eyes_style",
   "description": "参考 esp32-sh1106-oled-emojis-web 的 18 种情绪像素眼 SWF 风格包：60 个动画 + 18 张 PNG 表情预览；支持应用凯伦像素眼或恢复原厂动画，切换采用镜像内原子替换，不卸载挂载点；切换表情风格时自动清除唤醒首帧缓存，避免旧风格眼睛闪现。",
   "plugin_name": "eyes",
@@ -96,8 +96,8 @@
     {
       "path": "files/dizziness.swf",
       "target": "dizziness.swf",
-      "size": 9026,
-      "sha256": "268e81a8d71cc79cf0d60bd67d98cc665551716793bcc4fea120c6de9d8cf661"
+      "size": 4474,
+      "sha256": "bd2770caa5885c65f297e07d8bbc74f7d14613327f2c4b676734420fe3ff6f59"
     },
     {
       "path": "files/fear.swf",
@@ -108,8 +108,8 @@
     {
       "path": "files/gsensor/dizziness.swf",
       "target": "gsensor/dizziness.swf",
-      "size": 9026,
-      "sha256": "268e81a8d71cc79cf0d60bd67d98cc665551716793bcc4fea120c6de9d8cf661"
+      "size": 4474,
+      "sha256": "bd2770caa5885c65f297e07d8bbc74f7d14613327f2c4b676734420fe3ff6f59"
     },
     {
       "path": "files/gsensor/fear.swf",
@@ -654,8 +654,8 @@
         {
           "path": "files/dizziness.swf",
           "target": "dizziness.swf",
-          "size": 9026,
-          "sha256": "268e81a8d71cc79cf0d60bd67d98cc665551716793bcc4fea120c6de9d8cf661"
+          "size": 4474,
+          "sha256": "bd2770caa5885c65f297e07d8bbc74f7d14613327f2c4b676734420fe3ff6f59"
         },
         {
           "path": "files/fear.swf",
@@ -666,8 +666,8 @@
         {
           "path": "files/gsensor/dizziness.swf",
           "target": "gsensor/dizziness.swf",
-          "size": 9026,
-          "sha256": "268e81a8d71cc79cf0d60bd67d98cc665551716793bcc4fea120c6de9d8cf661"
+          "size": 4474,
+          "sha256": "bd2770caa5885c65f297e07d8bbc74f7d14613327f2c4b676734420fe3ff6f59"
         },
         {
           "path": "files/gsensor/fear.swf",
@@ -940,7 +940,7 @@
     "karen"
   ],
   "files_count": 60,
-  "size": 363864,
+  "size": 354760,
   "stickers_count": 18,
   "sticker_packs_count": 1
 }

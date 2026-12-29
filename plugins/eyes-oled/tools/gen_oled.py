@@ -643,8 +643,8 @@ def make_dizzy_frames():
     base_r = apply_preset("Squint", False)
     swap_l = apply_preset("Squint", True)
     swap_r = apply_preset("Squint_Alt", False)
-    for i in range(12):
-        k = (math.sin(2.0 * math.pi * i / 12.0) + 1.0) / 2.0
+    for i in range(4):
+        k = (math.sin(2.0 * math.pi * i / 4.0) + 1.0) / 2.0
         left = lerp_cfg(base_l, swap_l, k)
         right = lerp_cfg(base_r, swap_r, k)
         frames.append(scene_shapes(left, right, show_pupils=True))

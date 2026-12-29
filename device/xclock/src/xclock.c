@@ -307,6 +307,7 @@ typedef enum {
     ST_ALARM,
     ST_RADIO,
     ST_MUSIC,
+    ST_CALC,
     ST_HOME
 } state_t;
 
@@ -486,6 +487,8 @@ static void music_shadow_release(void);
 static void leave_music_screen(const char *reason);
 static void music_stop_playback(const char *reason);
 static void enter_settings(void);
+static int enter_calculator(void);
+static void calc_leave(const char *reason);
 static int home_volume_read(void);
 static int home_volume_write(int vol);
 static int home_adjust_volume(int dir, int *out_vol);
@@ -9363,7 +9366,7 @@ static void cleanup_on_exit(void)
     music_shadow_release();
     xwake_voice_hold(0);
     sleep_mode_leave("exit");
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_MUSIC || g_state == ST_HOME) {
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_MUSIC || g_state == ST_CALC || g_state == ST_HOME) {
         fb_backup_restore_free();
         if (g_launcher_pid > 0) kill(g_launcher_pid, SIGCONT);
         g_launcher_pid = 0;
@@ -9373,7 +9376,7 @@ static void cleanup_on_exit(void)
         set_backlight_on();
         grab_inputs(0);
     }
-    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_MUSIC || g_state == ST_HOME || g_state == ST_NORMAL)
+    if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_MUSIC || g_state == ST_CALC || g_state == ST_HOME || g_state == ST_NORMAL)
         set_key_backlight(1);
     if (g_fb) { munmap(g_fb, FB_MAP_BYTES); g_fb = NULL; }
     if (g_fb_fd >= 0) { close(g_fb_fd); g_fb_fd = -1; }
@@ -10177,10 +10180,13 @@ static void home_draw_icon(int kind, int cx, int cy, uint16_t bg)
         ui_fill_rect(cx + 6, cy - 7, 11, 2, bg);
         ui_fill_rect(cx - 17, cy + 2, 8, 2, bg);
         ui_fill_rect(cx + 6, cy + 2, 8, 2, bg);
-    } else if (kind == 2) { /* 听读：耳机 */
-        home_draw_arc(cx, cy + 3, 20, 190, 350, 3, w);
-        home_fill_round_aa(cx - 25, cy, 11, 22, 5, w);
-        home_fill_round_aa(cx + 14, cy, 11, 22, 5, w);
+    } else if (kind == 2) { /* calculator */
+        home_fill_round_aa(cx - 18, cy - 23, 36, 46, 8, w);
+        ui_fill_rect(cx - 13, cy - 17, 26, 11, bg);
+        ui_fill_rect(cx - 12, cy - 1, 8, 7, bg);
+        ui_fill_rect(cx + 5, cy - 1, 8, 7, bg);
+        ui_fill_rect(cx - 12, cy + 10, 8, 7, bg);
+        ui_fill_rect(cx + 5, cy + 10, 8, 7, bg);
     } else if (kind == 3) { /* 收音机 */
         for (int i = 0; i < 10; i++)
             home_fill_circle_aa(cx + 10 + i, cy - 11 - i, 1.7f, w);
@@ -10649,7 +10655,7 @@ static const home_tile_t g_home_tiles[2][8] = {
     },
     {
         { "百科", 1, RGB565(72, 206, 156), RGB565(30, 174, 126), NULL, 1 },
-        { "听读", 2, RGB565(255, 128, 110), RGB565(240, 88, 88), NULL, 1 },
+        { "计算器", 2, RGB565(255, 150, 190), RGB565(236, 88, 142), NULL, 0 },
         { "收音机", 3, RGB565(88, 194, 255), RGB565(40, 156, 240), "radio", 0 },
         { "画板", 4, RGB565(118, 146, 255), RGB565(86, 104, 238), NULL, 1 },
         { "便签", 5, RGB565(255, 206, 86), RGB565(246, 168, 46), NULL, 1 },
@@ -11801,7 +11807,11 @@ static void home_handle_tap(int tx, int ty)
         touch_wakeup_trigger();
         break;
     case 1: home_set_msg("百科功能后续接入"); break;
-    case 2: home_set_msg("听读功能后续接入"); break;
+    case 2: {
+        int cr = enter_calculator();
+        if (cr != 0) home_set_msg("打开计算器失败");
+        break;
+    }
     case 3: {
         int rr = enter_radio();
         if (rr != 0) home_set_msg("进入收音机失败");
@@ -11844,6 +11854,550 @@ static void home_handle_tap(int tx, int ty)
         break;
     default: break;
     }
+}
+
+/* ---------------- 儿童全能计算器 ---------------- */
+static char g_calc_expr[160] = "";
+static char g_calc_result[64] = "";
+static char g_calc_preview[64] = "";
+static char g_calc_last[64] = "";
+static int g_calc_error = 0;
+static int g_calc_just_eval = 0;
+static uint64_t g_last_calc_tap_ms = 0;
+
+static void calc_skip_ws(const char **pp)
+{
+    while (**pp == ' ' || **pp == '\t') (*pp)++;
+}
+
+static double calc_parse_expr(const char **pp, int *ok);
+
+static double calc_parse_primary(const char **pp, int *ok)
+{
+    calc_skip_ws(pp);
+    if (!*ok || !**pp) { *ok = 0; return 0.0; }
+    double v = 0.0;
+    if (strncmp(*pp, "sqrt(", 5) == 0) {
+        *pp += 5;
+        v = calc_parse_expr(pp, ok);
+        calc_skip_ws(pp);
+        if (!*ok || **pp != ')' || v < 0.0) { *ok = 0; return 0.0; }
+        (*pp)++;
+        v = sqrt(v);
+    } else if (**pp == '(') {
+        (*pp)++;
+        v = calc_parse_expr(pp, ok);
+        calc_skip_ws(pp);
+        if (!*ok || **pp != ')') { *ok = 0; return 0.0; }
+        (*pp)++;
+    } else if ((**pp >= '0' && **pp <= '9') || **pp == '.') {
+        const char *start = *pp;
+        while ((**pp >= '0' && **pp <= '9') || **pp == '.') (*pp)++;
+        size_t n = (size_t)(*pp - start);
+        char num[64];
+        if (n == 0 || n >= sizeof(num)) { *ok = 0; return 0.0; }
+        memcpy(num, start, n);
+        num[n] = '\0';
+        char *end = NULL;
+        v = strtod(num, &end);
+        if (!end || *end) { *ok = 0; return 0.0; }
+    } else {
+        *ok = 0;
+        return 0.0;
+    }
+    for (;;) {
+        calc_skip_ws(pp);
+        if (**pp == '%') {
+            v /= 100.0;
+            (*pp)++;
+        } else if (**pp == '^') {
+            (*pp)++;
+            double ex = calc_parse_primary(pp, ok);
+            if (!*ok) return 0.0;
+            v = pow(v, ex);
+        } else {
+            break;
+        }
+    }
+    if (!isfinite(v)) *ok = 0;
+    return v;
+}
+
+static double calc_parse_factor(const char **pp, int *ok)
+{
+    calc_skip_ws(pp);
+    if (**pp == '+') { (*pp)++; return calc_parse_factor(pp, ok); }
+    if (**pp == '-') { (*pp)++; return -calc_parse_factor(pp, ok); }
+    return calc_parse_primary(pp, ok);
+}
+
+static double calc_parse_term(const char **pp, int *ok)
+{
+    double v = calc_parse_factor(pp, ok);
+    while (*ok) {
+        calc_skip_ws(pp);
+        if (**pp == '*') {
+            (*pp)++;
+            double r = calc_parse_factor(pp, ok);
+            v *= r;
+        } else if (**pp == '/') {
+            (*pp)++;
+            double r = calc_parse_factor(pp, ok);
+            if (r == 0.0) { *ok = 0; return 0.0; }
+            v /= r;
+        } else {
+            break;
+        }
+        if (!isfinite(v)) *ok = 0;
+    }
+    return v;
+}
+
+static double calc_parse_expr(const char **pp, int *ok)
+{
+    double v = calc_parse_term(pp, ok);
+    while (*ok) {
+        calc_skip_ws(pp);
+        if (**pp == '+') {
+            (*pp)++;
+            double r = calc_parse_term(pp, ok);
+            v += r;
+        } else if (**pp == '-') {
+            (*pp)++;
+            double r = calc_parse_term(pp, ok);
+            v -= r;
+        } else {
+            break;
+        }
+        if (!isfinite(v)) *ok = 0;
+    }
+    return v;
+}
+
+static int calc_eval(const char *expr, double *out)
+{
+    if (!expr || !expr[0]) return 0;
+    const char *p = expr;
+    int ok = 1;
+    double v = calc_parse_expr(&p, &ok);
+    calc_skip_ws(&p);
+    if (!ok || *p || !isfinite(v)) return 0;
+    if (out) *out = v;
+    return 1;
+}
+
+static void calc_format_num(double v, char *out, size_t cap)
+{
+    if (!out || cap == 0) return;
+    out[0] = '\0';
+    if (!isfinite(v)) { snprintf(out, cap, "错误"); return; }
+    if (fabs(v) < 5e-10) v = 0.0;
+    double rounded = v >= 0 ? floor(v + 0.5) : ceil(v - 0.5);
+    if (fabs(v - rounded) < 1e-9 && fabs(v) < 1e15) {
+        snprintf(out, cap, "%lld", (long long)rounded);
+        return;
+    }
+    if (fabs(v) >= 1e12) {
+        snprintf(out, cap, "%.8g", v);
+        return;
+    }
+    snprintf(out, cap, "%.6f", v);
+    char *dot = strchr(out, '.');
+    if (dot) {
+        char *e = out + strlen(out) - 1;
+        while (e > dot && *e == '0') *e-- = '\0';
+        if (e == dot) *e = '\0';
+    }
+    if (strcmp(out, "-0") == 0) snprintf(out, cap, "0");
+}
+
+static void calc_update_preview(void)
+{
+    g_calc_preview[0] = '\0';
+    if (g_calc_just_eval || !g_calc_expr[0]) return;
+    double v = 0.0;
+    if (calc_eval(g_calc_expr, &v)) calc_format_num(v, g_calc_preview, sizeof(g_calc_preview));
+}
+
+static int calc_ends_value(void)
+{
+    size_t n = strlen(g_calc_expr);
+    if (n == 0) return 0;
+    char c = g_calc_expr[n - 1];
+    return (c >= '0' && c <= '9') || c == '.' || c == ')' || c == '%';
+}
+
+static void calc_append(const char *s)
+{
+    size_t n = strlen(g_calc_expr);
+    size_t l = strlen(s);
+    if (n + l >= sizeof(g_calc_expr) - 1) return;
+    memcpy(g_calc_expr + n, s, l + 1);
+}
+
+static void calc_input_key(int key)
+{
+    if (key == 0) { /* C */
+        g_calc_expr[0] = '\0';
+        g_calc_result[0] = '\0';
+        g_calc_preview[0] = '\0';
+        g_calc_error = 0;
+        g_calc_just_eval = 0;
+        return;
+    }
+    if (key == 4) { /* backspace */
+        size_t n = strlen(g_calc_expr);
+        if (g_calc_just_eval) { g_calc_just_eval = 0; g_calc_result[0] = '\0'; }
+        if (n > 0) g_calc_expr[n - 1] = '\0';
+        g_calc_error = 0;
+        calc_update_preview();
+        return;
+    }
+    if (key == 22) { /* = */
+        if (!g_calc_expr[0]) return;
+        double v = 0.0;
+        if (!calc_eval(g_calc_expr, &v)) {
+            g_calc_error = 1;
+            g_calc_result[0] = '\0';
+            g_calc_preview[0] = '\0';
+            return;
+        }
+        calc_format_num(v, g_calc_result, sizeof(g_calc_result));
+        snprintf(g_calc_last, sizeof(g_calc_last), "%s", g_calc_result);
+        g_calc_error = 0;
+        g_calc_just_eval = 1;
+        g_calc_preview[0] = '\0';
+        return;
+    }
+    if (key == 19) { /* +/- prefix */
+        if (!g_calc_expr[0]) {
+            snprintf(g_calc_expr, sizeof(g_calc_expr), "-");
+        } else if (g_calc_expr[0] == '-') {
+            memmove(g_calc_expr, g_calc_expr + 1, strlen(g_calc_expr));
+        } else {
+            size_t n = strlen(g_calc_expr);
+            if (n + 2 < sizeof(g_calc_expr)) {
+                memmove(g_calc_expr + 1, g_calc_expr, n + 1);
+                g_calc_expr[0] = '-';
+            }
+        }
+        g_calc_just_eval = 0;
+        g_calc_result[0] = '\0';
+        g_calc_error = 0;
+        calc_update_preview();
+        return;
+    }
+    if (key == 24) { /* ANS */
+        if (!g_calc_last[0]) return;
+        if (g_calc_just_eval) { g_calc_expr[0] = '\0'; g_calc_just_eval = 0; }
+        if (calc_ends_value()) calc_append("*");
+        calc_append(g_calc_last);
+        g_calc_result[0] = '\0';
+        g_calc_error = 0;
+        calc_update_preview();
+        return;
+    }
+    if (key == 14) { /* sqrt wrap */
+        const char *base = g_calc_just_eval && g_calc_result[0] ? g_calc_result : g_calc_expr;
+        if (!base[0]) {
+            g_calc_just_eval = 0;
+            g_calc_result[0] = '\0';
+            calc_append("sqrt(");
+        } else {
+            size_t blen = strlen(base);
+            if (blen + 8 < sizeof(g_calc_expr)) {
+                char tmp[160];
+                snprintf(tmp, sizeof(tmp), "sqrt(%s)", base);
+                snprintf(g_calc_expr, sizeof(g_calc_expr), "%s", tmp);
+                g_calc_just_eval = 0;
+                g_calc_result[0] = '\0';
+            }
+        }
+        g_calc_error = 0;
+        calc_update_preview();
+        return;
+    }
+    if (key == 9) { /* square */
+        if (g_calc_just_eval && g_calc_result[0]) {
+            snprintf(g_calc_expr, sizeof(g_calc_expr), "%s", g_calc_result);
+            g_calc_just_eval = 0;
+            g_calc_result[0] = '\0';
+        }
+        calc_append("^2");
+        g_calc_error = 0;
+        calc_update_preview();
+        return;
+    }
+
+    const char *tok = NULL;
+    switch (key) {
+    case 1: tok = "("; break;
+    case 2: tok = ")"; break;
+    case 3: tok = "%"; break;
+    case 5: tok = "7"; break;
+    case 6: tok = "8"; break;
+    case 7: tok = "9"; break;
+    case 8: tok = "/"; break;
+    case 10: tok = "4"; break;
+    case 11: tok = "5"; break;
+    case 12: tok = "6"; break;
+    case 13: tok = "*"; break;
+    case 15: tok = "1"; break;
+    case 16: tok = "2"; break;
+    case 17: tok = "3"; break;
+    case 18: tok = "-"; break;
+    case 20: tok = "0"; break;
+    case 21: tok = "."; break;
+    case 23: tok = "+"; break;
+    default: return;
+    }
+
+    int is_op = (tok[0] == '+' || tok[0] == '-' || tok[0] == '*' || tok[0] == '/');
+    int is_digit = (tok[0] >= '0' && tok[0] <= '9');
+    int is_dot = (tok[0] == '.');
+
+    if (g_calc_just_eval) {
+        if (is_digit || is_dot || key == 1) {
+            g_calc_expr[0] = '\0';
+            g_calc_result[0] = '\0';
+            g_calc_preview[0] = '\0';
+        } else {
+            snprintf(g_calc_expr, sizeof(g_calc_expr), "%s", g_calc_result);
+            g_calc_result[0] = '\0';
+        }
+        g_calc_just_eval = 0;
+        g_calc_error = 0;
+    }
+
+    size_t n = strlen(g_calc_expr);
+    if (is_op) {
+        if (n == 0) {
+            if (tok[0] == '-') calc_append("-");
+            return;
+        }
+        char last = g_calc_expr[n - 1];
+        if (last == '+' || last == '-' || last == '*' || last == '/') {
+            if (n == 1 && last == '-' && (tok[0] == '+' || tok[0] == '-' || tok[0] == '*' || tok[0] == '/'))
+                return;
+            g_calc_expr[n - 1] = tok[0];
+        } else if (last == '(') {
+            if (tok[0] == '-') calc_append("-");
+            return;
+        } else {
+            if (last == '.') g_calc_expr[n - 1] = '\0';
+            calc_append(tok);
+        }
+    } else if (is_dot) {
+        size_t j = n;
+        while (j > 0) {
+            char c = g_calc_expr[j - 1];
+            if (c >= '0' && c <= '9') { j--; continue; }
+            if (c == '.') return;
+            break;
+        }
+        if (n == 0 || g_calc_expr[n - 1] == '(' || strchr("+-*/", g_calc_expr[n - 1])) calc_append("0.");
+        else calc_append(".");
+    } else if (key == 1) { /* ( */
+        if (calc_ends_value()) calc_append("*");
+        calc_append("(");
+    } else if (key == 2) { /* ) */
+        int depth = 0;
+        for (size_t i = 0; i < n; i++) {
+            if (g_calc_expr[i] == '(') depth++;
+            else if (g_calc_expr[i] == ')') depth--;
+        }
+        if (depth <= 0) return;
+        char last = n ? g_calc_expr[n - 1] : '\0';
+        if (last == '(' || last == '+' || last == '-' || last == '*' || last == '/' || last == '.') return;
+        calc_append(")");
+    } else {
+        calc_append(tok);
+    }
+    g_calc_error = 0;
+    calc_update_preview();
+}
+
+typedef struct {
+    const char *label;
+    uint16_t bg;
+    uint16_t fg;
+    int font;
+} calc_btn_t;
+
+static const calc_btn_t g_calc_btns[25] = {
+    { "C",    RGB565(255, 220, 228), RGB565(190, 58, 88),  24 },
+    { "(",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24 },
+    { ")",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24 },
+    { "%",    RGB565(232, 242, 255), RGB565(54, 106, 184), 24 },
+    { "退格", RGB565(242, 236, 255), RGB565(104, 76, 170), 16 },
+    { "7",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "8",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "9",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "÷",    RGB565(255, 236, 214), RGB565(190, 104, 30), 26 },
+    { "平方", RGB565(224, 248, 238), RGB565(34, 132, 108), 16 },
+    { "4",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "5",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "6",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "×",    RGB565(255, 236, 214), RGB565(190, 104, 30), 26 },
+    { "开方", RGB565(224, 248, 238), RGB565(34, 132, 108), 16 },
+    { "1",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "2",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "3",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "-",    RGB565(255, 236, 214), RGB565(190, 104, 30), 26 },
+    { "+/-",  RGB565(242, 236, 255), RGB565(104, 76, 170), 16 },
+    { "0",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { ".",    RGB565(255, 255, 255), RGB565(48, 64, 96),   26 },
+    { "=",    RGB565(64, 156, 255),  RGB565(255, 255, 255), 26 },
+    { "+",    RGB565(255, 236, 214), RGB565(190, 104, 30), 26 },
+    { "ANS",  RGB565(242, 236, 255), RGB565(104, 76, 170), 16 },
+};
+
+static void calc_button_rect(int idx, int *x, int *y, int *w, int *h)
+{
+    int row = idx / 5;
+    int col = idx % 5;
+    int bw = 145, bh = 48, gap = 8;
+    *x = 21 + col * (bw + gap);
+    *y = 196 + row * (bh + gap);
+    *w = bw;
+    *h = bh;
+}
+
+static void calc_draw_right_text(int right_x, int top_y, const char *s, int size, uint16_t color, int maxw)
+{
+    if (!s || !s[0]) return;
+    const char *p = s;
+    while (*p && ui_text_width(p, size) > maxw) p++;
+    if (!*p) return;
+    ui_draw_text(right_x - ui_text_width(p, size), top_y, p, size, color);
+}
+
+static void render_calc_page(void)
+{
+    if (!g_page) return;
+    uint16_t bg = RGB565(255, 247, 236);
+    uint16_t card = RGB565(255, 255, 255);
+    uint16_t line = RGB565(206, 224, 248);
+    uint16_t ink = RGB565(44, 60, 92);
+    uint16_t dim = RGB565(132, 146, 172);
+    uint16_t accent = RGB565(64, 156, 255);
+    uint16_t errc = RGB565(214, 66, 80);
+
+    ui_fill_rect(0, 0, LS_W, LS_H, bg);
+    ui_draw_rainbow_bar(20, 5, 760, 5);
+
+    ui_round_panel(20, 14, 96, 38, 12, RGB565(255, 255, 255), line);
+    ui_draw_text_centered(68, ui_text_top_center(14, 38, 16), "< 返回", 16, RGB565(72, 108, 164));
+    ui_draw_text(136, 18, "儿童全能计算器", 24, ink);
+    ui_draw_text(624, 24, "算一算 真棒", 15, RGB565(232, 136, 76));
+
+    ui_round_panel(20, 62, 760, 124, 18, card, line);
+    if (g_calc_expr[0]) {
+        calc_draw_right_text(758, 75, g_calc_expr, 30, ink, 708);
+    } else {
+        ui_draw_text(736, 75, "0", 30, ink);
+    }
+    if (g_calc_error) {
+        calc_draw_right_text(758, 142, "算式有误，请检查", 20, errc, 708);
+    } else if (g_calc_just_eval && g_calc_result[0]) {
+        char rbuf[96];
+        snprintf(rbuf, sizeof(rbuf), "= %s", g_calc_result);
+        calc_draw_right_text(758, 140, rbuf, 24, accent, 708);
+    } else if (g_calc_preview[0]) {
+        char rbuf[96];
+        snprintf(rbuf, sizeof(rbuf), "= %s", g_calc_preview);
+        calc_draw_right_text(758, 144, rbuf, 19, dim, 708);
+    } else {
+        calc_draw_right_text(758, 144, "输入算式后按 = 计算", 17, dim, 708);
+    }
+
+    for (int i = 0; i < 25; i++) {
+        int x, y, w, h;
+        calc_button_rect(i, &x, &y, &w, &h);
+        const calc_btn_t *b = &g_calc_btns[i];
+        uint16_t border = RGB565(226, 234, 246);
+        if (i == 22) border = RGB565(48, 132, 232);
+        else if (i == 0) border = RGB565(244, 196, 208);
+        else if (i == 8 || i == 13 || i == 18 || i == 23) border = RGB565(248, 216, 184);
+        ui_round_panel(x, y, w, h, 12, b->bg, border);
+        ui_draw_text_centered(x + w / 2, ui_text_top_center(y, h, b->font), b->label, b->font, b->fg);
+    }
+}
+
+static void render_calc_ui(void)
+{
+    if (!g_fb) return;
+    if (g_clock_front >= 0) {
+        int back = g_clock_front ^ 1;
+        fb_select_page(back);
+        render_calc_page();
+        fb_write_pan_page(back);
+        g_clock_front = back;
+        return;
+    }
+    fb_select_page(0);
+    render_calc_page();
+    memcpy((uint8_t *)g_fb + PAGE_BYTES, g_fb, PAGE_BYTES);
+}
+
+static void calc_leave(const char *reason)
+{
+    if (g_state != ST_CALC) return;
+    g_abs_tap_ready = 0;
+    g_tap_pending = 0;
+    g_abs_tap_armed = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    g_state = ST_HOME;
+    g_home_last_activity_ms = mono_ms();
+    g_home_guard_ms = mono_ms() + 250;
+    g_home_page = 1;
+    render_home_ui();
+    log_msg("leave CALC (%s) -> HOME", reason ? reason : "?");
+}
+
+static void calc_handle_tap(int x, int y)
+{
+    g_last_calc_tap_ms = mono_ms();
+    if (ui_pt_in(x, y, 20, 14, 96, 38)) {
+        calc_leave("tap-back");
+        return;
+    }
+    for (int i = 0; i < 25; i++) {
+        int bx, by, bw, bh;
+        calc_button_rect(i, &bx, &by, &bw, &bh);
+        if (!ui_pt_in(x, y, bx, by, bw, bh)) continue;
+        log_msg("calc key=%d (%s)", i, g_calc_btns[i].label);
+        calc_input_key(i);
+        render_calc_ui();
+        return;
+    }
+}
+
+static int enter_calculator(void)
+{
+    if (g_state != ST_HOME) return -1;
+    g_calc_expr[0] = '\0';
+    g_calc_result[0] = '\0';
+    g_calc_preview[0] = '\0';
+    g_calc_last[0] = '\0';
+    g_calc_error = 0;
+    g_calc_just_eval = 0;
+    g_abs_tap_armed = 0;
+    g_abs_tap_ready = 0;
+    g_abs_active = 0;
+    g_abs_fired = 0;
+    g_abs_have_xy = 0;
+    g_abs_have_x = 0;
+    g_abs_have_y = 0;
+    g_tap_pending = 0;
+    g_last_calc_tap_ms = 0;
+    write_sysfs_int(BL_POWER, 0);
+    set_key_backlight(1);
+    g_state = ST_CALC;
+    render_calc_ui();
+    log_msg("enter CALC");
+    return 0;
 }
 
 static void render_settings_page(void)
@@ -14694,6 +15248,21 @@ static int music_json_bool(const char *json, const char *key)
     return strncmp(p, "true", 4) == 0 ? 1 : 0;
 }
 
+static int music_song_playing_now(void)
+{
+    FILE *f = fopen(MUSIC_SAIR_STATUS_FILE, "r");
+    if (!f) return 0;
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof(buf) - 1, f);
+    fclose(f);
+    if (n == 0) return 0;
+    buf[n] = '\0';
+    int playing = music_json_bool(buf, "playing");
+    int paused = music_json_bool(buf, "paused");
+    int song = music_json_bool(buf, "song");
+    return song && (playing || paused);
+}
+
 static int music_text_match(const char *a, const char *b)
 {
     if (!a || !b) return 0;
@@ -17271,6 +17840,7 @@ static const char *state_id_name(state_t st)
     case ST_ALARM: return "alarm";
     case ST_RADIO: return "radio";
     case ST_MUSIC: return "music";
+    case ST_CALC: return "calc";
     case ST_HOME: return "home";
     case ST_SCREEN_OFF: return "screen_off";
     case ST_NORMAL:
@@ -18038,7 +18608,7 @@ int main(int argc, char **argv)
         {
             int hold_owner = (g_launcher_pid > 0 &&
                               (g_state == ST_CLOCK || g_state == ST_HOME || g_state == ST_SETTINGS ||
-                               g_state == ST_MESSAGE || g_state == ST_CHAT));
+                               g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_CALC));
             if (hold_owner) {
                 if (voice_hold_refresh_ms == 0 || now - voice_hold_refresh_ms >= 2000) {
                     voice_hold_refresh_ms = now;
@@ -18161,6 +18731,11 @@ int main(int argc, char **argv)
             g_sleep_request = 0;
             g_alarm_request = 0;
             g_sim_wake = 0;
+            if (g_state == ST_CALC) {
+                calc_leave("poweroff-lock");
+                wait_for_events(80);
+                continue;
+            }
             if (g_state == ST_CLOCK || g_state == ST_SETTINGS || g_state == ST_MESSAGE || g_state == ST_CHAT || g_state == ST_ALARM || g_state == ST_RADIO || g_state == ST_MUSIC) {
                 if (g_state == ST_RADIO) radio_stop_if_active("poweroff-lock");
                 if (g_state == ST_MUSIC) music_stop_playback("poweroff-lock");
@@ -18185,6 +18760,10 @@ int main(int argc, char **argv)
             g_sim_wake = 0;
         }
 
+        if (g_state == ST_CALC && (g_alarm_request || g_settings_request || g_web_show_request)) {
+            calc_leave("system-request");
+            continue;
+        }
         if (g_alarm_request) {
             if (g_sleep_active) sleep_mode_leave("alarm");
             if (g_sair_idle && !sair_active) {
@@ -18453,6 +19032,17 @@ int main(int argc, char **argv)
                     ? (uint64_t)g_cfg.voice_end_sec * 1000ull : 250ull;
                 int voice_end_due = (g_voice_end_ms != 0 &&
                     now - g_voice_end_ms >= voice_end_wait);
+                if (voice_end_due && music_plugin_ready() && music_song_playing_now()) {
+                    int mr = enter_music();
+                    if (mr == 0) {
+                        g_voice_end_ms = 0;
+                        log_msg("enter MUSIC (voice-music)");
+                        load_config();
+                        continue;
+                    }
+                    if (mr == -2) { msleep(200); continue; }
+                    log_msg("enter MUSIC for voice song failed (%d), fallback clock", mr);
+                }
                 if (voice_end_due ||
                     (!official_ui_active && now - g_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull)) {
                     int r = enter_clock(voice_end_due ? "voice-end" : "idle");
@@ -19151,15 +19741,7 @@ int main(int argc, char **argv)
             if (input_event || key_input || g_abs_tap_ready || g_tap_pending || g_radio_swipe_dir ||
                 g_abs_active || g_radio_drag_active || g_radio_inertia_active)
                 g_radio_last_activity_ms = now;
-            if (g_radio_active && !g_abs_active && !g_radio_inertia_active &&
-                now - g_radio_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
-                log_msg("radio idle screen off -> background playback continues");
-                g_radio_dimmed = 1;
-                set_backlight_off();
-                set_key_backlight(0);
-                wait_for_events(200);
-                continue;
-            }
+            /* 2026-12-29: radio / player screens stay on; only manual exit or leaving the screen turns off */
             /* 右侧电台列表：跟手拖动 + 松手惯性滚动 */
             if (g_abs_active) {
                 g_radio_inertia_active = 0;
@@ -19512,15 +20094,7 @@ int main(int argc, char **argv)
             if (input_event || key_input || g_abs_tap_ready || g_tap_pending || g_music_swipe_back ||
                 g_abs_active || g_music_drag_active || g_music_inertia_active)
                 g_music_last_activity_ms = now;
-            if ((g_music_playing || g_music_paused) && !g_abs_active && !g_music_inertia_active &&
-                now - g_music_last_activity_ms >= (uint64_t)g_cfg.idle_sec * 1000ull) {
-                log_msg("music idle screen off -> background playback continues");
-                g_music_dimmed = 1;
-                set_backlight_off();
-                set_key_backlight(0);
-                wait_for_events(200);
-                continue;
-            }
+            /* 2026-12-29: radio / player screens stay on; only manual exit or leaving the screen turns off */
             /* 播放列表：跟手拖动 + 松手惯性滚动（手机式滑动，不再分页） */
             if (g_abs_active) {
                 g_music_inertia_active = 0;
@@ -19857,6 +20431,50 @@ int main(int argc, char **argv)
                 if (wd >= 0 && wd < WD_EXIT_MS + 2000) {
                     log_msg("settings watchdog guard, auto save");
                     settings_finish(1);
+                    continue;
+                }
+            }
+            wait_for_events(50);
+        } else if (g_state == ST_CALC) {
+            if (g_abs_tap_ready) {
+                int tx = g_abs_tap_x, ty = g_abs_tap_y;
+                g_abs_tap_ready = 0;
+                if (now - g_last_calc_tap_ms > 80) {
+                    log_msg("calc touch x=%d y=%d", tx, ty);
+                    calc_handle_tap(tx, ty);
+                }
+                continue;
+            }
+            if (g_tap_pending) {
+                g_tap_pending = 0;
+                if (now - g_last_calc_tap_ms > 80) {
+                    log_msg("calc touch fallback x=%d y=%d", g_tap_x, g_tap_y);
+                    calc_handle_tap(g_tap_x, g_tap_y);
+                }
+                continue;
+            }
+            if (g_abs_tap_armed && g_touch_abs_ms && now - g_touch_abs_ms >= 120)
+                g_abs_tap_armed = 0;
+            if (sair_voice_confirmed(now, sair_active) || g_sim_wake) {
+                g_sim_wake = 0;
+                g_voice_end_ms = 0;
+                leave_clock_to_voice_wake("voice-in-calc");
+                load_config();
+                continue;
+            }
+            if (key_input) {
+                if (key_code == 114 || key_code == 115)
+                    continue;
+                log_msg("calc exit by key=%d", key_code);
+                calc_leave("key");
+                load_config();
+                continue;
+            }
+            {
+                int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
+                if (wd >= 0 && wd < WD_EXIT_MS + 2000) {
+                    calc_leave("calculator-guard");
+                    load_config();
                     continue;
                 }
             }
