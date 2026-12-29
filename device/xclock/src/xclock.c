@@ -12367,6 +12367,29 @@ static void calc_draw_right_text(int right_x, int top_y, const char *s, int size
     ui_draw_text(right_x - ui_text_width(p, size), top_y, p, size, color);
 }
 
+/* 运算符统一矢量绘制：+ - × ÷ = 同尺寸同线宽，避免字体字形大小/高低不一致 */
+static void calc_draw_op_symbol(int idx, int cx, int cy, uint16_t col)
+{
+    const int half = 17, thick = 5;
+    if (idx == 8) {            /* + */
+        c_line(cx - half, cy, cx + half, cy, thick, col, 255);
+        c_line(cx, cy - half, cx, cy + half, thick, col, 255);
+    } else if (idx == 9) {     /* - */
+        c_line(cx - half, cy, cx + half, cy, thick, col, 255);
+    } else if (idx == 10) {    /* × */
+        int d = 14;
+        c_line(cx - d, cy - d, cx + d, cy + d, thick, col, 255);
+        c_line(cx + d, cy - d, cx - d, cy + d, thick, col, 255);
+    } else if (idx == 11) {    /* ÷ */
+        c_line(cx - half, cy, cx + half, cy, thick, col, 255);
+        c_circle(cx, cy - half + 2, 4, col, 255);
+        c_circle(cx, cy + half - 2, 4, col, 255);
+    } else if (idx == 12) {    /* = */
+        c_line(cx - half, cy - 8, cx + half, cy - 8, thick, col, 255);
+        c_line(cx - half, cy + 8, cx + half, cy + 8, thick, col, 255);
+    }
+}
+
 static void render_calc_page(void)
 {
     if (!g_page) return;
@@ -12422,7 +12445,10 @@ static void render_calc_page(void)
         else if (i == 10 || i == 11) border = RGB565(248, 216, 184); /* × ÷ */
         else if (i == 1 || i == 7 || i == 24) border = RGB565(214, 200, 242);
         ui_round_panel(x, y, w, h, rad, b->bg, border);
-        ui_draw_text_centered(x + w / 2, ui_text_top_center(y, h, b->font), b->label, b->font, b->fg);
+        if (i >= 8 && i <= 12)
+            calc_draw_op_symbol(i, x + w / 2, y + h / 2, b->fg);
+        else
+            ui_draw_text_centered(x + w / 2, ui_text_top_center(y, h, b->font), b->label, b->font, b->fg);
     }
 }
 
