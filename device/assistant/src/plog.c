@@ -35,6 +35,30 @@ static time_t g_plog_last_sync = 0;
 static int g_plog_write_count = 0;
 #define PLOG_SYNC_INTERVAL_SEC 30
 #define PLOG_SYNC_WRITE_COUNT 100
+/* 日志被 files 插件自动清理截断(rename 替换 inode)或删除后，重新打开新文件，
+ * 避免继续写入已删除 inode 占用不可见闪存空间（放歌/日志增长时会导致存储耗尽）。 */
+static void plog_reopen_if_rotated_locked(void)
+{
+    struct stat sf, sp;
+    if (g_plog_fd < 0) {
+        g_plog_fd = open(g_plog_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+        if (g_plog_fd >= 0) {
+            struct stat st;
+            g_plog_size = (fstat(g_plog_fd, &st) == 0) ? st.st_size : 0;
+        }
+        return;
+    }
+    if (fstat(g_plog_fd, &sf) == 0 && stat(g_plog_path, &sp) == 0 &&
+        sf.st_dev == sp.st_dev && sf.st_ino == sp.st_ino)
+        return;
+    int nfd = open(g_plog_path, O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (nfd >= 0) {
+        close(g_plog_fd);
+        g_plog_fd = nfd;
+        struct stat st;
+        g_plog_size = (fstat(nfd, &st) == 0) ? st.st_size : 0;
+    }
+}
 
 /* 日志轮转阈值：文件超过1MB时触发轮转 */
 #define PLOG_MAX_SIZE (1024 * 1024)
@@ -252,6 +276,11 @@ void plog_vwrite(int level, const char *tag, const char *fmt, va_list ap)
 
     /* 写入日志文件（带轮转检查） */
     pthread_mutex_lock(&g_plog_mutex);
+    {
+        static unsigned int chk_cnt = 0;
+        if (((chk_cnt++ & 15u) == 0) || level >= PLOG_LEVEL_WARN)
+            plog_reopen_if_rotated_locked();
+    }
     if (g_plog_fd >= 0)
     {
         plog_rotate();

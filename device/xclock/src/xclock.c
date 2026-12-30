@@ -572,8 +572,27 @@ static void msleep(int ms)
     nanosleep(&ts, NULL);
 }
 
+static void log_reopen_if_rotated(void)
+{
+    static unsigned int chk_cnt = 0;
+    if ((chk_cnt++ & 15u) != 0) return;
+    struct stat sf, sp;
+    if (fstat(STDOUT_FILENO, &sf) != 0 || !S_ISREG(sf.st_mode)) return;
+    if (stat("/var/upgrade/clock/clock.log", &sp) == 0 &&
+        sf.st_dev == sp.st_dev && sf.st_ino == sp.st_ino)
+        return;
+    /* 日志被自动清理重命名/删除后，旧 fd 会继续写已删除 inode 占满不可见空间 */
+    int fd = open("/var/upgrade/clock/clock.log", O_WRONLY | O_CREAT | O_APPEND, 0644);
+    if (fd >= 0) {
+        dup2(fd, STDOUT_FILENO);
+        dup2(fd, STDERR_FILENO);
+        if (fd > STDERR_FILENO) close(fd);
+    }
+}
+
 static void log_msg(const char *fmt, ...)
 {
+    log_reopen_if_rotated();
     struct timespec ts;
     struct tm tmv;
     char buf[512];
