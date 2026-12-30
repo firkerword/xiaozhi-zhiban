@@ -529,11 +529,17 @@ static int validate_path(const char *raw_path, char *resolved, size_t resolved_s
         resolved[resolved_size - 1] = '\0';
     }
 
-    if (strncmp(resolved, XWEBD_BASE_DIR, XWEBD_BASE_DIR_LEN) != 0) return -1;
-    char next_char = resolved[XWEBD_BASE_DIR_LEN];
-    if (next_char != '/' && next_char != '\0') return -1;
-
-    return 0;
+    if (strncmp(resolved, XWEBD_BASE_DIR, XWEBD_BASE_DIR_LEN) == 0) {
+        char next_char = resolved[XWEBD_BASE_DIR_LEN];
+        if (next_char != '/' && next_char != '\0') return -1;
+        return 0;
+    }
+    if (strncmp(resolved, "/mnt/card", 9) == 0) {
+        char next_char = resolved[9];
+        if (next_char != '/' && next_char != '\0') return -1;
+        return 0;
+    }
+    return -1;
 }
 
 static int read_file_string(const char *path, char *buf, int buf_size) {
@@ -2872,6 +2878,9 @@ static int handle_post_assistant_activate(int fd, const char *body, const char *
 /* ===== 音乐播放模式 / TF 自定义文件夹（HA 控制台与设备 xclock 共用配置文件） ===== */
 #define XWEBD_MUSIC_MODE_PATH   "/var/upgrade/clock/music_mode.conf"
 #define XWEBD_MUSIC_FOLDER_PATH "/var/upgrade/clock/music_folder.conf"
+#define XWEBD_MUSIC_CACHE_MODE_PATH "/var/upgrade/clock/music_cache_dir.conf"
+#define XWEBD_MUSIC_CACHE_TF "/mnt/card/music_cache"
+#define XWEBD_MUSIC_CACHE_INTERNAL "/var/upgrade/music_cache"
 
 static int xwebd_read_text(const char *path, char *buf, int cap) {
     if (!buf || cap <= 0) return -1;
@@ -2915,6 +2924,29 @@ static const char *xwebd_music_mode_read(void) {
     if (xwebd_read_text(XWEBD_MUSIC_MODE_PATH, b, sizeof(b)) <= 0) return "order";
     const char *m = xwebd_music_mode_canon(b);
     return m ? m : "order";
+}
+
+static const char *xwebd_music_cache_mode_canon(const char *s) {
+    if (!s) return NULL;
+    while (*s == ' ' || *s == '\t') s++;
+    if (!strcmp(s, "auto")) return "auto";
+    if (!strcmp(s, "tf")) return "tf";
+    if (!strcmp(s, "internal")) return "internal";
+    return NULL;
+}
+
+static const char *xwebd_music_cache_mode_read(void) {
+    char b[32];
+    if (xwebd_read_text(XWEBD_MUSIC_CACHE_MODE_PATH, b, sizeof(b)) <= 0) return "auto";
+    const char *m = xwebd_music_cache_mode_canon(b);
+    return m ? m : "auto";
+}
+
+static const char *xwebd_music_cache_resolve(const char *mode, int *tf_avail) {
+    int tf_ok = (access("/mnt/card", R_OK | W_OK) == 0) ? 1 : 0;
+    if (tf_avail) *tf_avail = tf_ok;
+    if (mode && strcmp(mode, "internal") == 0) return XWEBD_MUSIC_CACHE_INTERNAL;
+    return tf_ok ? XWEBD_MUSIC_CACHE_TF : XWEBD_MUSIC_CACHE_INTERNAL;
 }
 
 static int xwebd_trim_copy(const char *s, size_t len, char *out, int cap) {
@@ -3063,6 +3095,40 @@ static int handle_post_media_tf_folder(int fd, const char *body, const char *que
 }
 
 /* ===== 媒体播放控制（HA 控制台设备播放器使用） ===== */
+static int handle_get_media_cache_dir(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    const char *mode = xwebd_music_cache_mode_read();
+    int tf_ok = 0;
+    const char *resolved = xwebd_music_cache_resolve(mode, &tf_ok);
+    char out[320];
+    snprintf(out, sizeof(out),
+             "{\"ok\":true,\"mode\":\"%s\",\"resolved\":\"%s\",\"tf_available\":%d}",
+             mode, resolved, tf_ok);
+    return send_json(fd, 200, out);
+}
+
+static int handle_post_media_cache_dir(int fd, const char *body, const char *query) {
+    (void)query;
+    if (!body || !*body) return send_error(fd, 400, "Empty request body");
+    char raw[32] = "";
+    if (xwebd_json_text_field(body, "mode", raw, sizeof(raw)) != 0)
+        return send_error(fd, 400, "Missing mode");
+    const char *mode = xwebd_music_cache_mode_canon(raw);
+    if (!mode) return send_error(fd, 400, "Invalid mode");
+    char line[32];
+    snprintf(line, sizeof(line), "%s\n", mode);
+    if (xwebd_write_text_atomic(XWEBD_MUSIC_CACHE_MODE_PATH, line) != 0)
+        return send_error(fd, 500, "Failed to save cache dir");
+    int tf_ok = 0;
+    const char *resolved = xwebd_music_cache_resolve(mode, &tf_ok);
+    XLOG_I(TAG, "音乐缓存路径: %s (%s)", mode, resolved);
+    char out[320];
+    snprintf(out, sizeof(out),
+             "{\"ok\":true,\"mode\":\"%s\",\"resolved\":\"%s\",\"tf_available\":%d}",
+             mode, resolved, tf_ok);
+    return send_json(fd, 200, out);
+}
+
 static int handle_get_media_status(int fd, const char *body, const char *query) {
     (void)body; (void)query;
     char buf[1024];
@@ -3384,6 +3450,8 @@ static const route_t g_routes[] = {
     {"POST",   "/api/media/command",          handle_post_media_command},
     {"GET",    "/api/media/tf_folder",        handle_get_media_tf_folder},
     {"POST",   "/api/media/tf_folder",        handle_post_media_tf_folder},
+    {"GET",    "/api/media/cache_dir",        handle_get_media_cache_dir},
+    {"POST",   "/api/media/cache_dir",        handle_post_media_cache_dir},
     {"POST",   "/api/assistant/uninstall",   handle_post_assistant_uninstall},
     {"POST",   "/api/assistant/logs/clear",  handle_post_assistant_logs_clear},
     {"POST",   "/api/self-update",           handle_post_self_update},
@@ -3516,7 +3584,10 @@ static void do_upload_child(int client_fd, const char *boundary, int content_len
     }
 
     char final_path[PATH_MAX];
-    snprintf(final_path, sizeof(final_path), "%s/%s", XWEBD_BASE_DIR, filename);
+    if (strncmp(filename, "mnt/card/", 9) == 0 || strncmp(filename, "/mnt/card/", 10) == 0)
+        snprintf(final_path, sizeof(final_path), "%s%s", filename[0] == '/' ? "" : "/", filename);
+    else
+        snprintf(final_path, sizeof(final_path), "%s/%s", XWEBD_BASE_DIR, filename);
 
     char resolved[PATH_MAX];
     if (validate_path(final_path, resolved, sizeof(resolved)) != 0) {
@@ -3544,7 +3615,10 @@ static void do_upload_raw_child(int client_fd, const char *filename, int content
                                 const char *body_read, int body_read_len) {
     xlog_close();
 
-    char tmp_path[PATH_MAX] = XWEBD_BASE_DIR "/.upload_XXXXXX";
+    int to_tf = (strncmp(filename, "mnt/card/", 9) == 0 || strncmp(filename, "/mnt/card/", 10) == 0);
+    char tmp_path[PATH_MAX];
+    if (to_tf) snprintf(tmp_path, sizeof(tmp_path), "/mnt/card/.upload_XXXXXX");
+    else snprintf(tmp_path, sizeof(tmp_path), "%s/.upload_XXXXXX", XWEBD_BASE_DIR);
     int tmp_fd = mkstemp(tmp_path);
     if (tmp_fd < 0) {
         send_error(client_fd, 500, "Cannot create temp file");
@@ -3579,7 +3653,10 @@ static void do_upload_raw_child(int client_fd, const char *filename, int content
     close(tmp_fd);
 
     char final_path[PATH_MAX];
-    snprintf(final_path, sizeof(final_path), "%s/%s", XWEBD_BASE_DIR, filename);
+    if (to_tf)
+        snprintf(final_path, sizeof(final_path), "%s%s", filename[0] == '/' ? "" : "/", filename);
+    else
+        snprintf(final_path, sizeof(final_path), "%s/%s", XWEBD_BASE_DIR, filename);
 
     char resolved[PATH_MAX];
     if (validate_path(final_path, resolved, sizeof(resolved)) != 0) {

@@ -23,6 +23,8 @@
 
 #define FILES_BASE_DIR    "/var/upgrade"
 #define FILES_BASE_DIR_LEN (sizeof(FILES_BASE_DIR) - 1)
+#define FILES_TF_DIR      "/mnt/card"
+#define FILES_TF_DIR_LEN  (sizeof(FILES_TF_DIR) - 1)
 #define FILES_RESP_MAX    32768
 
 /* 受保护文件(与 xwebd XWEBD_PROTECT_FILES 同源) */
@@ -58,6 +60,11 @@ static int has_suffix(const char *s, const char *suf)
 static int is_protected_path(const char *full_path)
 {
     if (!full_path) return 1;
+    if (strncmp(full_path, FILES_TF_DIR, FILES_TF_DIR_LEN) == 0) {
+        char tc = full_path[FILES_TF_DIR_LEN];
+        if (tc == '/' || tc == '\0')
+            return tc == '\0' ? 1 : 0;   /* TF 卡内用户文件可管理，仅根目录不可删 */
+    }
     if (strncmp(full_path, FILES_BASE_DIR, FILES_BASE_DIR_LEN) != 0) return 1;
     for (int i = 0; k_protect_dirs[i]; i++) {
         size_t n = strlen(k_protect_dirs[i]);
@@ -164,10 +171,17 @@ static int validate_path(const char *raw_path, char *resolved, int resolved_size
     } else {
         snprintf(resolved, resolved_size, "%s", real_resolved);
     }
-    if (strncmp(resolved, FILES_BASE_DIR, FILES_BASE_DIR_LEN) != 0) return -1;
-    char next_char = resolved[FILES_BASE_DIR_LEN];
-    if (next_char != '/' && next_char != '\0') return -1;
-    return 0;
+    if (strncmp(resolved, FILES_BASE_DIR, FILES_BASE_DIR_LEN) == 0) {
+        char next_char = resolved[FILES_BASE_DIR_LEN];
+        if (next_char != '/' && next_char != '\0') return -1;
+        return 0;
+    }
+    if (strncmp(resolved, FILES_TF_DIR, FILES_TF_DIR_LEN) == 0) {
+        char next_char = resolved[FILES_TF_DIR_LEN];
+        if (next_char != '/' && next_char != '\0') return -1;
+        return 0;
+    }
+    return -1;
 }
 
 static void json_escape(const char *src, char *dst, int dst_size)

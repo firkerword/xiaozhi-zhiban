@@ -669,10 +669,39 @@ static int alarm_tool_cancel(const char *args, size_t alen, char *result, int re
  *  - HA 地址复用闹钟 TTS 已同步的 xwplug_alarm.conf tts_base（去掉 /tts），
  *    也支持 /var/upgrade/sing.conf 的 music_base 手动覆盖。 */
 #define MUSIC_LOCAL_DIR   "/var/upgrade/music"
-#define MUSIC_CACHE_DIR   "/var/upgrade/music_cache"
+#define MUSIC_CACHE_INTERNAL "/var/upgrade/music_cache"
+#define MUSIC_CACHE_TF       "/mnt/card/music_cache"
+#define MUSIC_CACHE_MODE_CONF "/var/upgrade/clock/music_cache_dir.conf"
 /* /var/upgrade 分区剩余空间通常只有 ~3MB：单曲下载上限 1.6MB（32kbps 约 6 分钟），
  * 缓存只保留当前一首，下载前先清理旧缓存，避免写满闪存。 */
 #define MUSIC_MAX_DOWNLOAD (1600 * 1024)
+
+/* 歌曲缓存目录：配置 auto(默认，有 TF 卡优先用 TF) / tf / internal；
+ * 无 TF 卡或未挂载时自动回退内置存储。 */
+static int music_cache_dir_get(char *out, int osz)
+{
+    if (!out || osz < 16) return -1;
+    char mode[24] = "auto";
+    FILE *f = fopen(MUSIC_CACHE_MODE_CONF, "r");
+    if (f) {
+        if (fgets(mode, sizeof(mode), f)) {
+            size_t n = strlen(mode);
+            while (n > 0 && (mode[n - 1] == '\n' || mode[n - 1] == '\r' || mode[n - 1] == ' ' || mode[n - 1] == '\t'))
+                mode[--n] = '\0';
+        }
+        fclose(f);
+    }
+    int tf_ok = (access("/mnt/card", R_OK | W_OK) == 0);
+    int use_tf = (strcmp(mode, "internal") != 0 && tf_ok);   /* auto 或 tf 且卡可用 */
+    snprintf(out, (size_t)osz, "%s", use_tf ? MUSIC_CACHE_TF : MUSIC_CACHE_INTERNAL);
+    if (mkdir(out, 0755) != 0 && errno != EEXIST) {
+        if (use_tf) {
+            snprintf(out, (size_t)osz, "%s", MUSIC_CACHE_INTERNAL);
+            mkdir(out, 0755);
+        }
+    }
+    return 0;
+}
 
 static int music_conf_get(const char *path, const char *key, char *out, int osz)
 {
@@ -1185,14 +1214,16 @@ static int music_tool_list(char *result, int result_size)
 /* 只保留当前这一首缓存（连同 .tmp 一起清理），把 /var/upgrade 空间让给新歌 */
 static void music_cache_keep_only(const char *keep_path)
 {
-    DIR *d = opendir(MUSIC_CACHE_DIR);
+    char cache_dir[256];
+    if (music_cache_dir_get(cache_dir, sizeof(cache_dir)) != 0) return;
+    DIR *d = opendir(cache_dir);
     if (!d) return;
     struct dirent *e;
     while ((e = readdir(d)) != NULL)
     {
         if (e->d_name[0] == '.') continue;
         char p[256];
-        snprintf(p, sizeof(p), "%s/%s", MUSIC_CACHE_DIR, e->d_name);
+        snprintf(p, sizeof(p), "%s/%s", cache_dir, e->d_name);
         if (keep_path && strcmp(p, keep_path) == 0) continue;
         struct stat st;
         if (stat(p, &st) == 0 && S_ISREG(st.st_mode)) unlink(p);
@@ -1348,9 +1379,10 @@ static int music_tool_sing(const char *args, size_t alen, char *result, int resu
         char id[64] = "", ha_path[256] = "";
         if (music_ha_lookup(base, query, title, sizeof(title), id, sizeof(id), ha_path, sizeof(ha_path)) == 0)
         {
-            mkdir(MUSIC_CACHE_DIR, 0755);
+            char cache_dir[256];
+            music_cache_dir_get(cache_dir, sizeof(cache_dir));
             char cache_path[256];
-            snprintf(cache_path, sizeof(cache_path), "%s/%s.mp3", MUSIC_CACHE_DIR, id);
+            snprintf(cache_path, sizeof(cache_path), "%s/%s.mp3", cache_dir, id);
             /* 新请求生效：旧的下载线程结果作废；清理旧缓存/残留临时文件腾出空间 */
             pthread_mutex_lock(&g_music_dl_mu);
             g_music_dl_gen++;
