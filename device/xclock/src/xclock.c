@@ -13889,6 +13889,7 @@ static int g_radio_status_code = 5; /* smart_player 原始状态码 */
 static int g_radio_active = 0;      /* 本界面已启动播放，退出时需要停止 */
 static int g_radio_dimmed = 0;      /* 收音机息屏后台播放中 */
 static uint64_t g_radio_last_activity_ms = 0;
+static uint64_t g_radio_stop_since_ms = 0;
 static int g_radio_saw_playing = 0;
 static uint64_t g_radio_play_started_ms = 0;
 static uint64_t g_radio_ui_ms = 0;
@@ -14720,6 +14721,7 @@ static int enter_radio(void)
         log_msg("enter RADIO blocked: radio plugin disabled or missing");
         return -1;
     }
+    g_radio_stop_since_ms = 0;
     radio_fav_load();
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     int from_home = (g_state == ST_HOME);
@@ -14986,6 +14988,7 @@ static uint8_t *g_music_shadow = NULL;   /* 音乐界面完整帧影子缓冲（
 static int g_music_shadow_failed = 0;
 static uint64_t g_music_poll_ms = 0;
 static uint64_t g_music_last_activity_ms = 0;
+static uint64_t g_music_stop_since_ms = 0;
 static uint64_t g_music_touch_guard_ms = 0;
 static uint64_t g_music_no_autonext_until_ms = 0;
 static uint64_t g_music_vol_hud_until_ms = 0;
@@ -16914,6 +16917,7 @@ static int enter_music(void)
         log_msg("enter MUSIC blocked: music plugin disabled or missing");
         return -1;
     }
+    g_music_stop_since_ms = 0;
     int from_screen_off = (g_state == ST_SCREEN_OFF);
     int from_home = (g_state == ST_HOME);
     int from_clock = (g_state == ST_CLOCK);
@@ -20693,6 +20697,24 @@ int main(int argc, char **argv)
                 g_radio_anim_ms = now;
                 render_radio_dial_anim_only();
             }
+            /* 停播状态（未播放/暂停/失败）空闲 30 秒后回时钟，再按时钟流程自动息屏 */
+            if (g_radio_phase == 1 || g_radio_phase == 2) {
+                g_radio_stop_since_ms = 0;
+            } else {
+                if (g_radio_stop_since_ms == 0) g_radio_stop_since_ms = now;
+                uint64_t ref = g_radio_last_activity_ms > g_radio_stop_since_ms ? g_radio_last_activity_ms : g_radio_stop_since_ms;
+                int idle_sec = g_cfg.idle_sec > 0 ? g_cfg.idle_sec : 30;
+                if (now - ref >= (uint64_t)idle_sec * 1000ull) {
+                    log_msg("radio idle %ds in stopped state -> CLOCK", idle_sec);
+                    g_radio_from_screen_off = 0;
+                    g_radio_from_home = 0;
+                    g_radio_from_clock = 1;
+                    g_radio_stop_since_ms = 0;
+                    leave_radio_screen("radio-idle");
+                    load_config();
+                    continue;
+                }
+            }
             {
                 int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
                 if (wd >= 0 && wd < WD_EXIT_MS) {
@@ -20945,6 +20967,24 @@ int main(int argc, char **argv)
                        now - g_music_anim_ms >= 130) {
                 g_music_anim_ms = now;
                 music_compose_anim_frame(now);
+            }
+            /* 停播状态（未播放/暂停）空闲 30 秒后回时钟，再按时钟流程自动息屏 */
+            if (g_music_playing) {
+                g_music_stop_since_ms = 0;
+            } else {
+                if (g_music_stop_since_ms == 0) g_music_stop_since_ms = now;
+                uint64_t ref = g_music_last_activity_ms > g_music_stop_since_ms ? g_music_last_activity_ms : g_music_stop_since_ms;
+                int idle_sec = g_cfg.idle_sec > 0 ? g_cfg.idle_sec : 30;
+                if (now - ref >= (uint64_t)idle_sec * 1000ull) {
+                    log_msg("music idle %ds in stopped state -> CLOCK", idle_sec);
+                    g_music_from_screen_off = 0;
+                    g_music_from_home = 0;
+                    g_music_from_clock = 1;
+                    g_music_stop_since_ms = 0;
+                    leave_music_screen("music-idle");
+                    load_config();
+                    continue;
+                }
             }
             {
                 int64_t wd = launcher_watchdog_remaining_ms(g_launcher_pid, "launcher");
