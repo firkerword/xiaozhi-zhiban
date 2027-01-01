@@ -2879,6 +2879,7 @@ static int handle_post_assistant_activate(int fd, const char *body, const char *
 #define XWEBD_MUSIC_MODE_PATH   "/var/upgrade/clock/music_mode.conf"
 #define XWEBD_MUSIC_FOLDER_PATH "/var/upgrade/clock/music_folder.conf"
 #define XWEBD_MUSIC_CACHE_MODE_PATH "/var/upgrade/clock/music_cache_dir.conf"
+#define XWEBD_MEDIA_PLAY_SLEEP_PATH "/var/upgrade/clock/media_play_sleep.conf"
 #define XWEBD_MUSIC_CACHE_TF "/mnt/card/music_cache"
 #define XWEBD_MUSIC_CACHE_INTERNAL "/var/upgrade/music_cache"
 
@@ -3095,6 +3096,31 @@ static int handle_post_media_tf_folder(int fd, const char *body, const char *que
 }
 
 /* ===== 媒体播放控制（HA 控制台设备播放器使用） ===== */
+static int handle_get_media_play_sleep(int fd, const char *body, const char *query) {
+    (void)body; (void)query;
+    char b[16] = "";
+    int en = 0;
+    if (xwebd_read_text(XWEBD_MEDIA_PLAY_SLEEP_PATH, b, sizeof(b)) > 0) en = atoi(b) ? 1 : 0;
+    char out[64];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"enabled\":%d}", en);
+    return send_json(fd, 200, out);
+}
+
+static int handle_post_media_play_sleep(int fd, const char *body, const char *query) {
+    (void)query;
+    if (!body || !*body) return send_error(fd, 400, "Empty request body");
+    int val = -1;
+    if (parse_json_int(body, "enabled", &val) != 0 || (val != 0 && val != 1))
+        return send_error(fd, 400, "enabled must be 0 or 1");
+    const char *txt = val ? "1\n" : "0\n";
+    if (xwebd_write_text_atomic(XWEBD_MEDIA_PLAY_SLEEP_PATH, txt) != 0)
+        return send_error(fd, 500, "Failed to save");
+    XLOG_I(TAG, "播放时自动息屏: %d", val);
+    char out[64];
+    snprintf(out, sizeof(out), "{\"ok\":true,\"enabled\":%d}", val);
+    return send_json(fd, 200, out);
+}
+
 static int handle_get_media_cache_dir(int fd, const char *body, const char *query) {
     (void)body; (void)query;
     const char *mode = xwebd_music_cache_mode_read();
@@ -3452,6 +3478,8 @@ static const route_t g_routes[] = {
     {"POST",   "/api/media/tf_folder",        handle_post_media_tf_folder},
     {"GET",    "/api/media/cache_dir",        handle_get_media_cache_dir},
     {"POST",   "/api/media/cache_dir",        handle_post_media_cache_dir},
+    {"GET",    "/api/media/play_sleep",       handle_get_media_play_sleep},
+    {"POST",   "/api/media/play_sleep",       handle_post_media_play_sleep},
     {"POST",   "/api/assistant/uninstall",   handle_post_assistant_uninstall},
     {"POST",   "/api/assistant/logs/clear",  handle_post_assistant_logs_clear},
     {"POST",   "/api/self-update",           handle_post_self_update},

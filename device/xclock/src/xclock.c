@@ -572,6 +572,26 @@ static void msleep(int ms)
     nanosleep(&ts, NULL);
 }
 
+/* 播放时自动息屏开关：/var/upgrade/clock/media_play_sleep.conf 为 1 时，
+ * 音乐/收音机正在播放且 30 秒无操作自动息屏但继续后台播放，触摸亮屏回到原界面。 */
+static int media_play_sleep_enabled(void)
+{
+    static uint64_t last_ms = 0;
+    static int val = 0;
+    uint64_t now = mono_ms();
+    if (last_ms == 0 || now - last_ms >= 2000) {
+        last_ms = now;
+        val = 0;
+        FILE *f = fopen("/var/upgrade/clock/media_play_sleep.conf", "r");
+        if (f) {
+            char b[16] = "";
+            if (fgets(b, sizeof(b), f)) val = atoi(b) ? 1 : 0;
+            fclose(f);
+        }
+    }
+    return val;
+}
+
 static void log_reopen_if_rotated(void)
 {
     static unsigned int chk_cnt = 0;
@@ -20700,6 +20720,18 @@ int main(int argc, char **argv)
             /* 停播状态（未播放/暂停/失败）空闲 30 秒后回时钟，再按时钟流程自动息屏 */
             if (g_radio_phase == 1 || g_radio_phase == 2) {
                 g_radio_stop_since_ms = 0;
+                if (g_radio_phase == 2 && media_play_sleep_enabled()) {
+                    int idle_sec = g_cfg.idle_sec > 0 ? g_cfg.idle_sec : 30;
+                    if (now - g_radio_last_activity_ms >= (uint64_t)idle_sec * 1000ull) {
+                        log_msg("radio idle %ds playing -> screen off (playback continues)", idle_sec);
+                        g_radio_dimmed = 1;
+                        g_radio_last_activity_ms = now;
+                        g_radio_ui_ms = 0;
+                        set_backlight_off();
+                        wait_for_events(200);
+                        continue;
+                    }
+                }
             } else {
                 if (g_radio_stop_since_ms == 0) g_radio_stop_since_ms = now;
                 uint64_t ref = g_radio_last_activity_ms > g_radio_stop_since_ms ? g_radio_last_activity_ms : g_radio_stop_since_ms;
@@ -20971,6 +21003,18 @@ int main(int argc, char **argv)
             /* 停播状态（未播放/暂停）空闲 30 秒后回时钟，再按时钟流程自动息屏 */
             if (g_music_playing) {
                 g_music_stop_since_ms = 0;
+                if (media_play_sleep_enabled()) {
+                    int idle_sec = g_cfg.idle_sec > 0 ? g_cfg.idle_sec : 30;
+                    if (now - g_music_last_activity_ms >= (uint64_t)idle_sec * 1000ull) {
+                        log_msg("music idle %ds playing -> screen off (playback continues)", idle_sec);
+                        g_music_dimmed = 1;
+                        g_music_last_activity_ms = now;
+                        g_music_ui_ms = 0;
+                        set_backlight_off();
+                        wait_for_events(200);
+                        continue;
+                    }
+                }
             } else {
                 if (g_music_stop_since_ms == 0) g_music_stop_since_ms = now;
                 uint64_t ref = g_music_last_activity_ms > g_music_stop_since_ms ? g_music_last_activity_ms : g_music_stop_since_ms;
